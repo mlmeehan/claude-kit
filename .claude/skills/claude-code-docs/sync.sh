@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Mirrors the Claude Code docs (https://code.claude.com/docs) as Markdown into docs/claude-code/.
 #
-#   .claude/skills/claude-code-docs/sync.sh [DEST]
+#   .claude/skills/claude-code-docs/sync.sh [DEST]            syncs the mirror
+#   .claude/skills/claude-code-docs/sync.sh --verify [DEST]   checks every page against MANIFEST.json, fetching nothing
 #
-# Reads the site's llms.txt index, fetches every English page's .md, removes pages the index no longer lists, and
-# writes docs/claude-code/INDEX.md (the index, linked to the local copies) and SYNCED (the date and page count).
-# Prints the pages added, changed and removed. Exits 1 when the index can't be fetched, so a failed run never
-# empties the mirror.
+# A sync reads the site's llms.txt index, fetches every English page's .md, and removes pages the index no longer lists.
+# It writes docs/claude-code/INDEX.md (the index, linked to the local copies) and MANIFEST.json: each page's SHA-256,
+# size, created and updated times, and the server's Last-Modified (manifest.py). It prints the pages added, changed and
+# removed. Exits 1 when the index can't be fetched, so a failed run never empties the mirror; --verify exits 1 on any
+# missing, changed or unlisted file.
 set -uo pipefail
-root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel) || exit 2
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(git -C "$here" rev-parse --show-toplevel) || exit 2
+if [[ ${1:-} == --verify ]]; then
+    exec python3 "$here/manifest.py" verify "${2:-$root/docs/claude-code}"
+fi
 dest=${1:-$root/docs/claude-code}
 base=https://code.claude.com/docs
 tmp=$(mktemp -d) || exit 1
@@ -19,11 +25,12 @@ grep -oE "$base/en/[A-Za-z0-9/_-]+\.md" "$tmp/llms.txt" | sort -u >"$tmp/urls"
 count=$(wc -l <"$tmp/urls" | tr -d ' ')
 ((count > 50)) || { echo "sync: the index lists only $count pages; leaving the mirror alone" >&2; exit 1; }
 
-mkdir -p "$tmp/pages"
+mkdir -p "$tmp/pages" "$tmp/headers"
 fetch() {
     local url=$1 rel=${1#"$base/en/"}
-    mkdir -p "$tmp/pages/$(dirname "$rel")"
-    curl -fsSL --retry 2 --max-time 60 "$url" -o "$tmp/pages/$rel" || { rm -f "$tmp/pages/$rel"; echo "$rel" >>"$tmp/failed"; }
+    mkdir -p "$tmp/pages/$(dirname "$rel")" "$tmp/headers/$(dirname "$rel")"
+    curl -fsSL --retry 2 --max-time 60 -D "$tmp/headers/$rel.h" "$url" -o "$tmp/pages/$rel" ||
+        { rm -f "$tmp/pages/$rel" "$tmp/headers/$rel.h"; echo "$rel" >>"$tmp/failed"; }
 }
 export -f fetch
 export base tmp
@@ -54,7 +61,8 @@ done < <(find "$dest" -name '*.md' ! -name INDEX.md)
 find "$dest" -type d -empty -delete
 
 sed -E "s#\($base/en/([^)]+\.md)\)#(\1)#g" "$tmp/llms.txt" >"$dest/INDEX.md"
-printf 'synced %s from %s/llms.txt: %s pages\n' "$(date -u +%F)" "$base" "$count" >"$dest/SYNCED"
+rm -f "$dest/SYNCED"
+python3 "$here/manifest.py" update "$dest" "$tmp/headers" || { echo "sync: the manifest wasn't written" >&2; exit 1; }
 failed=$( [[ -f $tmp/failed ]] && wc -l <"$tmp/failed" | tr -d ' ' || echo 0)
 [[ $failed == 0 ]] || { echo "failed to fetch (kept the old copy):"; sed 's/^/  /' "$tmp/failed"; }
 echo "sync: $count pages; $added added, $changed changed, $removed removed, $failed failed"
