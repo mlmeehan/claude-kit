@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Prints the batch workflow's runbook, or one section of it: what each step's agent reads before it starts.
+#
+#   batch-runbook               the whole runbook
+#   batch-runbook <section>     one "## <section>" (its title, any case), up to the next
+#   batch-runbook --sections    the section titles
+#
+# Exits 0, 1 when there is no such section.
+set -uo pipefail
+book=$(cd "$(dirname "$(realpath "$0")")/../reference" && pwd)/batch-workflow.md
+case ${1:-} in
+'') cat "$book" ;;
+--sections) sed -n 's/^## //p' "$book" ;;
+*)
+    awk -v want="$*" '
+        /^## / { on = (tolower(substr($0, 4)) == tolower(want)); if (on) found = 1 }
+        on { print }
+        END { exit !found }' "$book" || { echo "batch-runbook: no section \"$*\" (batch-runbook --sections)" >&2; exit 1; }
+    ;;
+esac

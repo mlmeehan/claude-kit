@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Sends the batch telemetry backlog: batch-telemetry flush (the runbook, Telemetry). Off unless BATCH_OTLP_URL is set.
+exec python3 "$(dirname "$(realpath "$0")")/../lib/telemetry.py" "$@"

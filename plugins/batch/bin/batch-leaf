@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Clears the batch workflow's build worktrees without losing work (the runbook, Ledger).
+
+  batch-leaf clear BATCH ISSUE --into BRANCH    one issue's leaf, batch-<BATCH>/leaf-<ISSUE>
+  batch-leaf sweep BATCH --into BRANCH          every leaf of the batch
+  batch-leaf leftovers BATCH                    the leaves of every other batch, which a dead run left; one used in
+                                                      the last hour may be a live run's, and is left alone
+  batch-leaf list                               what is kept, changing nothing
+  batch-leaf drop BRANCH                        deletes one kept branch: the owner's, through the panel
+
+A leaf whose work is all in BRANCH (for leftovers: in origin/main or a branch of its batch) goes, worktree and branch.
+Any other is kept: what is uncommitted is committed as "GH #<n>: unfinished", the worktree (with its build output) removed, and
+the branch renamed batch-<BATCH>/unfinished-<ISSUE>, never pushed. Nothing is forced: a worktree that git won't commit
+or remove stays, and is named in `left`.
+
+Prints {"removed": [branch], "kept": [{"issue", "branch"}], "left": ["branch: why"]}; `kept` lists, for leftovers and
+list, every unfinished branch, and list adds `stray`, a batch's own branch holding commits that are on no origin branch.
+Exits 0, 2 on usage, 1 when git can't be read.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+ID = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d*")
+LEAF = re.compile(rf"batch-({ID.pattern})/leaf-(\d+)")
+KEPT = re.compile(rf"batch-({ID.pattern})/unfinished-(\d+)(-\d+)?")
+OWN = re.compile(rf"(\d+)-batch-({ID.pattern})")
+IDLE_S = float(os.environ.get("BATCH_IDLE_S", "3600"))
+
+
+class Failed(Exception):
+    pass
+
+
+def git(*args, at=None):
+    out = subprocess.run(["git", *(["-C", at] if at else []), *args], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise Failed(f"git {' '.join(args[:3])}: {(out.stderr.strip() or out.stdout.strip())[:300]}")
+    return out.stdout
+
+
+def ok(*args):
+    return subprocess.run(["git", *args], capture_output=True).returncode == 0
+
+
+def branches():
+    return git("for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+
+
+def worktrees():
+    out, at = {}, None
+    for line in git("worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            at = line[9:]
+        elif line.startswith("branch refs/heads/"):
+            out[line[18:]] = at
+    return out
+
+
+def last_used(branch, at):
+    """When the leaf last changed: its commits, its index, and the files git sees as changed, read without the refresh that rewrites the index."""
+    when = [int(git("log", "-1", "--format=%ct", branch))]
+    if at and os.path.isdir(at):
+        paths = [os.path.join(git("rev-parse", "--absolute-git-dir", at=at).strip(), "index")]
+        for x in git("--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", at=at).split("\0"):
+            paths.append(os.path.join(at, x[3:]))
+        when += [os.path.getmtime(p) for p in paths if os.path.isfile(p)]
+    return max(when)
+
+
+def clear(branch, into, out):
+    """Removes one leaf, or keeps its work."""
+    batch, n = LEAF.fullmatch(branch).groups()
+    at = worktrees().get(branch)
+    try:
+        if at and not os.path.isdir(at):
+            git("worktree", "prune")
+            at = None
+        if at:
+            if ok("-C", at, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+                git("merge", "--abort", at=at)
+            if git("status", "--porcelain", at=at):
+                git("add", "-A", at=at)
+                git("commit", "-q", "-m", f"GH #{n}: unfinished", at=at)
+        merged = any(ok("merge-base", "--is-ancestor", f"refs/heads/{branch}", ref) for ref in into)
+        if at:
+            git("worktree", "remove", at)
+        if merged:
+            git("branch", "-D", branch)
+            out["removed"].append(branch)
+            return
+        name, k = f"batch-{batch}/unfinished-{n}", 2
+        while name in branches():
+            name, k = f"batch-{batch}/unfinished-{n}-{k}", k + 1
+        git("branch", "-m", branch, name)
+        out["kept"].append({"issue": int(n), "branch": name})
+    except Failed as e:
+        out["left"].append(f"{branch}: {e}")
+
+
+def kept():
+    found = [(KEPT.fullmatch(b), b) for b in branches()]
+    return [{"issue": int(m.group(2)), "branch": b} for m, b in found if m]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for cmd in ("clear", "sweep", "leftovers"):
+        p = sub.add_parser(cmd)
+        p.add_argument("batch")
+        if cmd == "clear":
+            p.add_argument("issue", type=int)
+        if cmd != "leftovers":
+            p.add_argument("--into", required=True)
+    sub.add_parser("list")
+    sub.add_parser("drop").add_argument("branch")
+    a = ap.parse_args()
+    if "batch" in a and not ID.fullmatch(a.batch):
+        ap.error(f"{a.batch} isn't a batch id")
+    out = {"removed": [], "kept": [], "left": []}
+    try:
+        if a.cmd == "drop":
+            if not (KEPT.fullmatch(a.branch) and a.branch in branches()):
+                raise Failed(f"{a.branch} isn't a kept branch")
+            git("branch", "-D", a.branch)
+            out["removed"].append(a.branch)
+        elif a.cmd == "list":
+            out["kept"] = kept()
+            out["stray"] = [{"issue": int(m.group(1)), "branch": b} for b in branches() if (m := OWN.fullmatch(b)) and not git("for-each-ref", "--contains", b, "refs/remotes/origin").strip()]
+        elif a.cmd == "leftovers":
+            for b in branches():
+                m = LEAF.fullmatch(b)
+                if not m or m.group(1) == a.batch:
+                    continue
+                try:
+                    used = last_used(b, worktrees().get(b))
+                    recent = time.time() - used < IDLE_S
+                except Failed as e:
+                    out["left"].append(f"{b}: {e}")
+                    continue
+                if recent:
+                    out["left"].append(f"{b}: used in the last hour")
+                    continue
+                refs = git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin").split()
+                clear(b, [r for r in refs if r == "refs/remotes/origin/main" or ((o := OWN.search(r)) and o.group(2) == m.group(1))], out)
+            out["kept"] = kept()
+        else:
+            git("rev-parse", "-q", "--verify", f"{a.into}^{{commit}}")
+            for b in branches():
+                m = LEAF.fullmatch(b)
+                if m and m.group(1) == a.batch and (a.cmd == "sweep" or int(m.group(2)) == a.issue):
+                    clear(b, [a.into], out)
+    except Failed as e:
+        sys.stderr.write(f"leaf: {e}\n")
+        sys.exit(1)
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()

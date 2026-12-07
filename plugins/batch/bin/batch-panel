@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""The batch workflow's control panel (the runbook, Panel): a page on this computer that shows a
+run's progress and takes the owner's answers.
+
+  batch-panel up [--issues N ...]    starts the server unless it runs already, records what the run works on
+                                           (none: the queue), and prints the page's address
+  batch-panel ask --issue N --title T --batch B --questions JSON
+                                           puts an issue's questions to the owner: [{id, kind, question, options,
+                                           recommendation, why}], kind question, task (something only the owner can
+                                           do) or notready (triage says there is nothing to build)
+  batch-panel decided --issue N --answers JSON
+                                           saves the Decider's answers in the issue's Decided section, each id once:
+                                           [{id, question, answer, sources}]
+  batch-panel round JSON             records how a round ended: {batch, outcome, pr, url, merged, reasons,
+                                           stuck: [{number, why}]}; an issue stuck a second time becomes a question
+  batch-panel serve                  the server itself, in the foreground
+
+State is panel.json in the project's state folder (lib/common.py), which batch-scope reads: an issue with
+an unanswered question, or one the owner skipped, isn't built. An answer goes into its issue's Decided section.
+
+The server listens on 127.0.0.1 only, on BATCH_PANEL_PORT (.claude/batch.env): each project its own. It answers only requests addressed to it by that
+name, and changes something only for a request from its own page carrying the token it put there, so no web page the
+owner visits can answer for them. Uses batch-gh (BATCH_GH overrides it, for tests).
+"""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import http.server
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from common import BATCH_BRANCH, GH, PROJECT, STATE, setting, BIN, LIB, ROOT  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+DIR = STATE
+PORT = int(setting("BATCH_PANEL_PORT", "8790"))
+# Whether `up` opens the page in the owner's browser when it starts the server: 1 or 0.
+OPEN = setting("BATCH_PANEL_OPEN", "1") != "0"
+CLOSE = "Close the issue"
+KINDS = ("question", "task", "notready", "stuck")
+BATCH_HEAD = BATCH_BRANCH
+# The server's version: `up` replaces one started from other code.
+VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
+TOKEN = secrets.token_urlsafe(24)
+PASSED = setting("BATCH_PASSED_LABEL", "batch-passed")
+
+
+def repo_url():
+    out = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True, cwd=ROOT)
+    url = out.stdout.strip().removesuffix(".git")
+    m = re.match(r"(?:git@github\.com:|https://github\.com/)(.+)", url)
+    return f"https://github.com/{m.group(1)}" if m else ""
+
+
+REPO_URL = repo_url()
+
+
+def now():
+    return int(time.time())
+
+
+def load():
+    try:
+        s = json.loads((DIR / "panel.json").read_text())
+    except FileNotFoundError:
+        s = {}
+    for k, v in (("goal", []), ("issues", {}), ("rounds", []), ("paused", False)):
+        s.setdefault(k, v)
+    return s
+
+
+@contextlib.contextmanager
+def state():
+    """The state, locked, saved if the block ends without an exception."""
+    DIR.mkdir(parents=True, exist_ok=True)
+    with open(DIR / "panel.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        s = load()
+        yield s
+        tmp = DIR / "panel.json.new"
+        tmp.write_text(json.dumps(s, indent=1))
+        tmp.replace(DIR / "panel.json")
+
+
+def issue_of(s, n, title=""):
+    it = s["issues"].setdefault(str(n), {"title": "", "questions": [], "skipped": False, "attempts": 0})
+    if title:
+        it["title"] = title
+    return it
+
+
+def is_open(q):
+    return not q.get("answer")
+
+
+def add_question(it, q, batch):
+    """Adds a question, or rewords the one open under its id. An answered id asked again is a new question."""
+    qid, n = q["id"], 2
+    while any(x["id"] == qid and not is_open(x) for x in it["questions"]):
+        qid, n = f"{q['id']}-{n}", n + 1
+    it["questions"] = [x for x in it["questions"] if x["id"] != qid]
+    it["questions"].append(dict(q, id=qid, batch=batch, asked_at=now(), answer=""))
+
+
+def check_questions(v):
+    if not isinstance(v, list) or not v:
+        raise ValueError("questions isn't a list with something in it")
+    out = []
+    for q in v:
+        if not isinstance(q, dict) or not re.fullmatch(r"[\w.-]{1,60}", str(q.get("id", ""))) or not str(q.get("question", "")).strip():
+            raise ValueError("a question needs an id and its text")
+        kind = q.get("kind") or "question"
+        if kind not in KINDS:
+            raise ValueError(f"unknown kind {kind}")
+        out.append({"id": str(q["id"]), "kind": kind, "question": str(q["question"]).strip(), "options": [str(o) for o in q.get("options") or []],
+                    "recommendation": str(q.get("recommendation") or ""), "why": str(q.get("why") or "")})
+    return out
+
+
+def ask(n, title, batch, questions):
+    with state() as s:
+        it = issue_of(s, n, title)
+        # What an earlier round asked and this one didn't is no longer open: its triage read the issue afresh.
+        it["questions"] = [x for x in it["questions"] if not is_open(x) or x["id"] in {q["id"] for q in questions}]
+        for q in questions:
+            add_question(it, q, batch)
+
+
+def answered(issues):
+    """Of these issues, those whose every question is answered: a round still building takes them in (Owner questions).
+    None while the run is paused, nor one skipped or closed from the page."""
+    s = load()
+    if s["paused"]:
+        return []
+    out = []
+    for n in issues:
+        it = s["issues"].get(str(n))
+        if not it or it.get("skipped") or not it["questions"] or any(is_open(q) for q in it["questions"]):
+            continue
+        if any(q["kind"] == "notready" and q["answer"] == CLOSE for q in it["questions"]):
+            continue
+        out.append(n)
+    return out
+
+
+def record_round(r):
+    with state() as s:
+        s["rounds"] = [x for x in s["rounds"] if x.get("batch") != r["batch"]][-49:] + [dict(r, at=now())]
+        for n in r.get("merged") or []:
+            issue_of(s, n)["attempts"] = 0
+        for x in r.get("stuck") or []:
+            it = issue_of(s, x["number"])
+            it["attempts"] = it.get("attempts", 0) + 1
+            if it["attempts"] >= 2:
+                add_question(it, {"id": "stuck", "kind": "stuck", "question": f"The batch couldn't finish this, twice. The last time: {x['why']}", "options": ["Try again"],
+                                  "recommendation": "", "why": "Say what to do differently, or skip the issue."}, r["batch"])
+
+
+def decided(n, answers):
+    body = new = json.loads(gh("issue", "view", str(n), "--json", "body"))["body"]
+    for x in answers:
+        if not isinstance(x, dict) or not re.fullmatch(r"[\w.-]{1,60}", str(x.get("id", ""))) or not str(x.get("answer", "")).strip():
+            raise ValueError("an answer needs an id and its text")
+        text = " ".join(f"{x.get('question') or ''} **{str(x['answer']).strip()}** {'Sources: ' + '; '.join(map(str, x['sources'])) if x.get('sources') else ''}".split())
+        # The same id may be another question's, from an earlier triage: only the same line is the same answer.
+        if f"(`{x['id']}`): {text}" not in new:
+            new = with_decided(new, f"- {datetime.date.today()}, the batch's Decider (`{x['id']}`): {text}")
+    if new != body:
+        gh("issue", "edit", str(n), "--body-file", "-", stdin=new)
+
+
+# --- the owner's actions -------------------------------------------------------
+
+class Refused(Exception):
+    pass
+
+
+def gh(*args, stdin=None):
+    out = subprocess.run([GH, *args], capture_output=True, text=True, input=stdin, cwd=ROOT, timeout=60)
+    if out.returncode != 0:
+        raise Refused(f"GitHub refused: {out.stderr.strip()[:300]}")
+    return out.stdout
+
+
+def with_decided(body, line, old=""):
+    """The body with line in its Decided section: in old's place when it is there, else last."""
+    lines = body.replace("\r\n", "\n").rstrip().split("\n") if body.strip() else []
+    if old and old in lines:
+        lines[lines.index(old)] = line
+        return "\n".join(lines) + "\n"
+    heads = [i for i, x in enumerate(lines) if x.strip() == "## Decided"]
+    if not heads:
+        return "\n".join(lines + ([""] if lines else []) + ["## Decided", line]) + "\n"
+    end = next((i for i in range(heads[0] + 1, len(lines)) if re.match(r"#{1,2} ", lines[i])), len(lines))
+    tail = lines[end:]
+    head = lines[:end]
+    while head and not head[-1].strip():
+        head.pop()
+    return "\n".join(head + [line] + ([""] + tail if tail else [])) + "\n"
+
+
+def live():
+    """Each step's last record (.claude/hooks/batch-step.sh), newest first."""
+    out = []
+    for f in (DIR / "live").glob("*.json"):
+        try:
+            age = time.time() - f.stat().st_mtime
+            if age > 3 * 86400:
+                f.unlink()
+                continue
+            out.append(dict(json.loads(f.read_text()), age_s=int(age)))
+        except (OSError, ValueError):
+            continue
+    return sorted(out, key=lambda x: x["age_s"])
+
+
+def building(n, since):
+    return any(x.get("issue") == n and str(x.get("label", "")).startswith("build") and x.get("started_at", 0) >= since for x in live())
+
+
+def answer(n, qid, text):
+    text = " ".join(text.split())
+    if not text:
+        raise Refused("The answer is empty.")
+    with state() as s:
+        it = s["issues"].get(str(n))
+        q = next((x for x in (it or {}).get("questions", []) if x["id"] == qid), None)
+        if not q:
+            raise Refused("That question is gone: reload the page.")
+        if not is_open(q) and building(n, q.get("answered_at", 0)):
+            raise Refused("This issue has started building with your answer, so it can't be changed here.")
+        if q["kind"] == "notready" and text == CLOSE:
+            gh("issue", "close", str(n), "--reason", "not planned", "--comment", f"Closed by the owner on the batch panel. {q['question']}")
+            GITHUB.wake.set()
+        else:
+            line = f"- {datetime.date.today()}, the owner (`{qid}`): {' '.join(q['question'].split())} **{text}**"
+            body = json.loads(gh("issue", "view", str(n), "--json", "body"))["body"]
+            gh("issue", "edit", str(n), "--body-file", "-", stdin=with_decided(body, line, q.get("line", "")))
+            q["line"] = line
+        q["answer"], q["answered_at"] = text, now()
+        it["attempts"] = 0
+
+
+def skip(n, on):
+    with state() as s:
+        issue_of(s, n)["skipped"] = on
+
+
+def leaf(*args):
+    out = subprocess.run([sys.executable, str(BIN / "batch-leaf"), *args], capture_output=True, text=True, cwd=ROOT, timeout=60)
+    if out.returncode != 0:
+        raise Refused(out.stderr.strip()[:300])
+    return json.loads(out.stdout)
+
+
+def drop(branch):
+    if branch not in [x["branch"] for x in GITHUB.kept if x["kind"] == "kept" and x["state"] == "CLOSED"]:
+        raise Refused("Only the leftover work of a closed issue can be deleted here.")
+    leaf("drop", branch)
+    GITHUB.kept = [x for x in GITHUB.kept if x["branch"] != branch]
+
+
+def pause(on):
+    with state() as s:
+        s["paused"] = on
+
+
+# --- what the page shows -------------------------------------------------------
+
+class Github(threading.Thread):
+    """GitHub's side, read every five minutes and when the owner closes an issue: the run's issues and the open batch PRs."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.wake, self.scope, self.prs, self.kept, self.error, self.at = threading.Event(), None, [], [], "", 0
+
+    def read(self):
+        goal = load()["goal"]
+        if goal:
+            out = subprocess.run([sys.executable, str(BIN / "batch-scope"), "--named", *map(str, goal), "--max", "998", "--status"],
+                                 capture_output=True, text=True, cwd=ROOT, timeout=300)
+            if out.returncode != 0:
+                raise Refused(out.stderr.strip()[:300])
+            self.scope = json.loads(out.stdout)
+        else:
+            self.scope = None
+        prs = json.loads(gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,url,isDraft,headRefName,labels"))
+        self.prs = [dict(p, passed=PASSED in {x["name"] for x in p["labels"]}) for p in prs if BATCH_HEAD.match(p["headRefName"])]
+        v = leaf("list")
+        found = [dict(x, kind="kept") for x in v["kept"]] + [dict(x, kind="stray") for x in v["stray"]]
+        states = {n: json.loads(gh("issue", "view", str(n), "--json", "state"))["state"] for n in {x["issue"] for x in found}}
+        self.kept = [dict(x, state=states[x["issue"]]) for x in found]
+
+    def run(self):
+        while True:
+            try:
+                self.read()
+                self.error, self.at = "", now()
+            except (Refused, OSError, ValueError, subprocess.SubprocessError) as e:
+                self.error = str(e)
+            self.wake.wait(300)
+            self.wake.clear()
+
+
+GITHUB = Github()
+
+
+def scope_now(s):
+    """GitHub's scope, with what the owner answered or took back in since it was read."""
+    g = GITHUB.scope
+    if not g:
+        return g
+
+    def why(x):
+        it = s["issues"].get(str(x["number"])) or {}
+        if x["why"] == "waits on the owner's answer" and not any(is_open(q) for q in it.get("questions", [])):
+            return "answered: joins the round if it is still building, else the next"
+        if x["why"] == "skipped by the owner" and not it.get("skipped"):
+            return "taken back in"
+        return x["why"]
+
+    return dict(g, skipped=[dict(x, why=why(x)) for x in g["skipped"]])
+
+
+def view():
+    s = load()
+    steps = live()
+    g = GITHUB.scope or {}
+    closed = {x["number"] for x in g.get("done", [])}
+    known = {x["number"]: x["title"] for x in g.get("order", []) + g.get("skipped", []) + g.get("done", [])}
+    for k, it in s["issues"].items():
+        it["title"] = it["title"] or known.get(int(k), "")
+    return {
+        "paused": s["paused"], "goal": s["goal"], "rounds": s["rounds"][::-1],
+        "issues": {k: v for k, v in s["issues"].items() if int(k) not in closed},
+        "steps": [x for x in steps if x.get("status") == "running" and x["age_s"] < 900],
+        "scope": scope_now(s), "prs": GITHUB.prs, "kept": GITHUB.kept, "github_error": GITHUB.error, "github_at": GITHUB.at,
+    }
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def names(self):
+        return [f"{h}:{self.server.server_address[1]}" for h in ("127.0.0.1", "localhost")]
+
+    def do_GET(self):
+        if self.headers.get("Host") not in self.names():
+            return self.send(403, {"error": "not this address"})
+        if self.path == "/":
+            page = (LIB / "panel.html").read_text().replace("__TOKEN__", TOKEN).replace("__PROJECT__", PROJECT).replace("__REPO__", REPO_URL)
+            return self.send(200, page.encode(), "text/html; charset=utf-8")
+        if self.path == "/api/state":
+            return self.send(200, view())
+        if self.path == "/api/version":
+            return self.send(200, {"version": VERSION, "pid": os.getpid()})
+        self.send(404, {"error": "no such page"})
+
+    def do_POST(self):
+        if self.headers.get("Host") not in self.names() or self.headers.get("Origin") not in [f"http://{n}" for n in self.names()] or not secrets.compare_digest(self.headers.get("X-Panel-Token", ""), TOKEN):
+            return self.send(403, {"error": "Reload the page: it is from an earlier start of the panel."})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size > 100_000:
+                raise Refused("That is too long.")
+            v = json.loads(self.rfile.read(size) or b"{}")
+            if self.path == "/api/answer":
+                answer(int(v["issue"]), str(v["id"]), str(v["answer"]))
+            elif self.path == "/api/skip":
+                skip(int(v["issue"]), bool(v["skip"]))
+            elif self.path == "/api/drop":
+                drop(str(v["branch"]))
+            elif self.path == "/api/pause":
+                pause(bool(v["paused"]))
+            else:
+                return self.send(404, {"error": "no such action"})
+        except Refused as e:
+            return self.send(409, {"error": str(e)})
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as e:
+            return self.send(400, {"error": f"That didn't work: {e}"})
+        self.send(200, view())
+
+
+def serve():
+    GITHUB.start()
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv.daemon_threads = True
+    srv.serve_forever()
+
+
+def running():
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/version", timeout=3) as r:
+            return json.loads(r.read())
+    except (OSError, ValueError):
+        return None
+
+
+def up(goal):
+    with state() as s:
+        s["goal"] = goal
+    v = running()
+    if v and v.get("version") != VERSION:
+        os.kill(int(v["pid"]), 15)
+        for _ in range(50):
+            if not running():
+                break
+            time.sleep(0.1)
+        v = None
+    if not v:
+        with open(DIR / "panel.log", "a") as log:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=ROOT)
+        for _ in range(50):
+            time.sleep(0.1)
+            if running():
+                break
+        else:
+            sys.exit(f"panel: the server didn't start: see {DIR}/panel.log")
+        if OPEN:
+            # Only on a fresh start, so a round doesn't open another tab on a page the owner already has.
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            with contextlib.suppress(OSError):
+                subprocess.Popen([opener, f"http://localhost:{PORT}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print(f"http://localhost:{PORT}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("up").add_argument("--issues", nargs="*", type=int, default=[])
+    a = sub.add_parser("ask")
+    a.add_argument("--issue", type=int, required=True)
+    a.add_argument("--title", default="")
+    a.add_argument("--batch", default="")
+    a.add_argument("--questions", required=True)
+    d = sub.add_parser("decided")
+    d.add_argument("--issue", type=int, required=True)
+    d.add_argument("--answers", required=True)
+    sub.add_parser("answered").add_argument("--issues", nargs="*", type=int, default=[])
+    sub.add_parser("round").add_argument("json")
+    sub.add_parser("serve")
+    v = ap.parse_args()
+    try:
+        if v.cmd == "up":
+            up(v.issues)
+        elif v.cmd == "serve":
+            serve()
+        elif v.cmd == "ask":
+            qs = check_questions(json.loads(v.questions))
+            ask(v.issue, v.title, v.batch, qs)
+            print(f"asked {len(qs)} on #{v.issue}")
+        elif v.cmd == "answered":
+            print(json.dumps({"answered": answered(v.issues)}))
+        elif v.cmd == "decided":
+            answers = json.loads(v.answers)
+            if not isinstance(answers, list):
+                raise ValueError("answers isn't a list")
+            decided(v.issue, answers)
+            print(f"saved {len(answers)} on #{v.issue}")
+        else:
+            r = json.loads(v.json)
+            if not isinstance(r, dict) or not r.get("batch") or not all(isinstance(x.get("number"), int) and "why" in x for x in r.get("stuck") or []):
+                raise ValueError("a round needs its batch, and each stuck issue its number and why")
+            record_round(r)
+            print(f"recorded {r['batch']}")
+    except (ValueError, Refused) as e:
+        sys.exit(f"panel: {e}")
+
+
+if __name__ == "__main__":
+    main()

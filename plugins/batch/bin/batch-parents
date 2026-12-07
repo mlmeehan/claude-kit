@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Closes the parents a merged batch finished (the runbook, Parents).
+
+  batch-parents N [N ...]     the issues the batch merged
+
+Walks up from each issue that is closed (waiting up to BATCH_CLOSE_WAIT_S, 60, for GitHub to close it after the
+merge). An open parent whose sub-issues are all closed is closed as completed, with a comment, and then its own parent
+is looked at; one labeled needs-info, ready-for-human or wontfix, or with a sub-issue still open, is left.
+
+Prints {"closed": [n], "left": ["#n: why"]}. Exits 0, 2 on usage, 1 when GitHub can't be read or written: run it again,
+since what it closed stays closed. Uses batch-gh (BATCH_GH overrides it, for tests).
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from common import GH  # noqa: E402
+
+HOLD = ("needs-info", "ready-for-human", "wontfix")
+REPO = "repos/{owner}/{repo}/issues"
+
+
+def gh(*args, missing_ok=False):
+    out = subprocess.run([GH, *args], capture_output=True, text=True)
+    if out.returncode != 0:
+        if missing_ok and "HTTP 404" in out.stderr:
+            return None
+        sys.stderr.write(f"parents: gh {' '.join(args)}: {out.stderr.strip()}\n")
+        sys.exit(1)
+    return out.stdout
+
+
+def issue(n):
+    return json.loads(gh("api", f"{REPO}/{n}"))
+
+
+def parent_of(n):
+    out = gh("api", f"{REPO}/{n}/parent", missing_ok=True)
+    return json.loads(out) if out else None
+
+
+def open_children(n):
+    # One JSON line per sub-issue, across pages.
+    out = gh("api", "--paginate", f"{REPO}/{n}/sub_issues", "--jq", ".[] | {number, state}")
+    return [x["number"] for x in map(json.loads, out.splitlines()) if x["state"] != "closed"]
+
+
+def main():
+    try:
+        given = list(dict.fromkeys(int(a) for a in sys.argv[1:]))
+    except ValueError:
+        given = []
+    if not given:
+        sys.stderr.write("usage: batch-parents N [N ...]\n")
+        sys.exit(2)
+    deadline = time.monotonic() + float(os.environ.get("BATCH_CLOSE_WAIT_S", "60"))
+    closed, left, todo = [], {}, []
+    for n in given:
+        while issue(n)["state"] != "closed":
+            if time.monotonic() >= deadline:
+                left[n] = "still open, so its parent wasn't looked at"
+                break
+            time.sleep(5)
+        else:
+            todo.append(n)
+    while todo:
+        p = parent_of(todo.pop(0))
+        if not p or p["state"] != "open" or p["number"] in closed:
+            continue
+        n = p["number"]
+        hold = next((x["name"] for x in p.get("labels", []) if x["name"] in HOLD), None)
+        kids = open_children(n)
+        if hold:
+            left[n] = f"labeled {hold}"
+        elif kids:
+            left[n] = "open sub-issues " + " ".join(f"#{k}" for k in sorted(kids))
+        else:
+            gh("issue", "close", str(n), "--reason", "completed", "--comment", "Every sub-issue is closed, so the batch workflow closed this one.")
+            closed.append(n)
+            left.pop(n, None)
+            todo.append(n)
+    print(json.dumps({"closed": closed, "left": [f"#{n}: {w}" for n, w in sorted(left.items())]}))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__PROJECT__ batch</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#0f1216);--box:light-dark(#fff,#181d24);--ink:light-dark(#12161c,#e8ebf0);--mu:light-dark(#536072,#a3aebd);--rule:light-dark(#d3d9e2,#303946);--ac:light-dark(#0b4fd9,#86a9ff);--on:light-dark(#fff,#0f1216);--pick:light-dark(#e6eefd,#17274f);--bad:light-dark(#b3261e,#ff9c94)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px solid var(--rule)}
+header>div,main{max-width:920px;margin:0 auto;padding:14px 20px}header>div{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+h1{font-size:18px;margin:0}#sum{color:var(--mu);flex:1 1 240px}
+h2{font-size:20px;margin:36px 0 10px}h3{font-size:16px;margin:0 0 8px}p{margin:0 0 10px;overflow-wrap:anywhere}
+.card{background:var(--box);border:1px solid var(--rule);border-radius:8px;padding:16px 18px;margin:0 0 12px}
+.q+.q{border-top:1px solid var(--rule);margin-top:16px;padding-top:16px}.mu{color:var(--mu)}.bad{color:var(--bad)}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--rule);border-radius:6px;margin:0 0 6px;cursor:pointer}.opt:has(:checked){background:var(--pick);border-color:var(--ac)}.opt input{margin:5px 0 0;flex:none}
+textarea{width:100%;min-height:64px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;resize:vertical;margin:2px 0 8px}
+button{font:inherit;min-height:40px;padding:6px 16px;border-radius:6px;border:1px solid var(--rule);background:var(--box);color:var(--ink);cursor:pointer}button.main{background:var(--ac);border-color:var(--ac);color:var(--on);font-weight:600}button:disabled{opacity:.55;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}a{color:var(--ac)}:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+table{border-collapse:collapse;width:100%}td{padding:8px 12px 8px 0;border-bottom:1px solid var(--rule);vertical-align:top;overflow-wrap:anywhere}td:first-child{white-space:nowrap}td.act{text-align:right;padding-right:0;white-space:nowrap}td button{min-height:30px;padding:2px 10px;font-size:14px}
+details{margin:0 0 12px}summary{cursor:pointer;color:var(--mu);padding:6px 0}
+@media(max-width:600px){td{padding-right:8px}}
+</style></head><body>
+<header><div><h1>__PROJECT__ batch</h1><span id="sum" aria-live="polite">Loading…</span><button id="pause" hidden></button></div></header>
+<main><p id="err" class="bad" role="alert"></p>
+<section id="you"><h2>Waiting on you</h2><div id="qs"></div><div id="prs"></div><p id="none" class="mu" hidden>Nothing right now.</p></section>
+<section><h2>Working now</h2><div id="steps"></div></section>
+<section id="issues"><h2>Issues</h2><div id="list"></div></section>
+<section id="left" hidden><h2>Leftover work</h2><div id="kept"></div></section>
+<section><h2>Answered</h2><div id="done"></div></section>
+<section><h2>Rounds</h2><div id="rounds"></div></section></main>
+<script>{
+const TOKEN='__TOKEN__', REPO='__REPO__', $=(id)=>document.getElementById(id)
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids.filter((k)=>k!==null&&k!==undefined&&k!==''));return e}
+const link=(n)=>el('a',{href:`${REPO}/issues/${n}`,target:'_blank',rel:'noopener',textContent:'#'+n})
+const web=(u,t)=>/^https:\/\/github\.com\//.test(u||'')?el('a',{href:u,target:'_blank',rel:'noopener',textContent:t}):t
+const ago=(t)=>{const m=Math.max(0,Math.round((Date.now()/1000-t)/60));return m<1?'just now':m<60?`${m} min ago`:m<1440?`${Math.round(m/60)} h ago`:`${Math.round(m/1440)} days ago`}
+let S=null, last='', editing=new Set()
+const post=async(path,body,btn)=>{
+  if(btn)btn.disabled=true
+  try{
+    const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Panel-Token':TOKEN},body:JSON.stringify(body)}),v=await r.json()
+    if(!r.ok)throw new Error(v.error)
+    $('err').textContent='';S=v;last='';draw();return true
+  }catch(e){$('err').textContent=e.message||'The panel is not running.';window.scrollTo({top:0});return false}
+  finally{if(btn)btn.disabled=false}
+}
+// A question's card is built once and kept, so a refresh never wipes what is being typed.
+const cards=new Map()
+const question=(n,q)=>{
+  const key=`${n} ${q.id} ${q.asked_at} ${q.answered_at||''}`
+  if(cards.has(key))return cards.get(key)
+  const name='o'+cards.size, box=el('textarea',{placeholder:q.kind==='task'?'Notes, if any':q.options.length?'Notes, or your own answer':'Your answer'}), send=el('button',{className:'main',textContent:q.kind==='task'?'Done':'Answer'}), body=el('div',{className:'q'})
+  box.setAttribute('aria-label',box.placeholder)
+  box.value=q.answer||''
+  const rec=(o)=>q.recommendation&&o.trim().toLowerCase()===q.recommendation.trim().toLowerCase()
+  const opts=q.options.map((o)=>el('label',{className:'opt'},el('input',{type:'radio',name,value:o}),el('span',{textContent:o+(rec(o)?' (recommended)':'')})))
+  if(q.recommendation&&!q.options.some(rec))opts.push(el('label',{className:'opt'},el('input',{type:'radio',name,value:q.recommendation}),el('span',{textContent:`As recommended: ${q.recommendation}`})))
+  send.onclick=async()=>{
+    const picked=body.querySelector('input:checked'), note=box.value.trim()
+    const text=q.kind==='task'?(note?`Done. ${note}`:'Done'):[picked&&picked.value,note].filter(Boolean).join('. ')
+    if(!text){box.focus();$('err').textContent='Pick an option or write an answer.';return}
+    if(await post('/api/answer',{issue:n,id:q.id,answer:text},send)){editing.delete(`${n} ${q.id}`);last='';draw()}
+  }
+  body.append(el('p',{textContent:(q.kind==='task'?'To do: ':'')+q.question}),...opts,box,el('div',{className:'row'},send),...(q.why?[el('p',{className:'mu',textContent:q.why,style:'margin:8px 0 0;font-size:14px'})]:[]))
+  cards.set(key,body);return body
+}
+const skipBtn=(n,on)=>{const b=el('button',{textContent:on?'Skip':'Take back in'});b.onclick=()=>post('/api/skip',{issue:n,skip:on},b);return b}
+const issueCards=new Map()
+const draw=()=>{
+  const now=JSON.stringify(S,(k,v)=>k==='age_s'?undefined:v);if(now===last)return;last=now
+  const all=Object.entries(S.issues).map(([n,it])=>({n:+n,...it})), shows=(i,q)=>!q.answer||editing.has(`${i.n} ${q.id}`)
+  const asks=all.filter((i)=>!i.skipped&&i.questions.some((q)=>shows(i,q)))
+  const nq=asks.reduce((t,i)=>t+i.questions.filter((q)=>!q.answer).length,0), g=S.scope
+  // Waiting on you: move kept nodes only where they changed, so focus stays put.
+  const want=asks.map((i)=>{
+    const qs=i.questions.filter((q)=>shows(i,q)), key=`${i.n}:${qs.map((q)=>q.id+q.asked_at+(q.answered_at||'')).join()}`
+    if(!issueCards.has(key))issueCards.set(key,el('div',{className:'card'},el('h3',{},link(i.n),' ',i.title),...qs.map((q)=>question(i.n,q)),el('div',{className:'row',style:'margin-top:12px'},skipBtn(i.n,true),el('span',{className:'mu',textContent:'leaves this issue out of the run'}))))
+    return issueCards.get(key)
+  })
+  const qs=$('qs');[...qs.children].forEach((c)=>{if(!want.includes(c))c.remove()});want.forEach((c,k)=>{if(qs.children[k]!==c)qs.insertBefore(c,qs.children[k]||null)})
+  $('prs').replaceChildren(...S.prs.map((p)=>el('div',{className:'card'},el('h3',{},web(p.url,'PR #'+p.number),' ',p.title),el('p',{className:'mu',style:'margin:0',textContent:p.passed?'Passed everything, and waits on you: mark it ready on GitHub to merge it.':p.isDraft?'A draft: either still being worked on, or it stopped short. Don’t merge it.':'Ready: the repository merges it once CI passes.'}))))
+  $('none').hidden=!!(asks.length||S.prs.length)
+  $('steps').replaceChildren(S.steps.length?el('div',{className:'card'},el('table',{},...S.steps.map((x)=>el('tr',{},el('td',{},x.issue?link(x.issue):x.batch),el('td',{textContent:`${x.phase}: ${x.label.replaceAll('_',' ').replace(/ ?#\d+/,'')}`}),el('td',{className:'mu',textContent:x.line.replace(/^● /,'')}))))):el('p',{className:'mu',textContent:'No step is running.'}))
+  // Issues
+  const busy=new Map(S.steps.filter((x)=>x.issue).map((x)=>[x.issue,x.phase])), waits=new Set(asks.map((i)=>i.n)), skipped=all.filter((i)=>i.skipped)
+  const rows=g?[...g.order.map((x)=>({...x,why:busy.get(x.number)?`${busy.get(x.number)}, now`:x.blocked_by.length?`after ${x.blocked_by.map((b)=>'#'+b).join(', ')}`:'to build'})),...g.skipped.map((x)=>({...x,why:x.why.replace(' (skipped)','')}))].filter((x)=>!skipped.some((i)=>i.n===x.number)).map((x)=>({...x,why:waits.has(x.number)?'waits on your answer':x.why})):[]
+  const tr=(n,title,why,act)=>el('tr',{},el('td',{},link(n)),el('td',{},el('div',{textContent:title}),el('div',{className:'mu',textContent:why})),el('td',{className:'act'},act))
+  $('list').replaceChildren(
+    ...(rows.length||skipped.length?[el('div',{className:'card'},el('table',{},...rows.map((x)=>tr(x.number,x.title||'',x.why,skipBtn(x.number,true))),...skipped.map((i)=>tr(i.n,i.title,'skipped by you',skipBtn(i.n,false)))))]:[el('p',{className:'mu',textContent:S.goal.length?(g?'No issue is left.':'Reading GitHub…'):'This run takes the queue.'})]),
+    ...(g&&g.done.length?[el('details',{},el('summary',{textContent:`${g.done.length} closed`}),el('table',{},...g.done.map((x)=>el('tr',{},el('td',{},link(x.number)),el('td',{textContent:x.title})))))]:[]))
+  // Leftover work
+  $('left').hidden=!S.kept.length
+  $('kept').replaceChildren(el('div',{className:'card'},el('table',{},...S.kept.map((k)=>{const del=el('button',{textContent:'Delete'});del.onclick=()=>{if(del.textContent==='Delete'){del.textContent='Delete for good?';return}post('/api/drop',{branch:k.branch},del)};const gone=k.kind==='kept'&&k.state==='CLOSED';return el('tr',{},el('td',{},link(k.issue)),el('td',{},el('div',{textContent:k.branch}),el('div',{className:'mu',textContent:k.kind==='stray'?'A batch’s branch with commits that aren’t on GitHub.':gone?'Its issue is closed, so nothing will use it.':'The next build of this issue starts from it.'})),el('td',{className:'act'},gone?del:''))}))))
+  // Answered
+  const ans=all.flatMap((i)=>i.questions.filter((q)=>q.answer).map((q)=>({i,q}))).sort((a,b)=>b.q.answered_at-a.q.answered_at)
+  $('done').replaceChildren(ans.length?el('div',{className:'card'},el('table',{},...ans.map(({i,q})=>{const b=el('button',{textContent:'Change'});b.onclick=()=>{editing.add(`${i.n} ${q.id}`);last='';draw();$('you').scrollIntoView()};return el('tr',{},el('td',{},link(i.n)),el('td',{},el('div',{className:'mu',textContent:q.question}),el('div',{textContent:q.answer})),el('td',{className:'act'},b))}))):el('p',{className:'mu',textContent:'Nothing yet. Answers are saved on their issue, under Decided.'}))
+  // Rounds
+  const said={merged:'Merged',clean:'Passed: merge its PR',escalated:'Needs you',nothing:'Built nothing',failed:'Failed'}
+  $('rounds').replaceChildren(S.rounds.length?el('div',{className:'card'},el('table',{},...S.rounds.map((r)=>el('tr',{},el('td',{textContent:r.batch}),el('td',{},el('div',{},said[r.outcome]||r.outcome,r.pr?', ':'',r.pr?web(r.url,'PR #'+r.pr):'',r.merged&&r.merged.length?`: ${r.merged.map((n)=>'#'+n).join(', ')}`:''),...(r.reasons||[]).map((x)=>el('div',{className:'mu',textContent:x})),...(r.stuck||[]).map((x)=>el('div',{className:'mu',textContent:`#${x.number} stuck: ${x.why}`}))),el('td',{className:'mu act',textContent:ago(r.at)}))))):el('p',{className:'mu',textContent:'None yet.'}))
+  // Top line
+  const parts=[S.goal.length?S.goal.map((n)=>'#'+n).join(', '):'The queue']
+  if(g)parts.push(`${g.done.length} closed, ${g.order.length+g.skipped.filter((x)=>x.why!=='every sub-issue is closed').length} open`)
+  if(nq)parts.push(`${nq} ${nq===1?'question':'questions'} for you`)
+  if(S.paused)parts.push('paused')
+  if(S.github_error)parts.push('GitHub can’t be read')
+  $('sum').textContent=parts.join(' · ');document.title=(nq?`(${nq}) `:'')+'__PROJECT__ batch'
+  $('pause').hidden=false;$('pause').textContent=S.paused?'Resume':'Pause after this round'
+}
+$('pause').onclick=(e)=>post('/api/pause',{paused:!S.paused},e.target)
+const tick=async()=>{try{const r=await fetch('/api/state');if(!r.ok)throw 0;S=await r.json();draw();if($('err').textContent.startsWith('The panel'))$('err').textContent=''}catch(e){if(e instanceof TypeError||e===0)$('err').textContent='The panel isn’t running. It starts with the next batch run, or run: batch-panel up';else throw e}}
+tick();setInterval(tick,5000)
+}</script></body></html>

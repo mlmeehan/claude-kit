@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# The batch workflow's room check (the runbook, Capacity): may one more issue's worktree start on
+# this host now? A built worktree takes BATCH_WORKTREE_GB (.claude/batch.env), so a start needs disk above the floor
+# plus one worktree, enough free memory, and a load under the cap. Runs on macOS and Linux.
+#
+#   batch-capacity          one JSON line: the figures and the floors they're held to, how many more worktrees
+#                                 the disk holds, "short" (which of disk, memory and load leave no room) and "ok"
+#   batch-capacity --wait   the same line once there is room; checks every BATCH_POLL_S (30) seconds and exits
+#                                 75 when BATCH_WAIT_S (540) pass with none, inside a tool call's 10 minutes: the
+#                                 workflow calls it again for a longer wait
+#   --reserve N                   counts N worktrees already started, whose build output may not have grown yet, as taken
+#
+# Exits 0 when there is room, 1 when there isn't (no --wait), 75 on a wait that ran out, 2 on usage. Settings:
+# BATCH_MIN_FREE_GB, BATCH_WORKTREE_GB, BATCH_MIN_MEM_GB, BATCH_WORKTREES (.claude/batch.env), BATCH_MAX_LOAD (three
+# quarters of the CPUs). Tests set BATCH_DF_KB, BATCH_MEM_KB and BATCH_LOAD in place of the host's figures.
+set -euo pipefail
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
+# shellcheck source=../lib/common.sh
+. "$here/../lib/common.sh"
+
+min_free=${BATCH_MIN_FREE_GB:-50}
+wt_gb=${BATCH_WORKTREE_GB:-40}
+min_mem=${BATCH_MIN_MEM_GB:-8}
+disk=${BATCH_WORKTREES:-$HOME}
+cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
+max_load=${BATCH_MAX_LOAD:-$((cpus * 3 / 4))}
+((max_load >= 1)) || max_load=1
+poll=${BATCH_POLL_S:-30}
+wait_s=${BATCH_WAIT_S:-540}
+
+wait=0 reserve=0
+while (($#)); do
+    case $1 in
+    --wait) wait=1 ;;
+    --reserve) [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "usage: batch-capacity [--wait] [--reserve N]" >&2; exit 2; }; reserve=$2; shift ;;
+    *) echo "usage: batch-capacity [--wait] [--reserve N]" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+# mem_kb: memory a build could have now. Linux: MemAvailable. macOS: free, inactive and purgeable pages.
+mem_kb() {
+    if [[ -n ${BATCH_MEM_KB:-} ]]; then echo "$BATCH_MEM_KB"; return; fi
+    if [[ -r /proc/meminfo ]]; then awk '$1 == "MemAvailable:" { print $2 }' /proc/meminfo; return; fi
+    vm_stat | awk -v page="$(sysctl -n hw.pagesize)" '
+        /page size of/ { page = $8 }
+        /Pages free|Pages inactive|Pages purgeable|Pages speculative/ { gsub("\\.", "", $NF); n += $NF }
+        END { printf "%d\n", n * page / 1024 }'
+}
+
+load1() {
+    if [[ -n ${BATCH_LOAD:-} ]]; then echo "$BATCH_LOAD"; return; fi
+    if [[ -r /proc/loadavg ]]; then awk '{ print $1 }' /proc/loadavg; return; fi
+    sysctl -n vm.loadavg | awk '{ print $2 }'
+}
+
+# check: prints the JSON line; returns 0 when there is room for one more worktree.
+check() {
+    local free_kb mkb load free_gb mem_gb fit ok short=
+    if [[ -n ${BATCH_DF_KB:-} ]]; then
+        free_kb=$BATCH_DF_KB
+    else
+        [[ -d $disk ]] || disk=$HOME
+        free_kb=$(df -Pk "$disk" | awk 'NR == 2 { print $4 }')
+    fi
+    mkb=$(mem_kb)
+    load=$(load1)
+    free_gb=$((free_kb / 1048576))
+    mem_gb=$((mkb / 1048576))
+    fit=$(((free_gb - min_free) / wt_gb - reserve))
+    ((fit >= 0)) || fit=0
+    ((fit >= 1)) || short+=" disk"
+    ((mem_gb >= min_mem)) || short+=" memory"
+    awk -v l="$load" -v m="$max_load" 'BEGIN { exit !(l < m) }' || short+=" load"
+    ok=true
+    [[ -z $short ]] || ok=false
+    printf '{"free_gb":%d,"mem_avail_gb":%d,"load1":%s,"cpus":%d,"max_load":%d,"min_free_gb":%d,"worktree_gb":%d,"min_mem_gb":%d,"worktrees_fit":%d,"short":"%s","ok":%s}\n' \
+        "$free_gb" "$mem_gb" "$load" "$cpus" "$max_load" "$min_free" "$wt_gb" "$min_mem" "$fit" "${short# }" "$ok"
+    [[ $ok == true ]]
+}
+
+if ((wait == 0)); then
+    check
+    exit
+fi
+start=$SECONDS
+while true; do
+    line=$(check) && { echo "$line"; exit 0; }
+    if ((SECONDS - start >= wait_s)); then
+        echo "$line"
+        echo "capacity: no room after ${wait_s}s" >&2
+        exit 75
+    fi
+    sleep "$poll"
+done

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The batch GitHub App's token (the runbook, The batch App): batch-app --check names the App and its calls left this
+# hour. batch-gh calls lib/app_token.py itself.
+exec python3 "$(dirname "$(realpath "$0")")/../lib/app_token.py" "$@"
