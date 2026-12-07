@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The batch workflow's gate (the runbook's Gate section): runs the project's gate, BATCH_GATE in .claude/batch.env, from
+# the root of the checkout it is run in (the integration worktree), and logs its output.
+#
+#   batch-gate    runs it once; prints "gate: pass" or "gate: fail (exit N)", then the log's path
+#
+# BATCH_GATE is a shell command: what the project's CI runs, such as `make check` or `scripts/ci.sh`. A script of its
+# own can print one "<check>: pass|fail" line per check, which the Gate step reads to name what failed.
+# Exits 0 when the gate passed, 1 when it failed, 2 when no gate is set or the folder is in no repository.
+set -uo pipefail
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
+# shellcheck source=../lib/common.sh
+. "$here/../lib/common.sh" || exit 2
+[[ -n ${BATCH_GATE:-} ]] || { echo "gate: BATCH_GATE is unset in .claude/batch.env: set it to the command the project's CI runs" >&2; exit 2; }
+root=$(git rev-parse --show-toplevel) || exit 2
+cd "$root" || exit 2
+logs=$BATCH_STATE/gate
+mkdir -p "$logs" || exit 2
+log=$logs/$(git rev-parse --abbrev-ref HEAD | tr '/' '_').log
+if bash -c "$BATCH_GATE" >"$log" 2>&1; then
+    echo "gate: pass"
+    rc=0
+else
+    rc=$?
+    echo "gate: fail (exit $rc)"
+    grep -E '^[^[:space:]].*: (pass|fail)$' "$log" | tail -40
+    rc=1
+fi
+echo "gate: log in $log"
+exit $rc

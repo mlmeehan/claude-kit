@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs every offline test of the batch plugin: tests/batch/run.sh. Needs bash, jq, python3, node and git.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+failed=()
+node "$here/workflow.cjs" || failed+=(workflow.cjs)
+for t in guard step capacity id leaf panel parents scope land; do
+    "$here/$t.sh" || failed+=("$t.sh")
+done
+((${#failed[@]} == 0)) || { echo "batch tests: failed: ${failed[*]}"; exit 1; }
+echo "batch tests: all passed"

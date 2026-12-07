@@ -1,0 +1,24 @@
+{
+  "name": "batch",
+  "description": "Runs a batch of GitHub issues through triage, test-first builds in worktrees, a whole-branch review, the project's gate and CI, and lands one PR per round, with the owner's questions on a local panel.",
+  "author": {
+    "name": "mlmeehan"
+  },
+  "homepage": "https://github.com/mlmeehan/claude-kit/tree/main/plugins/batch",
+  "repository": "https://github.com/mlmeehan/claude-kit",
+  "license": "MIT",
+  "keywords": [
+    "workflow",
+    "github",
+    "issues",
+    "agents",
+    "hooks"
+  ],
+  "network": {
+    "hosts": [
+      "github.com",
+      "api.github.com",
+      "api.typesafe.ai"
+    ]
+  }
+}

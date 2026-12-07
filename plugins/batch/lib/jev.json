@@ -1,0 +1,132 @@
+{
+  "_about": "The batch workflow's Jev question sets (the runbook's Jev section). One request per state with every question of its set; code routes on the answers (batch-jev). A noul is yes at 0.7 or above, no at 0.3 or below, unsettled between. Trial questions only ever make a route stricter. A project can use its own sets: BATCH_JEV_SETS in .claude/batch.env names a file of the same shape.",
+  "triage": {
+    "states_done": {
+      "type": "noul",
+      "instructions": "Does `issue` say what done looks like: acceptance criteria, or the behavior expected once it is fixed?",
+      "criteria": {
+        "true": "A reader can tell from it when the work is finished",
+        "false": "It names a problem or wish with no way to tell when it is finished"
+      }
+    },
+    "leaves_choice_open": {
+      "type": "noul",
+      "instructions": "Does `issue` leave a product or behavior choice unstated that someone must make before building, such as what a user sees, what happens on failure, or which of two approaches?",
+      "criteria": {
+        "true": "A builder would have to choose something the issue doesn't settle",
+        "false": "Everything a builder must choose is settled or purely technical"
+      }
+    },
+    "size": {
+      "type": "score",
+      "instructions": "How large is the change `issue` asks for?",
+      "criteria": [
+        "A one-line or one-file fix",
+        "A small change in one module with a test or two",
+        "A change across a few files in one component",
+        "A feature across several components",
+        "A large feature, a change to data the project already stores, or a cross-cutting refactor"
+      ]
+    },
+    "needs_migration": {
+      "type": "noul",
+      "instructions": "Does `issue` need a change to the shape of data the project already stores (a database, settings or saved files, on a server or on users' machines), so existing data must be converted?",
+      "criteria": {
+        "true": "Data already stored would have to be converted or rewritten",
+        "false": "It changes code, docs or config only, or adds data in a new place"
+      }
+    }
+  },
+  "decision": {
+    "is_decision": {
+      "type": "noul",
+      "instructions": "Does `answer` settle how something should work from now on, rather than order one action?",
+      "criteria": {
+        "true": "The answer chooses a rule, a behavior, a design, a limit, a wording or a way of working that later work follows, even when it was asked about one issue.",
+        "false": "The answer only orders or approves a single action: merge, close, reopen, file, relabel, split, run, retry or wait on something, and sets no rule for later."
+      }
+    },
+    "policy": {
+      "type": "noul",
+      "instructions": "Does settling `question` change what the project collects, stores, records, or sends to an AI or another service (a user's data or files), how it is kept secret, or who may merge?",
+      "criteria": {
+        "true": "It touches such a rule",
+        "false": "It touches none of these"
+      }
+    },
+    "data_migration": {
+      "type": "noul",
+      "instructions": "Does settling `question` as `answer` says rewrite data the project already stores (a database, settings or saved files, on a server or on users' machines)?",
+      "criteria": {
+        "true": "Existing data would change",
+        "false": "Only new data or code is affected"
+      }
+    },
+    "adr_change": {
+      "type": "noul",
+      "instructions": "Would settling `question` as `answer` says contradict or extend a recorded architecture decision (docs/adr/) quoted in `sources`?",
+      "criteria": {
+        "true": "It changes what a recorded decision says",
+        "false": "It applies recorded decisions as written"
+      }
+    },
+    "spending_or_terms": {
+      "type": "noul",
+      "instructions": "Does settling `question` spend money, open an outside account, or depend on legal terms or a provider's terms of use?",
+      "criteria": {
+        "true": "It does one of these",
+        "false": "It does none of these"
+      }
+    },
+    "product_direction": {
+      "type": "noul",
+      "instructions": "Does `question` choose what users see or can do in a way no doc, ADR or decision quoted in `sources` already settles?",
+      "criteria": {
+        "true": "It sets new product behavior",
+        "false": "The sources already settle what users see and can do"
+      }
+    },
+    "sources_settle": {
+      "type": "noul",
+      "instructions": "Do the quotes in `sources` state what `answer` says, so a reader of them alone would reach it?",
+      "criteria": {
+        "true": "The quotes state it",
+        "false": "The quotes are silent, partial or point elsewhere"
+      }
+    }
+  },
+  "finding": {
+    "more_than_nit": {
+      "type": "noul",
+      "instructions": "Does `finding` say that something is untrue, wrong, missing or broken?",
+      "criteria": {
+        "true": "Yes: it says a statement is false, code or a test misbehaves, a requirement is unmet, or something needed is absent.",
+        "false": "No: it only suggests better wording, grammar, naming or comment style, and says nothing is wrong."
+      }
+    },
+    "code_defect": {
+      "type": "noul",
+      "instructions": "Would fixing what `finding` reports mean changing how code, a config or a test behaves?",
+      "criteria": {
+        "true": "The finding says something executes incorrectly, so the fix is to change the code, query, config value or test logic so that its result is right.",
+        "false": "The fix the finding asks for is to reword text, a comment, a doc or a message, to add a missing test or note, or to keep two lists in step. The behavior of what runs is described as correct as it stands."
+      }
+    },
+    "missed_requirement": {
+      "type": "noul",
+      "instructions": "Does `finding` say the change fails to deliver something that was asked for before the change was written, such as an issue's ask, a brief item, an acceptance criterion or a Decider's answer?",
+      "criteria": {
+        "true": "The finding names an outside ask (a numbered brief item, an issue's requirement, an acceptance criterion, a 'Done when', a Decider's ruling) and says the change leaves part of it undone or does it differently.",
+        "false": "The finding's yardstick is something else: a claim the change's own header, runbook or description makes, a standing repo convention or rule, a previous review's note, or the code's own behavior. Also false when the finding grants the ask is met and then reports a separate gap or bug."
+      }
+    },
+    "prose_only_fix": {
+      "type": "noul",
+      "instructions": "Can the problem in `finding` be fixed without changing how any code, test, script or config behaves?",
+      "criteria": {
+        "true": "Yes: the fix only edits words in a document, a comment or a pull request's text.",
+        "false": "No: the fix changes code, a test, a script, a config value, a schema or generated output."
+      }
+    }
+  }
+}

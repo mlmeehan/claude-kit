@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# The project's batch settings in effect, for the workflow's script and its agents, which read no settings file
+# themselves (the runbook, Settings). Prints one JSON object:
+#   owner_paths  BATCH_OWNER_PATHS        jev         whether BATCH_JEV is 1
+#   worktrees    BATCH_WORKTREES          wt_setup    BATCH_WT_SETUP (empty: none)
+#   gate         BATCH_GATE (empty: unset) land       BATCH_LAND
+# Exits 2 when there are no settings to read.
+set -euo pipefail
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
+# shellcheck source=../lib/common.sh
+. "$here/../lib/common.sh" || exit 2
+jq -nc --arg o "$BATCH_OWNER_PATHS" --arg j "${BATCH_JEV:-0}" --arg w "$BATCH_WORKTREES" --arg s "${BATCH_WT_SETUP:-}" \
+    --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" \
+    '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l}'

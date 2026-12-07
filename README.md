@@ -17,6 +17,7 @@ Plugins carry no `version`, so you get each plugin as of the latest commit. Run 
 |---|---|
 | [yubikey-otp-guard](plugins/yubikey-otp-guard) | Refuses a prompt holding a YubiKey one-time code, so a stray key touch never reaches the model or the transcript. |
 | [rust-target-sweep](plugins/rust-target-sweep) | Keeps a Rust project's `target/` in check at session start. |
+| [batch](plugins/batch) | Works through a set of GitHub issues in rounds: triage, test-first builds in worktrees, a whole-branch review, the gate and CI, then one PR per round. |
 
 ## Layout
 

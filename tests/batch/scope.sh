@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Tests batch-scope, the batch workflow's scope and build order , against a fake gh reading a graph.
+set -uo pipefail
+tmp=$(mktemp -d)
+# shellcheck source=env.sh
+. "$(dirname "$0")/env.sh"
+trap 'rm -rf "$tmp"' EXIT
+checks=0 failures=0
+check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1"; fi; }
+
+# The graph: issue -> title, state, labels, children (sub-issues) and blockers (blocked_by).
+#   100 (parent, blocked by 400) -> 101 (blocked by 200), 102 (parent) -> 103 (blocked by 300), 104 (closed)
+#   300 (parent) -> 301, 302 (wontfix);  500 unrelated;  700 <-> 701 a cycle;  800 has an open PR
+cat >"$tmp/graph.json" <<'EOF'
+{"100": {"children": [101, 102, 104], "blockers": [400]},
+ "101": {"blockers": [200]}, "102": {"children": [103]}, "103": {"blockers": [300]}, "104": {"state": "closed"},
+ "200": {}, "300": {"children": [301, 302]}, "301": {}, "302": {"labels": ["wontfix"]}, "400": {}, "500": {},
+ "700": {"blockers": [701]}, "701": {"blockers": [700]}, "800": {}, "900": {"blockers": [901]}, "901": {},
+ "50": {"children": [51, 52, 53, 54]}, "51": {}, "52": {"blockers": [51]}, "53": {"blockers": [52]}, "54": {},
+ "70": {"children": CHILDREN}, "80": {"more": true},
+ "60": {"children": [104]}, "61": {"blockers": [60]}, "62": {"labels": ["needs-info"]}, "63": {"labels": ["ready-for-human"]}}
+EOF
+perl -pi -e "s/CHILDREN/[$(seq 1001 1045 | paste -sd, -)]/" "$tmp/graph.json"
+echo '[{"number": 42, "closingIssuesReferences": [{"number": 800}]}]' >"$tmp/prs.json"
+cat >"$tmp/gh" <<'EOF'
+#!/usr/bin/env python3
+import json, os, re, sys
+g = json.load(open(os.environ["FIX"] + "/graph.json"))
+def issue(n):
+    d = g.get(str(n), {})
+    return {"number": n, "title": f"t{n}", "state": d.get("state", "open"), "labels": [{"name": l} for l in d.get("labels", [])]}
+a = " ".join(sys.argv[1:])
+if a.startswith("pr list --state all"):
+    print('[{"number": 9}]' if "with-pr" in a else "[]"); sys.exit()
+if a.startswith("pr list"):
+    print(open(os.environ["FIX"] + "/prs.json").read()); sys.exit()
+if sys.argv[1:3] != ["api", "graphql"]: sys.exit(f"unexpected: {a}")
+open(os.environ["FIX"] + "/calls", "a").write("graphql\n")
+def node(n):
+    i = issue(n)
+    return {"number": n, "title": i["title"], "state": i["state"].upper()}
+def full(n):
+    d = g.get(str(n), {})
+    edge = lambda k: {"pageInfo": {"hasNextPage": d.get("more", False)}, "nodes": [node(x) for x in d.get(k, [])]}
+    return dict(node(n), labels={"nodes": issue(n)["labels"]}, subIssues=edge("children"), blockedBy=edge("blockers"))
+print(json.dumps({"data": {"repository": {f"i{n}": full(int(n)) for n in re.findall(r"issue\(number: (\d+)\)", a)}}}))
+EOF
+chmod +x "$tmp/gh"
+export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state
+mkdir -p "$tmp/state"
+scope() { (cd "$tmp" && python3 -I "$root/batch-scope" "$@") >"$tmp/out" 2>"$tmp/err"; }
+q() { python3 -c "import json,sys; d=json.load(open('$tmp/out')); print($1)"; }
+is() { [[ $(q "$1") == "$2" ]] || { echo "  $1 = $(q "$1"), want $2" >&2; return 1; }; }
+
+scope --named 100
+check "named: exits 0" test $? = 0
+check "named: leaves in build order, blockers first" is "[o['number'] for o in d['order']]" "[200, 301, 400, 101]"
+check "named: a leaf waits on its own and its parent's blockers" is "[o['blocked_by'] for o in d['order'] if o['number']==101][0]" "[200, 400]"
+check "named: parents are never built" is "d['parents']" "[100, 102, 300]"
+check "named: a wontfix leaf is skipped" is "{s['number']: s['why'] for s in d['skipped']}[302]" "labeled wontfix"
+check "named: a grandchild waiting on a skipped blocker's leaf is skipped" is "{s['number']: s['why'] for s in d['skipped']}[103]" "waits on #302 (skipped)"
+check "named: a closed child is out" is "104 in [o['number'] for o in d['order']] + [s['number'] for s in d['skipped']]" "False"
+check "named: an unrelated issue is out of scope" is "500 in [o['number'] for o in d['order']]" "False"
+check "named: nothing left past the order" is "d['queue_empty']" "True"
+
+scope --named 100 --max 1
+check "named --max 1: a prefix of max+2" is "[o['number'] for o in d['order']]" "[200, 301, 400]"
+check "named --max 1: more is left" is "d['queue_empty']" "False"
+
+scope --named 100 --exclude 200
+check "named: an excluded blocker skips what waits on it" is "{s['number']: s['why'] for s in d['skipped']}[101]" "waits on #200 (skipped)"
+
+scope --named 700
+check "named: a cycle is skipped" is "sorted(s['number'] for s in d['skipped'] if s['why']=='in a dependency cycle')" "[700, 701]"
+check "named: a cycle builds nothing" is "d['order']" "[]"
+
+scope --named 800
+check "named: an issue an open PR closes is skipped" is "d['skipped'][0]['why']" "open PR #42 closes it"
+
+scope --ranked 900 500
+check "ranked: an open blocker outside the list skips" is "{s['number']: s['why'] for s in d['skipped']}[900]" "open blocker #901 outside the batch"
+check "ranked: the rest keeps its rank" is "[o['number'] for o in d['order']]" "[500]"
+scope --ranked 901 900 500
+check "ranked: a blocker in the list goes first and is waited on" is "[(o['number'], o['blocked_by']) for o in d['order']]" "[(901, []), (900, [901]), (500, [])]"
+scope --ranked 100
+check "ranked: a parent is skipped" is "d['skipped'][0]['why']" "has open sub-issues"
+
+scope --ranked 62 63
+check "ranked: needs-info and ready-for-human are skipped" is "d['order']" "[]"
+scope --named 62 63
+check "named: both are taken in" is "[o['number'] for o in d['order']]" "[62, 63]"
+echo '{"issues": {"62": {"skipped": true, "questions": []}, "63": {"skipped": false, "questions": [{"answer": "x"}, {"answer": ""}]}, "500": {"questions": [{"answer": "x"}]}}}' >"$tmp/state/panel.json"
+scope --named 62 63 500
+check "the panel: a skipped issue and one with an open question stay out" is "[(s['number'], s['why']) for s in d['skipped']]" "[(62, 'skipped by the owner'), (63, \"waits on the owner's answer\")]"
+check "the panel: an answered one builds" is "[o['number'] for o in d['order']]" "[500]"
+rm "$tmp/state/panel.json"
+scope --named 60 61 --status
+check "a parent whose sub-issues are all closed isn't built, and is finished" is "(d['finished'], [o['number'] for o in d['order']])" "([{'number': 60, 'child': 104}], [61])"
+check "--status lists the closed sub-issues" is "d['done']" "[{'number': 104, 'title': 't104'}]"
+
+# Branches on origin, and a round on an open PR's branch.
+repo=$tmp/repo
+git init -q --bare "$tmp/origin.git"
+git init -q "$repo"
+g() { git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+g commit -q --allow-empty -m "GH #500: on main"
+g remote add origin "$tmp/origin.git"
+g push -q origin HEAD:refs/heads/main HEAD:refs/heads/500-mine HEAD:refs/heads/200-batch-with-pr HEAD:refs/heads/301-batch-alone
+g commit -q --allow-empty -m "GH #51: carried"
+g push -q origin HEAD:refs/heads/51-batch-x
+g fetch -q origin
+rscope() { (cd "$repo" && python3 -I "$root/batch-scope" "$@") >"$tmp/out" 2>"$tmp/err"; }
+rscope --named 500 200 301
+check "a branch on origin takes its issue, but a batch's whose PR doesn't close it" is "[o['number'] for o in d['order']]" "[200]"
+rscope --named 50 --on origin/51-batch-x
+check "--on: only what waits on the branch's issues, and what waits on that" is "[(o['number'], o['blocked_by']) for o in d['order']]" "[(52, []), (53, [52])]"
+check "--on: the rest builds from main" is "{s['number']: s['why'] for s in d['skipped']}" "{54: 'builds from main'}"
+rscope --named 50 --on origin/none
+check "--on: an unreadable branch exits 1" test $? = 1
+
+rm "$tmp/calls"
+scope --named 70 --max 98
+check "a wide tree is all read" is "len(d['order'])" "45"
+check "in a call for the top and three for its 45 sub-issues" test "$(wc -l <"$tmp/calls")" -eq 4
+scope --named 80
+check "more sub-issues than a call returns exits 1" test $? = 1
+
+scope --bogus
+check "usage exits 2" test $? = 2
+
+echo "test scope: $checks checks, $failures failures"
+[[ $failures -eq 0 ]]

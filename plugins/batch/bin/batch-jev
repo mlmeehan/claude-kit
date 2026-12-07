@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Ask TypeSafe's Jev typed questions (the runbook, Jev): the batch workflow's agents use it for
+# triage, decisions and review findings.
+#
+#   batch-jev --set triage|decision|finding < state.json
+#       stdin is the state; the set's questions come from lib/jev.json; prints the routed verdict (below)
+#   batch-jev --set triage|decision|finding --state '<json>'
+#       the same, with the state as one argument: a plain command, no heredoc, pipe or file
+#   batch-jev < request.json
+#       stdin is {"state": {...}, "questions": {...}}; prints Jev's raw answer
+#   batch-jev --probe
+#       one fixed question with no issue text; prints {"ok":true} and exits 0 when Jev answers, the run's Jev check
+#
+# The triage set's state is cut to {"issue": {"title", "body", "labels"}} here, whatever else the caller sent: never
+# comments.
+#
+# The model (BATCH_JEV_MODEL, .claude/batch.env) is added here. A noul is yes at 0.7 or above, no at 0.3 or below and unsettled
+# between (TypeSafe's starting thresholds). With --set it prints {"answers": <raw>, "route": ...}, the route worked out
+# in code from the answers as the runbook's Jev section says, so every agent routes alike:
+#   triage    {"ready": yes|no|unsettled, "open_choice": ..., "size": <score>, "batchable": bool (level 4 below 0.3),
+#              "migration": yes|no|unsettled}
+#   decision  {"owner": bool, "why": [<owner topics that sent it to the owner>], "sources_settle": bool}
+#   finding   {"keep": yes|no|unsettled, "kind": defect|missed|prose|other}
+# The key comes from TYPESAFE_API_KEY, or else from what BATCH_JEV_KEY_CMD (.claude/batch.env: a command such as a
+# secret manager's read) prints, and never reaches argv, a
+# file or the output. Never send a user's data or a secret. Exits 0 on an answer, 1 when TypeSafe refused or failed, 2
+# on usage.
+set -euo pipefail
+here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
+# shellcheck source=../lib/common.sh
+. "$here/../lib/common.sh"
+set_name=""
+probe=0
+usage() { echo "usage: batch-jev [--set triage|decision|finding [--state '<json>'] | --probe] < json" >&2; exit 2; }
+state_arg="" has_state=0
+while (($#)); do
+    case $1 in
+    --set) set_name=${2:-}; shift 2 || usage ;;
+    --state) state_arg=${2:-}; has_state=1; shift 2 || usage ;;
+    --probe) probe=1; shift ;;
+    *) usage ;;
+    esac
+done
+((has_state)) && [[ -z $set_name ]] && usage
+if [[ -z ${TYPESAFE_API_KEY:-} && -n ${BATCH_JEV_KEY_CMD:-} ]]; then
+    TYPESAFE_API_KEY=$(bash -c "$BATCH_JEV_KEY_CMD" 2>/dev/null) || TYPESAFE_API_KEY=
+fi
+[[ -n ${TYPESAFE_API_KEY:-} ]] || { echo "batch-jev: no key: set TYPESAFE_API_KEY, or BATCH_JEV_KEY_CMD in .claude/batch.env" >&2; exit 2; }
+model=${BATCH_JEV_MODEL:-jev-1.14.0}
+sets=${BATCH_JEV_SETS:-$here/../lib/jev.json}
+if ((probe)); then
+    req=$(jq -nc --arg m "$model" '{model: $m, state: {text: "The sky is blue."}, questions: {ok: {type: "noul",
+        instructions: "Does `text` name a color?", criteria: {true: "It names a color.", false: "It names none."}}}}')
+elif [[ -n $set_name ]]; then
+    jq -e --arg s "$set_name" 'has($s) and $s != "_about"' "$sets" >/dev/null ||
+        { echo "batch-jev: no question set $set_name in $sets" >&2; exit 2; }
+    if ((has_state)); then exec 0<<<"$state_arg"; fi
+    req=$(jq -c --arg m "$model" --arg s "$set_name" --slurpfile q "$sets" \
+        'def cut: (.issue // .) as $i | {issue: {title: ($i.title // ""), labels: ($i.labels // []),
+            body: ($i.body // "")}};
+        {model: $m, state: (if $s == "triage" then cut else . end), questions: $q[0][$s]}' 2>/dev/null) ||
+        { echo "batch-jev: stdin isn't a JSON state" >&2; exit 2; }
+else
+    req=$(jq -c --arg m "$model" '{model: $m, state, questions}' 2>/dev/null) ||
+        { echo "batch-jev: stdin isn't a JSON object with state and questions" >&2; exit 2; }
+fi
+out=$(curl -sS --max-time 120 -w '\n%{http_code}' -X POST "${BATCH_JEV_URL:-https://api.typesafe.ai/v1/systemone}" \
+    -H @<(printf 'Authorization: Bearer %s\n' "$TYPESAFE_API_KEY") -H 'Content-Type: application/json' \
+    --data-binary @- <<<"$req") || { echo "batch-jev: the request failed" >&2; exit 1; }
+code=${out##*$'\n'}
+body=${out%$'\n'*}
+[[ $code == 200 ]] || { echo "batch-jev: TypeSafe answered HTTP $code: ${body:0:200}" >&2; exit 1; }
+if ((probe)); then echo '{"ok":true}'; exit 0; fi
+[[ -n $set_name ]] || { echo "$body"; exit 0; }
+
+jq -c --arg s "$set_name" '
+    .answers as $a
+    | def p(k): $a[k].noul // null;
+      def band(x): if x == null then "unsettled" elif x >= 0.7 then "yes" elif x <= 0.3 then "no" else "unsettled" end;
+    {answers: $a, route: (
+      if $s == "triage" then
+        {ready: band(p("states_done")), open_choice: band(p("leaves_choice_open")),
+           size: ($a.size.score // null),
+           batchable: (($a.size.probabilities // null) as $sp | $sp != null and $sp != {} and (($sp["4"] // 0) < 0.3)),
+           migration: band(p("needs_migration"))}
+      elif $s == "decision" then
+        # Owner when any reserved topic is not a confident no; whether the sources settle it is reported, never
+        # routed: an implementation choice no source settles is for the Decider.
+        [("policy", "data_migration", "adr_change", "spending_or_terms", "product_direction") | select((p(.) // 1) > 0.3)] as $why
+        | {owner: ($why | length > 0), why: $why, sources_settle: ((p("sources_settle") // 0) >= 0.7)}
+      else
+        {keep: band(p("more_than_nit")),
+         kind: (if (p("missed_requirement") // 0) >= 0.7 then "missed" elif (p("code_defect") // 0) >= 0.7 then "defect"
+                elif (p("prose_only_fix") // 0) >= 0.7 then "prose" else "other" end)}
+      end)}' <<<"$body"

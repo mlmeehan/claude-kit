@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/batch-guard.sh", "timeout": 5 }] },
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/batch-step.sh tick", "timeout": 5 }] }
+    ],
+    "SubagentStop": [
+      { "matcher": "^batch:batch-(reader|builder|gater|runner)$", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/batch-step.sh stop", "timeout": 15 }] }
+    ]
+  }
+}

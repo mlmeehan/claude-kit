@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# One batch workflow telemetry record, kind `batch` with the event named first (the runbook,
+# Telemetry). Every record carries the project (.claude/batch.env), which the board filters on.
+#
+#   batch-record batch_issue '<json>'     one issue: batch, issue, outcome, agent ids, tokens, cost
+#   batch-record batch_run '<json>'       one batch: its issues, PR, merged or escalated, tokens, cost, seconds
+#   batch-record batch_step '<json>'      one role agent step's card on the board, from its hooks
+#   batch-record batch_capacity '<json>'  the host's room for builds while a batch runs, from the same hooks
+#
+# The attributes are names, ids, counts, durations and figures only. Always exits 0, as the sender does, except on
+# usage (2).
+set -euo pipefail
+case ${1:-} in batch_issue | batch_run | batch_step | batch_capacity) ;; *) echo "usage: batch-record batch_issue|batch_run|batch_step|batch_capacity '<json>'" >&2; exit 2 ;; esac
+[[ -n ${2:-} ]] || { echo "usage: batch-record $1 '<json>'" >&2; exit 2; }
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
+# shellcheck source=../lib/common.sh
+. "$here/../lib/common.sh"
+# shellcheck source=../lib/telemetry.sh
+. "$here/../lib/telemetry.sh"
+attrs=$(jq -c --arg k "$1" --arg p "$BATCH_PROJECT" '. + {source: "batch_workflow", event: $k, project: $p}' <<<"$2") || { echo "record: not a JSON object" >&2; exit 2; }
+telemetry_emit batch "$attrs"

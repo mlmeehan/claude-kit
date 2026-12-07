@@ -1,6 +1,8 @@
 {
   "name": "claude-kit",
-  "owner": { "name": "mlmeehan" },
+  "owner": {
+    "name": "mlmeehan"
+  },
   "description": "Plugins for Claude Code: workflows, skills, agents and hooks.",
   "plugins": [
     {
@@ -12,6 +14,11 @@
       "name": "rust-target-sweep",
       "source": "./plugins/rust-target-sweep",
       "description": "Keeps a Rust project's target/ in check at session start: drops stale incremental sessions, then runs cargo sweep to a size cap."
+    },
+    {
+      "name": "batch",
+      "source": "./plugins/batch",
+      "description": "Runs a batch of GitHub issues through triage, test-first builds in worktrees, a whole-branch review, the project's gate and CI, and lands one PR per round, with the owner's questions on a local panel."
     }
   ]
 }
