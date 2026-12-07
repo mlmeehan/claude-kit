@@ -1,0 +1,16 @@
+{
+  "name": "yubikey-otp-guard",
+  "description": "Refuses a prompt that holds a YubiKey one-time code, so a stray key touch never reaches the model or the transcript.",
+  "author": {
+    "name": "mlmeehan"
+  },
+  "homepage": "https://github.com/mlmeehan/claude-kit/tree/main/plugins/yubikey-otp-guard",
+  "repository": "https://github.com/mlmeehan/claude-kit",
+  "license": "MIT",
+  "keywords": [
+    "hooks"
+  ],
+  "network": {
+    "hosts": []
+  }
+}

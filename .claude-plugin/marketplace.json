@@ -1,0 +1,17 @@
+{
+  "name": "claude-kit",
+  "owner": { "name": "mlmeehan" },
+  "description": "Plugins for Claude Code: workflows, skills, agents and hooks.",
+  "plugins": [
+    {
+      "name": "yubikey-otp-guard",
+      "source": "./plugins/yubikey-otp-guard",
+      "description": "Refuses a prompt that holds a YubiKey one-time code, so a stray key touch never reaches the model or the transcript."
+    },
+    {
+      "name": "rust-target-sweep",
+      "source": "./plugins/rust-target-sweep",
+      "description": "Keeps a Rust project's target/ in check at session start: drops stale incremental sessions, then runs cargo sweep to a size cap."
+    }
+  ]
+}

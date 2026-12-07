@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Offline tests for the plugins' hook scripts. Run: tests/hooks.sh
+set -uo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+checks=0 failures=0
+check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1"; fi; }
+
+# --- yubikey-otp-guard
+otp="$root/plugins/yubikey-otp-guard/hooks/block-otp.sh"
+out=$(jq -n '{prompt: "fix the build"}' | "$otp")
+check "an ordinary prompt passes" test -z "$out"
+code=$(printf 'c%.0s' {1..44})
+out=$(jq -n --arg p "here: $code" '{prompt: $p}' | "$otp")
+check "a prompt holding a key touch is blocked" test "$(jq -r .decision <<<"$out")" = block
+out=$(jq -n --arg p "${code:0:43}" '{prompt: $p}' | "$otp")
+check "43 modhex characters are not a key touch" test -z "$out"
+out=$(echo 'not json' | "$otp"); status=$?
+check "bad input lets the prompt through" test $status = 0 -a -z "$out"
+
+# --- rust-target-sweep
+sweep="$root/plugins/rust-target-sweep/hooks/rust-target-sweep.sh"
+p="$tmp/proj"; inc="$p/target/debug/incremental"
+mkdir -p "$inc/old_crate/s-old" "$inc/live/s-new" "$inc/live/s-old"
+touch "$p/Cargo.toml"
+touch -t 202001010000 "$inc/old_crate/s-old" "$inc/old_crate" "$inc/live/s-old"
+CLAUDE_PROJECT_DIR=$p PATH="/usr/bin:/bin" "$sweep" --sync
+check "a stale incremental session is deleted" test ! -e "$inc/live/s-old"
+check "a fresh one is kept" test -d "$inc/live/s-new"
+check "a stale crate folder left empty goes" test ! -e "$inc/old_crate"
+check "the lock is released" test ! -e "$p/target/.rust-target-sweep.lock"
+mkdir -p "$inc/live/s-old2" "$p/.claude/hooks" && touch -t 202001010000 "$inc/live/s-old2" && touch "$p/.claude/hooks/target-sweep.sh"
+CLAUDE_PROJECT_DIR=$p "$sweep" --sync
+check "a project with its own sweep is skipped" test -d "$inc/live/s-old2"
+CLAUDE_PROJECT_DIR="$tmp/none" "$sweep" --sync; status=$?
+check "a project with no target/ is left alone" test $status = 0
+
+echo "test hooks: $checks checks, $failures failures"
+[[ $failures == 0 ]]

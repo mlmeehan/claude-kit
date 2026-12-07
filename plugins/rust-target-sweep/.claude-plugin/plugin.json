@@ -1,0 +1,16 @@
+{
+  "name": "rust-target-sweep",
+  "description": "Keeps a Rust project's target/ in check at session start: drops stale incremental sessions, then runs cargo sweep to a size cap.",
+  "author": {
+    "name": "mlmeehan"
+  },
+  "homepage": "https://github.com/mlmeehan/claude-kit/tree/main/plugins/rust-target-sweep",
+  "repository": "https://github.com/mlmeehan/claude-kit",
+  "license": "MIT",
+  "keywords": [
+    "hooks"
+  ],
+  "network": {
+    "hosts": []
+  }
+}

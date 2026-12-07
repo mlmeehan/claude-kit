@@ -1,0 +1,44 @@
+# claude-kit
+
+Plugins for [Claude Code](https://code.claude.com): workflows, skills, agents and hooks, offered as one plugin marketplace.
+
+## Install
+
+```
+/plugin marketplace add mlmeehan/claude-kit
+/plugin install <plugin>@claude-kit
+```
+
+Plugins carry no `version`, so you get each plugin as of the latest commit. Run `/plugin marketplace update claude-kit` to update, or turn on auto-update for the marketplace in `/plugin`.
+
+## Plugins
+
+| Plugin | What it does |
+|---|---|
+| [yubikey-otp-guard](plugins/yubikey-otp-guard) | Refuses a prompt holding a YubiKey one-time code, so a stray key touch never reaches the model or the transcript. |
+| [rust-target-sweep](plugins/rust-target-sweep) | Keeps a Rust project's `target/` in check at session start. |
+
+## Layout
+
+Each plugin is a folder under `plugins/`, listed in [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json):
+
+```
+plugins/<name>/
+├── .claude-plugin/plugin.json
+├── README.md
+├── skills/<skill>/SKILL.md     skills, run as /<name>:<skill>
+├── agents/*.md                 subagents
+├── hooks/hooks.json            hooks; scripts beside it, called as "${CLAUDE_PLUGIN_ROOT}"/hooks/...
+├── workflows/*.js              Workflow scripts, run as /<name>:<meta.name>
+└── bin/                        executables put on the Bash PATH
+```
+
+A plugin holds only the folders it uses. See [CLAUDE.md](CLAUDE.md) for adding one.
+
+## Checks
+
+`tests/run.sh` runs `claude plugin validate` on the marketplace and on every plugin, ShellCheck on the scripts, and the offline tests. CI runs the same on every push.
+
+## License
+
+[MIT](LICENSE)
