@@ -139,7 +139,7 @@ The first step. Run the command the prompt gives, once, and return the id it pri
 
 ## Settings
 
-Run `batch-settings` and return its JSON as printed. It holds the owner's paths (`BATCH_OWNER_PATHS`), whether Jev is on (`BATCH_JEV`), the worktree folder and setup command, the gate and the land mode. The workflow's script reads no file, so this step reads them for it, and any step that needs a setting runs `batch-settings` itself. A failure ends the run.
+Run `batch-settings` and return its JSON as printed. It holds the owner's paths (`BATCH_OWNER_PATHS`), whether Jev is on (`BATCH_JEV`), the worktree folder and setup command, the gate and the land mode. The workflow's script reads no file, so this step reads them for it, and any step that needs a setting runs `batch-settings` itself. A failure ends the run, and so does a project with no gate (`BATCH_GATE`), before any issue is triaged.
 
 ## Jev check
 
@@ -226,7 +226,7 @@ Jev, a model of TypeSafe's (an outside service, which needs an API key), answers
 
 ## Integration branch
 
-Create `<lead>-batch-<batch>` from the base in its own worktree, `<worktrees>/<lead>-batch-<batch>`, and run the setup command there when there is one: `batch-settings` prints both, as `worktrees` and `wt_setup`. Don't push it: the first merge does, so a batch that merges nothing leaves no branch on origin to mark its lead issue as taken. When the branch and worktree exist already (a resumed run), reuse both. Return the branch, the worktree and its head.
+Create `<lead>-batch-<batch>` from the base in its own worktree, `<worktrees>/<lead>-batch-<batch>` (`batch-settings` prints `worktrees`), then run `batch-wt-setup` there, which runs the project's setup command when it has one. Don't push it: the first merge does, so a batch that merges nothing leaves no branch on origin to mark its lead issue as taken. When the branch and worktree exist already (a resumed run), reuse both. Return the branch, the worktree and its head.
 
 ## Capacity
 
@@ -236,13 +236,13 @@ Run `batch-capacity --wait --reserve <n>` with the count the prompt gives (build
 
 One agent per issue, start to finish in one context.
 
-1. When `batch-<batch>/leaf-<n>` or its worktree exists already (a resumed run), run `batch-leaf clear <batch> <n> --into <integration branch>`, which keeps unmerged work as `batch-<batch>/unfinished-<n>`: the build starts over, with that as an earlier try. Then `git worktree add -b batch-<batch>/leaf-<n> <worktrees>/batch-<batch>-leaf-<n> <integration branch>`, and the setup command there when there is one (`batch-settings`: `worktrees`, `wt_setup`). The leaf branch stays local and is never pushed.
+1. When `batch-<batch>/leaf-<n>` or its worktree exists already (a resumed run), run `batch-leaf clear <batch> <n> --into <integration branch>`, which keeps unmerged work as `batch-<batch>/unfinished-<n>`: the build starts over, with that as an earlier try. Then `git worktree add -b batch-<batch>/leaf-<n> <worktrees>/batch-<batch>-leaf-<n> <integration branch>`, then `batch-wt-setup` there (`batch-settings` prints `worktrees`). The leaf branch stays local and is never pushed.
 2. Build test-first from the brief and the settled decisions, to the project's conventions (`CLAUDE.md` or `AGENTS.md`, and the docs they point to).
 3. Run only the new tests and those the change directly affects: the named tests of each package or module you touched, and its lint. No `batch-gate`, and no run of the whole suite: that is the Gate step's.
 4. Review your own diff against the issue's acceptance and the conventions, fix what you find, and rerun the affected tests.
 5. Commit as `GH #<n>: <what changed>`. These subjects stay inside the batch: the PR's squash replaces them on `main`. Return `stuck` with the reason when it can't be finished; leave the worktree for the merge step to remove.
 
-**Shared files:** a round keeps issues that share a file, and builds them one after the other. An issue builds once every issue chosen before it that shares one of its files has merged or got stuck, so it starts from an integration tip that holds their changes. Lockfiles (`Cargo.lock`, `package-lock.json`) don't count. The prompt names the issues that merged first: build on their code, and don't redo or undo it. Unlike a blocker, one that got stuck doesn't stop the issue. Built side by side, two issues sharing a hub file (`engine.rs`, `session.rs`, `server.rs`) conflicted at the merge in 25–40% of past edits, and a later round costs its own triage, review, gate and CI.
+**Shared files:** a round keeps issues that share a file, and builds them one after the other. An issue builds once every issue chosen before it that shares one of its files has merged or got stuck, so it starts from an integration tip that holds their changes. Lockfiles (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`) don't count. The prompt names the issues that merged first: build on their code, and don't redo or undo it. Unlike a blocker, one that got stuck doesn't stop the issue. Built side by side, two issues editing the same hub file often conflict at the merge, and a later round costs its own triage, review, gate and CI.
 
 **An earlier try:** when the prompt names unfinished branches, read what they add (`git diff <base>...<branch>`, and the messages) before writing anything. They are unreviewed, and got stuck or were cut off. Where the work is sound and does what the brief asks, bring it in (`git merge`, or `git cherry-pick` of what holds); otherwise write it afresh. Either way the tests and self-review cover all of it. Say in `summary` what you took, and leave those branches as they are.
 

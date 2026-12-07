@@ -24,7 +24,7 @@ settle() { for _ in $(seq 50); do [[ $(records) -ge $1 ]] && return; sleep 0.1; 
 sub=$tmp/sess/subagents/workflows/wf_1
 mkdir -p "$sub"
 cat >"$sub/agent-a1.jsonl" <<'EOF'
-{"type":"user","message":{"content":"[Workflow harness \u2014 computed task] The task text below was computed at runtime.\n\n    [batch-step batch=2026-12-06-1 phase=Build label=build_#3501 issue=3501 model=opus effort=medium]\n    You are one agent"}}
+{"type":"user","message":{"content":"[Workflow harness \u2014 computed task] The task text below was computed at runtime.\n\n    [batch-step batch=2026-12-06-1 phase=Build label=build_#501 issue=501 model=opus effort=medium]\n    You are one agent"}}
 {"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":500,"cache_read_input_tokens":90000,"cache_creation_input_tokens":2000}}}
 {"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":500,"cache_read_input_tokens":90000,"cache_creation_input_tokens":2000}}}
 {"type":"assistant","message":{"id":"m2","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":20}}}
@@ -39,7 +39,7 @@ settle 1
 check "the first tick sends a record" test "$(records)" = 1
 check "the record is a batch_step" test "$(attr event)" = batch_step
 check "it carries the project" test "$(attr project)" = testproj
-check "its card is the issue" test "$(attr card)" = '#3501'
+check "its card is the issue" test "$(attr card)" = '#501'
 check "its column is the phase" test "$(attr column)" = Build
 check "it is running" test "$(attr status)" = running
 check "turns count each API message once" test "$(attr turns)" = 2
@@ -54,7 +54,7 @@ check "the stopped step is done" test "$(attr status)" = "done"
 check "the panel has its last record" test "$(jq -r .status "$XDG_STATE_HOME/batch/testproj/live/a1.json")" = "done"
 check "stop clears the step's state" test ! -e "$XDG_STATE_HOME/batch/testproj/steps/a1"
 
-first '{"type":"user","message":{"content":"[batch-step batch=x phase=Build label=merge_#3501 issue=3501 model=sonnet effort=medium]"}}' "$sub/agent-a1.jsonl"
+first '{"type":"user","message":{"content":"[batch-step batch=x phase=Build label=merge_#501 issue=501 model=sonnet effort=medium]"}}' "$sub/agent-a1.jsonl"
 stop_input a2 "$sub/agent-a1.jsonl" | "$hook" stop
 check "a merge step sits in the Merge column" test "$(attr column)" = Merge
 first '{"type":"user","message":{"content":"[batch-step batch=x phase=Review label=refute_f1:9 issue=0 model=opus effort=medium]"}}' "$sub/agent-a1.jsonl"

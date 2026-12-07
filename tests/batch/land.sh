@@ -26,10 +26,10 @@ GH
 chmod +x "$tmp/gh"
 export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state BATCH_LAND_POLL_S=0 BATCH_LAND_WAIT_S=2 BATCH_LAND=ready
 view() { # view STATE HEAD MERGESTATE AUTO [PATH] [CONCLUSION]
-    jq -nc --arg s "$1" --arg h "$2" --arg m "$3" --argjson a "$4" --arg p "${5:-crates/engine/src/x.rs}" --arg c "${6:-SUCCESS}" \
+    jq -nc --arg s "$1" --arg h "$2" --arg m "$3" --argjson a "$4" --arg p "${5:-src/core/x.rs}" --arg c "${6:-SUCCESS}" \
         '{state: $s, headRefOid: $h, isDraft: true, mergeStateStatus: $m, autoMergeRequest: (if $a then {mergeMethod: "SQUASH"} else null end), statusCheckRollup: [{conclusion: $c}]}'
 }
-scene() { : >"$tmp/calls"; rm -f "$tmp/n" "$tmp/draft" "$tmp/stuck"; printf 'crates/engine/src/x.rs\n' >"$tmp/files"; printf '%s\n' "$@" >"$tmp/views"; }
+scene() { : >"$tmp/calls"; rm -f "$tmp/n" "$tmp/draft" "$tmp/stuck"; printf 'src/core/x.rs\n' >"$tmp/files"; printf '%s\n' "$@" >"$tmp/views"; }
 land() { "$root/batch-land" "$@" >"$tmp/out" 2>&1; rc=$?; }
 called() { grep -q -- "$1" "$tmp/calls"; }
 
@@ -46,7 +46,7 @@ land 9 $sha
 check "a head that isn't the reviewed one is held" test $rc = 4
 check "and never marked ready" bash -c "! grep -q '^pr ready 9$' '$tmp/calls'"
 scene "$(view OPEN $sha CLEAN false)"
-{ seq -f 'crates/engine/src/f%g.rs' 150; echo .github/workflows/ci.yml; } >"$tmp/files"
+{ seq -f 'src/core/f%g.rs' 150; echo .github/workflows/ci.yml; } >"$tmp/files"
 land 9 $sha
 check "the owner's paths are held, past the first hundred files" test $rc = 5
 scene "$(view OPEN $sha CLEAN false)" "$(view OPEN $sha DIRTY true)"

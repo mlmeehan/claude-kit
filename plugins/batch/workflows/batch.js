@@ -82,7 +82,7 @@ const S = (props, req) => ({ type: 'object', properties: props, required: req ||
 const STR = { type: 'string' }, INT = { type: 'integer' }, BOOL = { type: 'boolean' }
 const ARR = (items) => ({ type: 'array', items })
 const OK = S({ ok: BOOL, line: STR })
-const SETTINGS = S({ owner_paths: STR, jev: BOOL })
+const SETTINGS = S({ owner_paths: STR, jev: BOOL, gate: STR })
 const SCOPE = S({
   order: ARR(S({ number: INT, title: STR, blocked_by: ARR(INT) })),
   parents: ARR(INT), skipped: ARR(S({ number: INT, why: STR })), queue_empty: BOOL,
@@ -150,6 +150,7 @@ Section: Settings. Run batch-settings and return its JSON as it printed it.`,
   { agentType: 'batch-runner', label: 'settings', phase: 'Select', schema: SETTINGS, model: 'haiku', effort: 'low' }))
 try { OWNER_PATHS = conf && conf.owner_paths ? new RegExp(conf.owner_paths) : null } catch { OWNER_PATHS = null }
 if (!OWNER_PATHS) return { batch: A.batch, outcome: 'failed', step: 'settings', reasons: [conf ? `BATCH_OWNER_PATHS isn't a regular expression: ${conf.owner_paths}` : 'the settings step died'] }
+if (!conf.gate) return { batch: A.batch, outcome: 'failed', step: 'settings', reasons: ['the project sets no gate: set BATCH_GATE in .claude/batch.env to the command its CI runs'] }
 // Jev is optional and off unless the settings turn it on: then a check makes sure it answers.
 const jevCheck = conf.jev ? await step(`You are one agent in the batch workflow, batch ${A.batch}. Read ${RB} first.
 Section: Jev check. Run batch-jev --probe and return ok true only when it exited 0.`,

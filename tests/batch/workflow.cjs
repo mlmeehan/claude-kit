@@ -51,7 +51,7 @@ function fakes(o) {
     if (l.startsWith('settle ')) return o.settleFails ? null : { ok: true, line: 'saved' }
     if (l.startsWith('ask ')) return o.askFails ? null : { ok: true, line: 'asked' }
     if (l.startsWith('split ')) return o.splitFails ? null : { created: [71, 72] }
-    if (l === 'settings') return o.settings !== undefined ? o.settings : { owner_paths: OWNER_RE, jev: !o.noJev }
+    if (l === 'settings') return o.settings !== undefined ? o.settings : { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check' }
     if (l === 'jev check') return { ok: !o.jevDown, line: '' }
     if (l === 'scope' || l === 'select') return { order: (o.order || [1, 2, 3, 4]).map((k) => ({ number: k, title: 't' + k, blocked_by: blocked[k] || [] })), parents: [], skipped: [], queue_empty: false }
     if (l.startsWith('triage')) {
@@ -214,7 +214,7 @@ const has = (r, re) => re.test(r.reasons.join(' | '))
   check('a full round asks nothing', !calls.some((c) => c.startsWith('answers')))
 
   // The owner's list is checked against the branch's own changes once it holds main, not main's changes a review read.
-  ;({ r } = await run({ ownerPaths: ['tools/panel'], mainPaths: ['f1', 'crates/host/src/lib.rs'] }))
+  ;({ r } = await run({ ownerPaths: ['tools/panel'], mainPaths: ['f1', 'src/app/main.py'] }))
   check("main's own owner paths, read by a review round, don't hold the batch", r.outcome === 'merged' && !has(r, /owner's list/))
   ;({ r } = await run({ mainPaths: ['f1', 'Cargo.toml'] }))
   check("the batch's own owner path still does", r.outcome !== 'merged' && has(r, /owner's list: Cargo\.toml/))
@@ -225,7 +225,7 @@ const has = (r, re) => re.test(r.reasons.join(' | '))
   check('a merge that returns no paths leaves what the reviews read', has(r, /owner's list: tools\/gh/))
 
   // Sharing files: built in turn, in build order, each from the tip holding what went before; lockfiles aren't shared.
-  ;({ r, calls, prompts } = await run({ par: 4, slow: { 1: 30, 3: 30 }, asks: [], order: [1, 2, 3, 5], files: { 1: ['engine.rs', 'a'], 2: ['b', 'Cargo.lock'], 3: ['engine.rs', 'session.rs'], 5: ['session.rs', 'Cargo.lock', 'c'] } }, { parallel: 4 }))
+  ;({ r, calls, prompts } = await run({ par: 4, slow: { 1: 30, 3: 30 }, asks: [], order: [1, 2, 3, 5], files: { 1: ['core.py', 'a'], 2: ['b', 'Cargo.lock'], 3: ['core.py', 'api.py'], 5: ['api.py', 'Cargo.lock', 'c'] } }, { parallel: 4 }))
   check('sharing files, all of them build in one round', JSON.stringify(r.merged) === '[1,2,3,5]' && !r.dropped.length)
   check('each after what it shares a file with', calls.indexOf('build #3') > calls.indexOf('merge #1') && calls.indexOf('build #5') > calls.indexOf('merge #3'))
   check('and told so', /Shares files with #1, merged into 1-batch-x/.test(prompts['build #3']) && /Shares files with #3,/.test(prompts['build #5']))
@@ -453,18 +453,18 @@ const has = (r, re) => re.test(r.reasons.join(' | '))
   check('pending CI is waited on', r.outcome === 'merged' && calls.filter((c) => c === 'ci').length === 3)
 
   // The batch's id.
-  ;({ r, calls, prompts } = await runRaw({ par: 3, id: { ok: true, line: '2026-12-05-9' } }, '3448'))
+  ;({ r, calls, prompts } = await runRaw({ par: 3, id: { ok: true, line: '2026-12-05-9' } }, '48'))
   check('with no id, one is claimed and used', r.batch === '2026-12-05-9' && /batch-2026-12-05-9/.test(prompts['integration branch']) && /batch-id and/.test(prompts['batch id']))
   for (const [why, id] of [['a failed claim', { ok: false, line: "can't read origin" }], ['an id of the wrong shape', { ok: true, line: 'done; 2026' }], ['a dead claim', null]]) {
-    ;({ r, calls } = await runRaw({ par: 3, id }, '3448'))
+    ;({ r, calls } = await runRaw({ par: 3, id }, '48'))
     check(`${why} stops the run`, r.outcome === 'failed' && r.step === 'batch id' && calls.length === 1)
   }
   ;({ r } = await run({ id: { ok: true, line: '2026-12-05-2' } }))
   check('a claim that answers another id than the one given stops the run', r.outcome === 'failed' && r.step === 'batch id')
 
   // The forms args take: a slash command passes text.
-  for (const [args, named] of [['3448', '3448'], [' #3448 3450 ', '3448 3450'], ['3448, #3450,3451', '3448 3450 3451'], ['3448 3448', '3448'], [3448, '3448'], [[3448, '#3450'], '3448 3450'], ['[3448]', '3448'],
-    ['{"issues": [3448], "land": false}', '3448'], [{ issues: ['3448'] }, '3448'], [{ batch: '2026-12-05-1', issues: 3448 }, '3448']]) {
+  for (const [args, named] of [['48', '48'], [' #48 50 ', '48 50'], ['48, #50,51', '48 50 51'], ['48 48', '48'], [48, '48'], [[48, '#50'], '48 50'], ['[48]', '48'],
+    ['{"issues": [48], "land": false}', '48'], [{ issues: ['48'] }, '48'], [{ batch: '2026-12-05-1', issues: 48 }, '48']]) {
     ;({ calls, prompts } = await runRaw({ par: 3 }, args))
     check(`args ${JSON.stringify(args)} name ${named}`, calls.includes('scope') && prompts.scope.includes(`--named ${named} --max 98`))
   }
@@ -472,10 +472,10 @@ const has = (r, re) => re.test(r.reasons.join(' | '))
     ;({ calls } = await runRaw({ par: 3 }, args))
     check(`args ${JSON.stringify(args)} take the queue`, calls.includes('select') && !calls.includes('scope'))
   }
-  ;({ calls } = await runRaw({ par: 3 }, '{"issues": [3448], "land": false}'))
+  ;({ calls } = await runRaw({ par: 3 }, '{"issues": [48], "land": false}'))
   check('a JSON string keeps land off', !calls.includes('land') && calls.includes('report'))
-  for (const args of ["3448 don't land", '3448 land=false', '3448-3450', '2026-12-05-1', '0', -1, 1.5, true, [3448, 'x'], [[3448]], '{"issues": [3448]', { issue: 3448 }, { lnad: false }, { land: 'false' },
-    { issues: ['all'] }, { issues: {} }, { batch: 'x' }, { max: '5' }, { parallel: 0 }, { exclude: ['y'] }, { base: '' }, { base: 'x; y' }, { resume: 1 }, { resume: [3448] }, { resume: [['x']] }, { resume: '[[]]' }, { answers: {} }]) {
+  for (const args of ["48 don't land", '48 land=false', '48-50', '2026-12-05-1', '0', -1, 1.5, true, [48, 'x'], [[48]], '{"issues": [48]', { issue: 48 }, { lnad: false }, { land: 'false' },
+    { issues: ['all'] }, { issues: {} }, { batch: 'x' }, { max: '5' }, { parallel: 0 }, { exclude: ['y'] }, { base: '' }, { base: 'x; y' }, { resume: 1 }, { resume: [48] }, { resume: [['x']] }, { resume: '[[]]' }, { answers: {} }]) {
     let err = null
     const f = runRaw({}, args)
     try { await f } catch (e) { err = e }
@@ -487,12 +487,25 @@ const has = (r, re) => re.test(r.reasons.join(' | '))
   check('with Jev off in the settings, no Jev step runs at all', r.outcome === 'merged' && !calls.some((c) => c.startsWith('jev')))
   ;({ r, calls } = await run({ settings: null }))
   check('a settings step dead twice stops the run before any work', r.outcome === 'failed' && r.step === 'settings' && calls.filter((c) => c === 'settings').length === 2 && !calls.includes('panel'))
-  ;({ r, calls } = await run({ settings: { owner_paths: '^(oops', jev: false } }))
+  ;({ r, calls } = await run({ settings: { owner_paths: '^(oops', jev: false, gate: 'make check' } }))
   check('owner paths that are no regular expression stop the run', r.outcome === 'failed' && r.step === 'settings' && /regular expression/.test(r.reasons[0]))
-  ;({ r } = await run({ settings: { owner_paths: '^lib/', jev: false }, mainPaths: ['f1', 'lib/x.py'] }))
+  ;({ r } = await run({ settings: { owner_paths: '^lib/', jev: false, gate: 'make check' }, mainPaths: ['f1', 'lib/x.py'] }))
   check("the project's own owner paths hold a batch", r.outcome !== 'merged' && has(r, /owner's list: lib\/x\.py/))
+  ;({ r, calls } = await run({ settings: { owner_paths: OWNER_RE, jev: false, gate: '' } }))
+  check('a project with no gate stops at the settings, before any triage', r.outcome === 'failed' && r.step === 'settings' && /BATCH_GATE/.test(r.reasons[0]) && !calls.some((c) => c.startsWith('triage')))
   ;({ prompts } = await run({}))
   check('every step reads its section of the runbook through batch-runbook', /batch-runbook/.test(prompts['triage #1']) && /batch-runbook/.test(prompts['batch id']))
+
+  // Every section a prompt names is in the runbook, as batch-runbook finds it: the part before a comma.
+  const heads = new Set(fs.readFileSync(path.join(plugin, 'reference', 'batch-workflow.md'), 'utf8').split('\n').filter((x) => x.startsWith('## ')).map((x) => x.slice(3).toLowerCase()))
+  const named = new Set()
+  for (const o of [{}, { findings: true, disputes: true }, { landAlways: 4 }, { ciSeq: ['fail'] }, { conflict: 1 }, { deaths: { 'integration branch': 1 } }, { noSlices: true }]) {
+    const { trace } = await run(o, { land: true })
+    trace.forEach((t) => { for (const m of t.matchAll(/Section: ([^.\n]+)\./g)) named.add(m[1]) })
+  }
+  const missing = [...named].filter((x) => !heads.has(x.split(',')[0].trim().toLowerCase()))
+  check(`every section a prompt names is in the runbook (${named.size} named)`, named.size > 25 && !missing.length)
+  if (missing.length) console.log('  missing:', missing)
 
   console.log(`test_batch_workflow: ${checks} checks, ${failures} failures`)
   process.exit(failures ? 1 : 0)

@@ -38,7 +38,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
 
   Both act only inside the four agents, and pass every other session's tool calls at once.
 - **Commands on the Bash `PATH`:**
-  - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-leaf`, `batch-capacity`, `batch-gate`, `batch-land`, `batch-parents` and `batch-next`;
+  - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-leaf`, `batch-capacity`, `batch-wt-setup`, `batch-gate`, `batch-land`, `batch-parents` and `batch-next`;
   - the owner's view: `batch-panel` and `batch-runbook`;
   - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-jev`, `batch-record` and `batch-telemetry`.
 
@@ -60,9 +60,9 @@ BATCH_PANEL_PORT=8790
 | `BATCH_PANEL_PORT` | `8790` | The panel's port on `127.0.0.1`. Give each project its own. |
 | `BATCH_PANEL_OPEN` | `1` | `0` prints the panel's address instead of opening it in the browser. |
 | `BATCH_WORKTREES` | `<checkout>/../<project>-worktrees` | Where the integration and build worktrees go. |
-| `BATCH_WT_SETUP` | none | A command run in each new worktree, such as `npm ci`. |
-| `BATCH_WORKTREE_GB` | `40` | A built worktree's size, for the capacity check. |
-| `BATCH_MIN_FREE_GB`, `BATCH_MIN_MEM_GB`, `BATCH_MAX_LOAD` | `50`, `8`, ¾ of the CPUs | Disk kept free past every worktree, memory a build needs, and the load a new build starts under. |
+| `BATCH_WT_SETUP` | none | A command `batch-wt-setup` runs in each new worktree, such as `npm ci`. |
+| `BATCH_WORKTREE_GB` | `10` | A built worktree's size, for the capacity check. |
+| `BATCH_MIN_FREE_GB`, `BATCH_MIN_MEM_GB`, `BATCH_MAX_LOAD` | `20`, `4`, ¾ of the CPUs | Disk kept free past every worktree, memory a build needs, and the load a new build starts under. |
 | `BATCH_BUILDER_DENY` | none | An extended regex over Bash commands the builder may not run, such as the whole test suite (`cargo test --workspace`). The full suite is the Gate step's. |
 | `BATCH_PROJECT` | the main checkout's folder name | The state folder's name, `~/.local/state/batch/<project>/`, and the telemetry's project tag. |
 | `BATCH_PASSED_LABEL` | `batch-passed` | The label on a PR that passed but waits on the owner. |

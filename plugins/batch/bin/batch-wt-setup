@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Runs the project's worktree setup command, BATCH_WT_SETUP in .claude/batch.env (such as `npm ci`), from the root of
+# the worktree it is run in (the runbook, Integration branch and Build), and logs its output.
+#
+#   batch-wt-setup    prints "wt-setup: none" when no command is set, "wt-setup: done" or "wt-setup: failed (exit N)",
+#                     then the log's path
+#
+# Exits 0 when there is nothing to run or it succeeded, 1 when it failed, 2 when the folder is in no repository.
+set -uo pipefail
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
+# shellcheck source=../lib/common.sh
+. "$here/../lib/common.sh" || exit 2
+[[ -n ${BATCH_WT_SETUP:-} ]] || { echo "wt-setup: none"; exit 0; }
+root=$(git rev-parse --show-toplevel) || exit 2
+cd "$root" || exit 2
+logs=$BATCH_STATE/wt-setup
+mkdir -p "$logs" || exit 2
+log=$logs/$(basename "$root").log
+if bash -c "$BATCH_WT_SETUP" >"$log" 2>&1; then
+    echo "wt-setup: done"; rc=0
+else
+    rc=$?; echo "wt-setup: failed (exit $rc)"; tail -20 "$log"; rc=1
+fi
+echo "wt-setup: log in $log"
+exit $rc

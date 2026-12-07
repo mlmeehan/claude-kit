@@ -18,9 +18,9 @@ here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
 # shellcheck source=../lib/common.sh
 . "$here/../lib/common.sh"
 
-min_free=${BATCH_MIN_FREE_GB:-50}
-wt_gb=${BATCH_WORKTREE_GB:-40}
-min_mem=${BATCH_MIN_MEM_GB:-8}
+min_free=${BATCH_MIN_FREE_GB:-20}
+wt_gb=${BATCH_WORKTREE_GB:-10}
+min_mem=${BATCH_MIN_MEM_GB:-4}
 disk=${BATCH_WORKTREES:-$HOME}
 cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
 max_load=${BATCH_MAX_LOAD:-$((cpus * 3 / 4))}

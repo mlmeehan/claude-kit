@@ -2,7 +2,8 @@
 # Prints the batch workflow's runbook, or one section of it: what each step's agent reads before it starts.
 #
 #   batch-runbook               the whole runbook
-#   batch-runbook <section>     one "## <section>" (its title, any case), up to the next
+#   batch-runbook <section>     one "## <section>" (its title, any case), up to the next; a name with a comma, as a
+#                               prompt gives "Review, the spec lens", is the section before the comma
 #   batch-runbook --sections    the section titles
 #
 # Exits 0, 1 when there is no such section.
@@ -12,9 +13,11 @@ case ${1:-} in
 '') cat "$book" ;;
 --sections) sed -n 's/^## //p' "$book" ;;
 *)
-    awk -v want="$*" '
+    want=$*
+    want=${want%%,*}
+    awk -v want="$want" '
         /^## / { on = (tolower(substr($0, 4)) == tolower(want)); if (on) found = 1 }
         on { print }
-        END { exit !found }' "$book" || { echo "batch-runbook: no section \"$*\" (batch-runbook --sections)" >&2; exit 1; }
+        END { exit !found }' "$book" || { echo "batch-runbook: no section \"$want\" (batch-runbook --sections)" >&2; exit 1; }
     ;;
 esac
