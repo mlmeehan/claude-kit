@@ -36,7 +36,7 @@ Each skipped issue has a `kind` from a fixed list (lib/common.py's SKIP_KINDS) a
 the owner answers or merges in this run, beside `why`, the words for people: a reader switches on kind, never on why.
 
 --landing: the open PRs labeled batch-landing, which batch-land puts on a PR before it marks it ready and takes off
-on every exit but one it couldn't hold: one still labeled was left by a land that never finished (a killed session) and
+on every exit but one it couldn't hold (or one whose land command still runs): one still labeled was left by a land that never finished (a killed session) and
 may be ready, auto-merge on. The workflow holds each (batch-land --hold) before it starts. Prints {"landing": [n]}.
 
 Otherwise prints one JSON object: {"order": [{"number", "title", "blocked_by"}], "parents": [n], "skipped": [{"number", "kind", "final", "why"}],

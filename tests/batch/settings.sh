@@ -68,13 +68,13 @@ for bad in 'BATCH_LAND=GH' 'BATCH_LAND=auto' 'BATCH_LAND_WAIT_S=0' 'BATCH_LAND_W
     'BATCH_BRANCH_FORMAT={lead}-x' 'BATCH_BRANCH_FORMAT={lead}/{batch}/' 'BATCH_BRANCH_FORMAT={lead} {batch}' \
     'BATCH_BRANCH_FORMAT=../{lead}-{batch}' 'BATCH_BRANCH_FORMAT=batch-{batch}-{lead}' 'BATCH_BRANCH_FORMAT={lead}-{batch}-{x}' \
     'BATCH_ISSUE_BRANCH={n}' 'BATCH_ISSUE_BRANCH=x-{m}/' 'BATCH_PR_TITLE=Batch {id}' "BATCH_PR_TITLE=it's {batch}" \
-    'BATCH_PR_TITLE=cost $5' 'BATCH_PR_TITLE=a`b`'; do
+    'BATCH_PR_TITLE=cost $5' 'BATCH_PR_TITLE=a`b`' 'BATCH_LAND=command' 'BATCH_LAND_EXITS=7=merge' 'BATCH_LAND_EXITS=256=fix' 'BATCH_LAND_ASKS=0' 'BATCH_LAND_ASKS=100'; do
     printf 'BATCH_GATE=make check\n%s\n' "$bad" >"$file"
     settings --check
     check "--check refuses $bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '${bad%%=*}' '$tmp/out'"
 done
 for good in 'BATCH_LAND=ready' 'BATCH_LAND_WAIT_S=520' 'BATCH_LAND_WAIT_S=21' 'BATCH_LAND_WAIT_S=539\nBATCH_LAND_SETTLE_S=1' 'BATCH_LAND_WAIT_S=' 'BATCH_LAND_CALL_S=60' \
-    'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\nBATCH_ISSUE_BRANCH=issue-{n}/' 'BATCH_BRANCH_FORMAT=' 'BATCH_BRANCH_FORMAT=b{batch}.{lead}' 'BATCH_PR_TITLE=Batch {batch}: GH {issues}'; do
+    'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\nBATCH_ISSUE_BRANCH=issue-{n}/' 'BATCH_BRANCH_FORMAT=' 'BATCH_BRANCH_FORMAT=b{batch}.{lead}' 'BATCH_PR_TITLE=Batch {batch}: GH {issues}' 'BATCH_LAND=command\nBATCH_LAND_CMD=ci/merge.sh' 'BATCH_LAND_EXITS=6=merge-main 8=fix 15=retry' 'BATCH_LAND_ASKS=30'; do
     printf 'BATCH_GATE=make check\n%b\n' "$good" >"$file"
     settings --check
     check "--check passes $good" test "$rc" = 0
@@ -150,6 +150,7 @@ echo '[{"number": "x"}]' >"$tmp/landing"
 start
 check "--start with a listing that isn't PR numbers: null" sj '.landing == null'
 check "  no preflight set: preflight_ok null" sj '.preflight == "" and .preflight_ok == null'
+check "  BATCH_LAND_ASKS unset: land_asks 12" sj '.land_asks == 12'
 # BATCH_PREFLIGHT: run from the project's root, its exit and last line the result.
 # shellcheck disable=SC2016 # the preflight itself expands $FIX
 printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT=pwd >"$FIX/ran"; exit 0\n' >"$file"

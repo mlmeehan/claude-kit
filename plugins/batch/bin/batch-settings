@@ -7,10 +7,12 @@
 #     worktrees    BATCH_WORKTREES          wt_setup    BATCH_WT_SETUP (empty: none)
 #     gate         BATCH_GATE (empty: unset) land       BATCH_LAND
 #     preflight    BATCH_PREFLIGHT (empty: none)  pr_title  BATCH_PR_TITLE (empty: none)
+#     land_asks    BATCH_LAND_ASKS (12): how many times a land command still running is asked again
 #     problems     what --check finds, but Jev, which --start asks (jev_ok)
 #   batch-settings --check   checks them without claiming or changing anything: the gate is set, BATCH_OWNER_PATHS is a
 #                            pattern grep -E accepts, the panel port is a port, the land settings are sound (lib/
-#                            common.sh's batch_land_problems: BATCH_LAND gh or ready, its waits whole seconds above
+#                            common.sh's batch_land_problems: BATCH_LAND gh, ready or command (with BATCH_LAND_CMD set),
+#                            BATCH_LAND_EXITS N=next words, its waits whole seconds above
 #                            0 (BATCH_LAND_CALL_S 1 to 60), the settle shorter than the wait, the two together 540 s or under), the
 #                            gate's waits are sound (batch_gate_problems: BATCH_GATE_WAIT_S and BATCH_GATE_POLL_S whole
 #                            seconds above 0, the wait 540 s or under), the branch names' settings are sound
@@ -55,6 +57,8 @@ while IFS= read -r p; do [[ -n $p ]] && problems+=("$p"); done < <(python3 -I -c
 BATCH_PREFLIGHT_S=${BATCH_PREFLIGHT_S:-120}
 [[ $BATCH_PREFLIGHT_S =~ ^[1-9][0-9]{0,2}$ ]] && ((BATCH_PREFLIGHT_S <= 300)) ||
     problems+=("BATCH_PREFLIGHT_S ($BATCH_PREFLIGHT_S) isn't a whole number of seconds from 1 to 300")
+BATCH_LAND_ASKS=${BATCH_LAND_ASKS:-12}
+[[ $BATCH_LAND_ASKS =~ ^[1-9][0-9]?$ ]] || problems+=("BATCH_LAND_ASKS ($BATCH_LAND_ASKS) isn't a whole number from 1 to 99")
 # The PR title's template: {batch} and {issues} its only fields, printable, and short enough for a title.
 t=${BATCH_PR_TITLE:-}
 if [[ -n $t ]]; then
@@ -72,8 +76,8 @@ if ((check)); then
     exit 0
 fi
 settings=$(jq -nc --arg o "$BATCH_OWNER_PATHS" --arg j "${BATCH_JEV:-0}" --arg w "$BATCH_WORKTREES" --arg s "${BATCH_WT_SETUP:-}" \
-    --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" --arg p "${BATCH_PREFLIGHT:-}" --arg t "${BATCH_PR_TITLE:-}" \
-    '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l, preflight: $p, pr_title: $t, problems: $ARGS.positional}' \
+    --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" --arg p "${BATCH_PREFLIGHT:-}" --arg t "${BATCH_PR_TITLE:-}" --arg a "$BATCH_LAND_ASKS" \
+    '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l, preflight: $p, pr_title: $t, land_asks: ($a | tonumber? // 12), problems: $ARGS.positional}' \
     --args ${problems[@]+"${problems[@]}"}) || exit 2
 ((start)) || { echo "$settings"; exit 0; }
 # The start's other parts, each its own result: none decides whether another runs.

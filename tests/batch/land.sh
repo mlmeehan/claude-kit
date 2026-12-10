@@ -103,13 +103,13 @@ view() {
     *) c="[{\"__typename\": \"CheckRun\", \"name\": \"build\", \"workflowName\": \"ci\", \"status\": \"COMPLETED\", \"conclusion\": \"$c\", \"startedAt\": \"2026-01-01T00:00:00Z\"}]" ;;
     esac
     jq -nc --arg s "$1" --arg h "$2" --arg m "$3" --argjson a "$4" --argjson c "$c" --argjson d "${6:-true}" --arg b "${7:-main}" --arg g "${8:-MERGEABLE}" \
-        '{state: $s, headRefOid: $h, baseRefName: $b, isDraft: $d, mergeable: $g, mergeStateStatus: $m,
+        '{state: $s, headRefOid: $h, headRefName: "9-batch-x", baseRefName: $b, isDraft: $d, mergeable: $g, mergeStateStatus: $m,
           autoMergeRequest: (if $a then {mergeMethod: "SQUASH"} else null end), statusCheckRollup: $c}'
 }
 # The gate's read: a draft at the reviewed head, its checks passed, which GitHub calls BLOCKED, as it calls a draft.
 gate=$(view OPEN $sha BLOCKED false)
 files() { jq -nc '[$ARGS.positional[] | {filename: .}]' --args "$@" >"$tmp/files"; }
-flags=(n ov last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi)
+flags=(landexit landsleep landmerge landenv n ov last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi)
 scene() { : >"$tmp/calls"; for f in "${flags[@]}"; do rm -f "${tmp:?}/$f"; done; files src/core/x.rs; printf '%s\n' "$@" >"$tmp/views"; }
 # land ARGS: runs batch-land, killed after 40 s so a wait that never ends fails its check instead of hanging the test.
 land() {
@@ -585,6 +585,81 @@ check "an App that can't give a token refuses, not falling back" bash -c "[[ $rc
 mkdir -p "$tmp/state"; printf '{"token": "tok123", "expires": %d}' $(($(date +%s) + 3000)) >"$tmp/state/app-token.json"
 out=$(BATCH_APP_ENV=$tmp/app.env BATCH_GH_REAL=$tmp/bin/gh "$root/batch-gh" pr list); rc=$?
 check "a cached token is used" test "$out" = "real tok123 pr list"
+
+# --- BATCH_LAND=command: the project's own merge, run in the background and watched. The stub records its
+# environment, sleeps $FIX/landsleep seconds, merges the PR when $FIX/landmerge is there, and exits $FIX/landexit (0).
+cat >"$tmp/landcmd" <<'CMD'
+#!/usr/bin/env bash
+env | grep -E '^BATCH_LAND_(PR|SHA|BRANCH)=' | sort >"$FIX/landenv"
+echo "checking"
+[[ -e $FIX/landsleep ]] && sleep "$(cat "$FIX/landsleep")"
+if [[ -e $FIX/landmerge ]]; then
+    jq -c '.state = "MERGED"' <<<"$(cat "$FIX/ov" 2>/dev/null || echo '{}')" >"$FIX/ov.t" && mv "$FIX/ov.t" "$FIX/ov"
+fi
+echo "the last line here"
+exit "$(cat "$FIX/landexit" 2>/dev/null || echo 0)"
+CMD
+chmod +x "$tmp/landcmd"
+cland() { BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd BATCH_LAND_EXITS='7=merge-main 8=fix' land "$@"; }
+recorded() { python3 -I "$plugin/lib/landrun.py" state 9 $sha | jq -r .state; }
+cscene() { scene "$@"; rm -rf "$tmp/state/land"; }
+
+cscene "$gate"; touch "$tmp/landmerge"
+cland 9 $sha
+check "command: the gate, ready, then the land command, which merges it: merged" says true "done" merged false
+check "  marked ready before the command ran, the label off after" bash -c "grep -q '^pr ready 9$' '$tmp/calls'" && check "  label off" unlabeled
+check "  the command saw the PR, the reviewed head and the branch" test "$(cat "$tmp/landenv")" = "$(printf 'BATCH_LAND_BRANCH=9-batch-x\nBATCH_LAND_PR=9\nBATCH_LAND_SHA=%s' $sha)"
+check "  its record set aside" test "$(recorded)" = none
+
+cscene "$gate"; echo 7 >"$tmp/landexit"
+cland 9 $sha
+check "an exit BATCH_LAND_EXITS names: held, its next the workflow's" says false merge-main command-merge-main true
+check "  the reason holds its exit, last line and log" grep -q 'the land command exited 7: the last line here (its log: ' "$tmp/out"
+check "  held now" held_now
+check "  and set aside, so the next land runs it again" test "$(recorded)" = none
+cscene "$gate"; echo 9 >"$tmp/landexit"
+cland 9 $sha
+check "an exit it doesn't name: command-failed, stop" says false stop command-failed true
+cscene "$gate"
+cland 9 $sha
+check "exit 0 with the PR not merged: command-failed, stop" says false stop command-failed true
+
+cscene "$gate"; echo 4 >"$tmp/landsleep"; touch "$tmp/landmerge"
+BATCH_LAND_WAIT_S=2 cland 9 $sha
+check "a command still running when the wait ends: 12, wait, not held" says false wait running false
+check "  the label left on" bash -c "! grep -q 'remove-label batch-landing' '$tmp/calls'"
+check "  the PR left ready" bash -c "jq -e '.isDraft == false' '$tmp/ov' >/dev/null"
+check "  the run recorded, still going" test "$(recorded)" = running
+printf '%s\n' "$(view OPEN "$other" BLOCKED false)" >"$tmp/views"; rm -f "$tmp/n"
+cland 9 $sha
+check "asked again, it skips the gate (the head moved) and watches the same run to its merge" says true "done" merged false
+check "  no second ready, no second run" test "$(grep -c '^pr ready 9$' "$tmp/calls")" = 1
+
+cscene "$gate"; echo 6 >"$tmp/landsleep"
+BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
+lp=$!
+sleep 2; kill -TERM $lp; wait $lp; rc=$?
+check "batch-land stopped while the command runs: held, so the command can't merge it" says false stop killed true
+check "  the command left running" test "$(recorded)" = running
+sleep 5
+
+# A run for another head still going: busy, nothing started, held.
+cscene "$gate"; echo 6 >"$tmp/landsleep"
+mkdir -p "$tmp/state/land/9"
+BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd BATCH_LAND_PR=9 python3 -I "$plugin/lib/landrun.py" start 9 "$other" x >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -e $tmp/landenv ]] && break; sleep 0.5; done
+rm -f "$tmp/landenv"
+cland 9 $sha
+check "a land command still running at another head: pending, held, none started" says false retry pending true
+check "  the reason says so" grep -q 'still runs for #9 at another head' "$tmp/out"
+check "  no second run" test ! -e "$tmp/landenv"
+sleep 7
+
+for bad in "BATCH_LAND_CMD=" "BATCH_LAND_EXITS=7=merge" "BATCH_LAND_EXITS=0=fix" "BATCH_LAND_EXITS=7=fix 7=retry"; do
+    scene "$gate"
+    env BATCH_LAND=command BATCH_LAND_CMD="$tmp/landcmd" "$bad" "$root/batch-land" 9 $sha >"$tmp/out" 2>&1; rc=$?
+    check "command with $bad: usage, before any call" bash -c "[[ $rc == 2 && ! -s '$tmp/calls' ]]"
+done
 
 echo "test land: $checks checks, $failures failures"
 [[ $failures == 0 ]]

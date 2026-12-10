@@ -26,6 +26,9 @@ const LANDS = {
   closed: [9, 'stop', [false]], 'wrong-base': [9, 'stop', [false]], 'no-checks': [9, 'stop', [false]], blocked: [9, 'stop', [false]],
   'not-ready': [9, 'stop', [false]], 'merge-refused': [9, 'stop', [false]], 'bad-pattern': [9, 'stop', [false]], 'too-many-files': [9, 'stop', [false]],
   killed: [9, 'stop', [false, null]], unheld: [10, 'stop', [false, null]], usage: [2, 'stop', [null]],
+  running: [12, 'wait', [false]], 'command-retry': [13, 'retry', [false]], 'command-fix': [13, 'fix', [false]],
+  'command-merge-main': [13, 'merge-main', [false]], 'command-review': [13, 'review', [false]], 'command-owner': [13, 'owner', [false]],
+  'command-failed': [13, 'stop', [false]],
 }
 // A number names an exit's first cause above.
 const causeOf = (x) => (typeof x === 'number' ? Object.keys(LANDS).find((c) => LANDS[c][0] === x) : x)
@@ -54,7 +57,7 @@ const landJson = (x, prompt, over = {}) => {
   const m = /\nbatch-land (\d+) '([0-9a-f]{40})'\n/.exec(prompt || '') || []
   const pr = m[1] ? +m[1] : null, reviewed = m[2] || null
   const head = ['merged-unreviewed', 'head-moved'].includes(cause) ? OTHER : reviewed
-  const v = { merged, next, cause, exit, held: !['merged', 'merged-unreviewed', 'unheld', 'usage', 'closed'].includes(cause), reason: 'why ' + exit, pr, reviewed, head, base: 'main', ...over }
+  const v = { merged, next, cause, exit, held: !['merged', 'merged-unreviewed', 'unheld', 'usage', 'closed', 'running'].includes(cause), reason: 'why ' + exit, pr, reviewed, head, base: 'main', ...over }
   return J(v, v.exit)
 }
 // A land answer given whole: cause x's line, for PR 9 at H(1), with over's changes.
@@ -246,7 +249,7 @@ function fakes(o) {
       // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer) and the PRs
       // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
       // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set.
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, ...o.settings }
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, ...o.settings }
       return o.settings === null ? null : J(v)
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
@@ -552,6 +555,26 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // and batch-land itself, first of all, when it lands (its next: owner), so a land runs no check of its own.
   ;({ r, calls } = await run({ ownerFiles: ['Cargo.toml'] }))
   check("a land runs no owner check of its own: batch-land's owner answer passes it, a draft for the owner", !calls.includes('owner check') && calls.includes('land') && r.outcome === 'escalated' && has(r, /owner's paths: why 5/) && r.passed && !r.draft)
+  // BATCH_LAND=command: a land command still running (running, wait) is asked again, which watches the same run; one
+  // that finished unmerged says what to do next (command-<next>), as any other cause does.
+  ;({ r, calls, logs } = await run({ landSeq: ['running', 'running', 0] }))
+  check('a land command still running is asked again, without a round given up, until it merges', count2(calls, 'land') === 3 && r.outcome === 'merged' && logs.some((x) => /the land command is still running; asking again \(2 of 12\)/.test(x)) && !calls.includes('land repair'))
+  ;({ r, calls } = await run({ landAlways: 'running' }))
+  check('one still running after twelve asks (the default) is held, a draft, and says so', count2(calls, 'land') === 12 && r.outcome !== 'merged' && has(r, /still running after 12 asks/) && calls.includes('draft'))
+  ;({ r, calls } = await run({ landAlways: 'running', landAsks: 3 }))
+  check('BATCH_LAND_ASKS sets how many asks', count2(calls, 'land') === 3 && has(r, /still running after 3 asks/))
+  ;({ r, calls, logs } = await run({ landSeq: ['running', null, 0] }))
+  check('a land step that dies while the command runs is asked once more, not held', count2(calls, 'land') === 3 && r.outcome === 'merged' && !calls.includes('draft') && logs.some((x) => /died while the land command ran/.test(x)))
+  ;({ r, calls } = await run({ landSeq: ['running', null, null] }))
+  check('twice, and it is held', count2(calls, 'land') === 3 && r.outcome !== 'merged' && calls.includes('draft'))
+  ;({ r, calls } = await run({ landSeq: ['command-merge-main', 0] }))
+  check("a land command's exit that names merge-main merges main, then lands again", count2(calls, 'land') === 2 && calls.lastIndexOf('merge main') > calls.indexOf('land') && r.outcome === 'merged')
+  ;({ r, calls } = await run({ landSeq: ['command-fix', 0] }))
+  check('one that names fix is repaired, then lands again', calls.includes('land repair') && count2(calls, 'land') === 2 && r.outcome === 'merged')
+  ;({ r } = await run({ landAlways: 'command-failed' }))
+  check("one that names nothing stops, pointing at the command's log", r.outcome !== 'merged' && has(r, /BATCH_LAND_CMD\) didn't merge it/))
+  ;({ r, calls } = await run({ landSeq: [L('running', { held: true }), 0] }))
+  check('a running verdict that claims a hold disagrees with itself: no answer', r.outcome !== 'merged' || count2(calls, 'land') === 1)
   ;({ r, calls } = await run({ landSeq: [8, 0] }))
   check('nor before a land after a repair', !calls.includes('owner check') && count2(calls, 'land') === 2 && r.outcome === 'merged')
   ;({ r, calls, prompts } = await run({}, { land: false }))
@@ -1418,7 +1441,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     const rows = []
     let ex = null
     for (const line of header) {
-      const m = /^#\s+(\d+)?\s+([a-z][a-z-]+)\s+(done|retry|review|merge-main|fix|owner|stop)\s/.exec(line)
+      const m = /^#\s+(\d+)?\s+([a-z][a-z-]+)\s+(done|retry|review|merge-main|fix|owner|wait|stop)\s/.exec(line)
       if (!m) continue
       if (m[1]) ex = +m[1]
       rows.push(`${ex} ${m[2]} ${m[3]}`)
@@ -1433,7 +1456,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     const gh = path.join(dir, 'gh')
     fs.writeFileSync(gh, `#!/usr/bin/env bash
 case "$1 $2" in
-"pr view") cat "$FIX/view.json" ;;
+"pr view") q=''; while (($#)); do [[ $1 == --jq ]] && q=$2; shift; done
+    if [[ -n $q ]]; then jq -r "$q" "$FIX/view.json"; else cat "$FIX/view.json"; fi ;;
 "repo view") echo main ;;
 "api --paginate") cat "$FIX/files.json" ;;
 esac
@@ -1444,11 +1468,14 @@ exit 0
       BATCH_LAND_CALL_S: '5', BATCH_LAND_WAIT_S: '60', BATCH_LAND_POLL_S: '1', BATCH_LAND_SETTLE_S: '1' })
     const sha = '0123456789'.repeat(4)
     const check1 = (c) => ({ __typename: 'CheckRun', name: 'build', workflowName: 'ci', status: c === 'RUNNING' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: c === 'RUNNING' ? '' : c, startedAt: '2026-01-01T00:00:00Z' })
-    const view = (o = {}) => ({ number: 9, state: 'OPEN', headRefOid: sha, baseRefName: 'main', isDraft: true, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', autoMergeRequest: null, statusCheckRollup: [check1(o.check || 'SUCCESS')], ...o.v })
+    const view = (o = {}) => ({ number: 9, state: 'OPEN', headRefOid: sha, headRefName: '9-batch-x', baseRefName: 'main', isDraft: true, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', autoMergeRequest: null, statusCheckRollup: [check1(o.check || 'SUCCESS')], ...o.v })
+    fs.writeFileSync(path.join(dir, 'landcmd'), '#!/usr/bin/env bash\nsleep "$(cat "$FIX/sleep")"\nexit "$(cat "$FIX/exit")"\n', { mode: 0o755 })
+    const cmd = (wait) => ({ BATCH_LAND: 'command', BATCH_LAND_CMD: path.join(dir, 'landcmd'), BATCH_LAND_EXITS: '7=fix', BATCH_LAND_WAIT_S: String(wait) })
     const landRun = (args, o = {}) => {
       fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify(view(o)))
       fs.writeFileSync(path.join(dir, 'files.json'), JSON.stringify((o.files || ['src/x.rs']).map((filename) => ({ filename }))))
-      const p = spawnSync(path.join(plugin, 'bin', 'batch-land'), args, { cwd: dir, env, encoding: 'utf8', timeout: 30000 })
+      for (const [k, v] of Object.entries(o.prep || {})) fs.writeFileSync(path.join(dir, k), String(v))
+      const p = spawnSync(path.join(plugin, 'bin', 'batch-land'), args, { cwd: dir, env: { ...env, ...o.env }, encoding: 'utf8', timeout: 30000 })
       return { exit: p.status, out: (p.stdout || '').trim() }
     }
     const lands = [
@@ -1459,6 +1486,11 @@ exit 0
       [['9', sha], { v: { mergeStateStatus: 'BEHIND' } }, 'behind'], [['9', sha], { check: 'FAILURE' }, 'check-failed'],
       [['9', sha], { check: 'RUNNING' }, 'pending'], [['9', sha], { check: 'SKIPPED' }, 'no-checks'],
       [['9', sha], { files: ['.github/workflows/x.yml'] }, 'owner-paths'],
+      // BATCH_LAND=command, a stub that sleeps $FIX/sleep and exits $FIX/exit: still running at the first call's wait,
+      // and at the second's, which reads no PR (head and base null); finished at the third, its exit 7 fix; then one
+      // whose exit names nothing.
+      [['9', sha], { env: cmd(3), prep: { sleep: 8, exit: 7 } }, 'running'], [['9', sha], { env: cmd(3) }, 'running'],
+      [['9', sha], { env: cmd(30) }, 'command-fix'], [['9', sha], { env: cmd(30), prep: { sleep: 0, exit: 9 } }, 'command-failed'],
     ]
     const off = []
     const causes = new Set()
@@ -1476,7 +1508,7 @@ exit 0
       if (why) off.push(`${args.join(' ') || '(no args)'} ${want}: ${why}`)
       if (v) causes.add(v.cause)
     }
-    check(`real batch-land lines fit LAND, LANDS and landWord, done with merged, at the exit relayed (${lands.length} runs; ${off.join(' | ') || 'ok'})`, !off.length && causes.size === 12)
+    check(`real batch-land lines fit LAND, LANDS and landWord, done with merged, at the exit relayed (${lands.length} runs; ${off.join(' | ') || 'ok'})`, !off.length && causes.size === 15)
     // [scene, args, exit, state, held, head]: the real --hold's last line fits HOLD, and holdWord takes it, at the exit
     // it gave, for that PR and sha only.
     const holds = [[{}, [sha], 0, 'OPEN', true, sha], [{}, [], 0, 'OPEN', true, sha], [{ v: { state: 'MERGED' } }, [sha], 0, 'MERGED', false, sha],
@@ -1632,7 +1664,7 @@ exit 0
   check('the owner check stays strict: exit 0 with a note is unchecked, a draft, no label', r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land'))
   ;({ r, calls } = await run({ ...boss, answerSeq: [[2]], trail: { 'answers r1': ' Note: see [1]' } }))
   check('a note with a bracket in it is no answer: a dead read, asked again, and nothing joins on it', count2(calls, 'answers r1') === 2 && calls.includes('answers r2') && JSON.stringify(r.merged) === '[1,3]')
-  ;({ r, calls } = await run({ raw: { settings: { exit: 0, out: `${JSON.stringify({ jev: true, gate: 'make check', worktrees: '/wt', preflight: '', problems: [], jev_ok: true, landing: [], preflight_ok: null })}\nNote: the settings are fine.` } } }))
+  ;({ r, calls } = await run({ raw: { settings: { exit: 0, out: `${JSON.stringify({ jev: true, gate: 'make check', worktrees: '/wt', preflight: '', pr_title: '', land_asks: 12, problems: [], jev_ok: true, landing: [], preflight_ok: null })}\nNote: the settings are fine.` } } }))
   check('a note on a line of its own is no answer: the last line is the contract', r.outcome === 'failed' && r.step === 'settings' && count2(calls, 'settings') === 2)
   ;({ r, logs } = await run({ id: { exit: 0, out: '2026-12-05-1 Note: claimed.' } }))
   check('a batch id with a note after it is the id, and the note logged', r.batch === '2026-12-05-1' && r.outcome === 'merged' && logs.includes('relay for batch id carried extra text'))

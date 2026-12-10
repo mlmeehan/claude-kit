@@ -15,7 +15,13 @@
 #                                    at the merge itself; BATCH_LAND=ready leaves the merge to the repository's own
 #                                    workflow, which turns auto-merge on for a ready PR: NOT pinned, since that
 #                                    workflow merges whatever head the PR has then (this only watches it, every
-#                                    BATCH_LAND_POLL_S). All within BATCH_LAND_WAIT_S (480) of its start.
+#                                    BATCH_LAND_POLL_S); BATCH_LAND=command starts the project's own merge,
+#                                    BATCH_LAND_CMD, in the background (lib/landrun.py), with BATCH_LAND_PR,
+#                                    BATCH_LAND_SHA and BATCH_LAND_BRANCH in its environment, and watches it: once it
+#                                    finishes, GitHub's word on the PR says what merged. All within BATCH_LAND_WAIT_S
+#                                    (480) of its start. With BATCH_LAND=command, a call that finds a run recorded for
+#                                    the PR at the reviewed head skips the gate (the project's merge may push to the
+#                                    PR, a merge of main say) and only watches the run.
 #   batch-land --hold <pr> [<sha>]   holds it: the PR back into a draft, auto-merge off, the batch-landing label off.
 #                                    Prints a line or two, then, as its last line, one JSON object:
 #                                      {"pr": N, "held": bool, "state": "OPEN"|"MERGED"|"CLOSED"|null,
@@ -36,11 +42,12 @@
 # .claude/), one path a line.
 #
 # Held means an open draft with auto-merge off, read back from GitHub after turning it so (and auto-merge turned off
-# once more if it was still on). A PR the gate refuses is held already when its read showed a draft with auto-merge
+# once more if it was still on). Exit 12 (running) is the one exit that neither holds the PR nor takes its label off:
+# the land command it watches is still going, and the next call watches it on. A PR the gate refuses is held already when its read showed a draft with auto-merge
 # off, and then nothing is written to it; otherwise it is held before this exits. From the batch-landing label on,
-# every exit holds a PR that hasn't merged, so nothing pushed later merges unreviewed; so does being stopped (TERM, INT
+# every exit but 12 holds a PR that hasn't merged, so nothing pushed later merges unreviewed; so does being stopped (TERM, INT
 # or HUP). The hold reads the PR's state: one that merged meanwhile is 0 or 11, one that was closed 9 closed. The label
-# (created when the repository hasn't one) marks a PR this may have made ready: it comes off on every exit but 10, so
+# (created when the repository hasn't one) marks a PR this may have made ready: it comes off on every exit but 10 and 12, so
 # a PR still carrying it was left by a run that never finished, and a later run holds it.
 #
 # Every exit of `batch-land <pr> <sha>` prints, as its last line (stderr goes to stdout, before it), one JSON object,
@@ -82,6 +89,15 @@
 #      too-many-files   stop        the PR lists 3,000 files or more (GitHub's limit: the list may be cut short): held
 #      killed           stop        batch-land was stopped: held (merged null and nothing changed when it was stopped
 #                                   before the gate's first read)
+#   12 running          wait        BATCH_LAND=command: the land command is still running when the wait ends: not
+#                                   held (a draft can't merge), the batch-landing label left on; the workflow asks
+#                                   again, which watches the same run
+#   13 command-retry    retry       BATCH_LAND=command: the land command finished, and GitHub doesn't call the PR
+#      command-fix      fix         merged: held. Its exit, by BATCH_LAND_EXITS (N=next words), says which of these
+#      command-merge-main merge-main  it is; an exit that names none, or 0, is command-failed. The reason holds its
+#      command-review   review      exit, its last line and its log. The run's record is set aside, so the next land
+#      command-owner    owner       runs the command again. A run batch-land is stopped while watching is left
+#      command-failed   stop        running, and the PR held: the draft keeps it from merging
 #   10 unheld           stop        it couldn't be held (back to a draft, auto-merge off), or GitHub couldn't be read
 #                                   to say: don't push to it, and look at it before anything else. The batch-landing
 #                                   label stays on
@@ -108,6 +124,9 @@ next_of() {
     owner-paths) echo owner ;;
     conflict | behind) echo merge-main ;;
     check-failed) echo fix ;;
+    running) echo wait ;;
+    command-failed) echo stop ;;
+    command-*) echo "${1#command-}" ;;
     *) echo stop ;;
     esac
 }
@@ -125,7 +144,7 @@ out() {
     # A handler, not '' (ignored): the calls it makes next must still be killable.
     trap : TERM INT HUP
     local r=$5
-    if ((landing)) && [[ $1 != 10 ]]; then
+    if ((landing)) && [[ $1 != 10 && $1 != 12 ]]; then
         [[ -n $tail_end ]] || tail_end=$((SECONDS + 50))
         ghc "$call_s" pr edit "$pr" --remove-label "$LANDING" || r+="; and the $LANDING label couldn't be taken off #$pr"
     fi
@@ -369,6 +388,42 @@ peek() {
 # settled: the checks settled and passed: none failed, none pending, one passed.
 settled() { [[ -z $fl && $pe == false && $ok == true ]]; }
 
+# landrun ARGS: lib/landrun.py's JSON; returns 1 when it gives none.
+landrun() { python3 -I "$here/../lib/landrun.py" "$@" 2>/dev/null | jq -ce 'select(.state)' 2>/dev/null; }
+# exit_next N: what BATCH_LAND_EXITS says to do after the land command's exit N, else failed.
+exit_next() {
+    local w
+    for w in ${BATCH_LAND_EXITS:-}; do [[ ${w%%=*} == "$1" ]] && { echo "${w#*=}"; return; }; done
+    echo failed
+}
+# watch_run: waits on the land command's run for the reviewed head until it finishes or the wait ends, then exits by
+# what it and GitHub say. Never returns.
+watch_run() {
+    local rec e last log nx
+    landing=1
+    trap 'stop 9 killed "batch-land was stopped while the land command ran: #$pr is held, so it can'"'"'t merge"' TERM INT HUP
+    while :; do
+        rec=$(landrun state "$pr" "$sha") || stop 9 not-ready "the land command's run for #$pr couldn't be read"
+        [[ $(jq -r .state <<<"$rec") == running ]] || break
+        ((SECONDS + BATCH_LAND_POLL_S < deadline)) ||
+            out 12 running false false "the land command is still running for #$pr (its log: land/$pr/$sha.log in the state folder): ask again"
+        nap "$BATCH_LAND_POLL_S"
+    done
+    e=$(jq -r .exit <<<"$rec") last=$(jq -r .last <<<"$rec") log=$(jq -r .log <<<"$rec")
+    # The reason can reach the PR's comment: it names the log under the state folder, never the full path, said here.
+    say "the land command's log: $log"
+    log="land/$pr/$sha.log in the state folder"
+    landrun forget "$pr" "$sha" >/dev/null
+    if peek && [[ $st == MERGED ]]; then merged "$hd"; fi
+    ((e == 0)) && stop 13 command-failed "the land command exited 0, but GitHub doesn't call #$pr merged (its log: $log)"
+    nx=$(exit_next "$e")
+    stop 13 "command-$nx" "the land command exited $e${last:+: $last} (its log: $log)"
+}
+if [[ $BATCH_LAND == command ]]; then
+    rec=$(landrun state "$pr" "$sha") || unread "can't read the land command's run for #$pr"
+    [[ $(jq -r .state <<<"$rec") == none ]] || watch_run
+fi
+
 # The gate: everything read, nothing written.
 look || unread "can't read #$pr"
 trap 'out 9 killed false "$([[ $dr == true && $au == false ]] && echo true || echo false)" "batch-land was stopped before it changed anything"' TERM INT HUP
@@ -398,12 +453,15 @@ peek || unread "can't read #$pr again after its files"
 [[ -n $fl ]] && refuse 8 check-failed "a check failed on #$pr: $fl"
 [[ $pe == true ]] && refuse 3 pending "#$pr's checks are still running: $wt"
 [[ $ok == true ]] || refuse 9 no-checks "no check passed on #$pr (none ran, or each was skipped or neutral): a skipped check is no pass"
-((deadline - SECONDS > BATCH_LAND_SETTLE_S + BATCH_LAND_POLL_S)) ||
+# The settle is gh's and ready's: the land command is watched from the start.
+settle=$BATCH_LAND_SETTLE_S
+[[ $BATCH_LAND == command ]] && settle=0
+((deadline - SECONDS > settle + BATCH_LAND_POLL_S)) ||
     unread "the gate took most of the wait (BATCH_LAND_WAIT_S $BATCH_LAND_WAIT_S s), too little to watch #$pr after marking it ready"
 
-# From here the PR may change: every exit holds it, and so does being stopped.
+# From here the PR may change: every exit holds it (but 12, a land command still running), and so does being stopped.
 trap 'stop 9 killed "batch-land was stopped"' TERM INT HUP
-if [[ $BATCH_LAND == gh && $au == true ]]; then
+if [[ $BATCH_LAND != ready && $au == true ]]; then
     # Auto-merge left on (by hand, or a run that never finished) would merge it unpinned once ready. (With
     # BATCH_LAND=ready the repository turns it on anyway, unpinned.)
     ghc "$call_s" pr merge "$pr" --disable-auto
@@ -414,6 +472,14 @@ landing=1
 ghc "$call_s" label create "$LANDING" --color FBCA04 --description "batch-land is landing this PR: one left on it after a run means hold it" || true
 ghc "$call_s" pr edit "$pr" --add-label "$LANDING" || stop 9 not-ready "#$pr couldn't be labeled $LANDING: ${gerr:-no reason given}"
 ghc "$call_s" pr ready "$pr" || stop 9 not-ready "#$pr couldn't be marked ready: ${gerr:-no reason given}"
+if [[ $BATCH_LAND == command ]]; then
+    ghc "$call_s" pr view "$pr" --json headRefName --jq .headRefName && [[ $got =~ ^[A-Za-z0-9._/-]+$ ]] ||
+        stop 9 not-ready "#$pr's branch couldn't be read to start the land command"
+    rec=$(landrun start "$pr" "$sha" "$got") || stop 9 not-ready "the land command couldn't be started for #$pr"
+    [[ $(jq -r .state <<<"$rec") == busy ]] &&
+        stop 3 pending "the land command still runs for #$pr at another head, $(jq -r .sha <<<"$rec"): held, so it can't merge"
+    watch_run
+fi
 ready_at=$SECONDS
 # Checks that start only on a ready PR take a moment to show.
 nap "$BATCH_LAND_SETTLE_S"

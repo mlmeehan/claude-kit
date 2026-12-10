@@ -95,7 +95,7 @@ const CMD = S({ exit: INT, out: STR })
 // batch-settings --start's JSON: the settings, and a result for each other part of the start: jev_ok whether Jev
 // answers (null: Jev is off, and nothing was asked), landing the PRs left labeled batch-landing (null: not listed).
 // startWord holds the parts to what the settings say.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {} })
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {} })
 const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) &&
   (v.preflight ? !!v.preflight_ok && typeof v.preflight_ok.ok === 'boolean' && typeof v.preflight_ok.why === 'string' : v.preflight_ok === null) &&
   (v.landing === null || (Array.isArray(v.landing) && v.landing.every((n) => Number.isInteger(n) && n > 0)))
@@ -153,7 +153,7 @@ const CI = S({ state: { type: 'string', enum: ['pass', 'fail', 'conflict', 'pend
 // it had none. Those four go unchecked here: landWord holds pr and reviewed to what was asked.
 const ANY = {}
 const LAND = S({
-  merged: { enum: [true, false, null] }, next: { type: 'string', enum: ['done', 'retry', 'review', 'merge-main', 'fix', 'owner', 'stop'] },
+  merged: { enum: [true, false, null] }, next: { type: 'string', enum: ['done', 'retry', 'review', 'merge-main', 'fix', 'owner', 'wait', 'stop'] },
   cause: STR, exit: INT, held: BOOL, reason: STR, pr: ANY, reviewed: ANY, head: ANY, base: ANY,
 })
 // batch-land --hold's last line (its header): GitHub's word on the PR as the hold last read it, state null when it
@@ -221,6 +221,9 @@ const landWord = (v, pr, sha, exit) => {
   const done = v.merged === true && v.next === 'done'
   if (v.cause === 'merged') return done && v.exit === 0 && v.head === sha ? v : null
   if (v.cause === 'merged-unreviewed') return done && v.exit === 11 && SHA_RE.test(v.head) && v.head !== sha ? v : null
+  // BATCH_LAND=command: a run still going is exit 12, not held; one that finished unmerged is exit 13, held.
+  if (v.cause === 'running') return v.exit === 12 && v.next === 'wait' && v.merged === false && v.held === false ? v : null
+  if (v.next === 'wait' || (/^command-/.test(v.cause) && v.exit !== 13)) return null
   return v.merged !== true && v.next !== 'done' ? v : null
 }
 // holdWord: batch-land --hold's JSON v, relayed with exit, as the script takes it: about PR pr, given sha (none: '')
@@ -1027,7 +1030,11 @@ const STOP_HELP = {
   'no-checks': "no check passed on it, each one skipped or neutral (does the repository's CI skip draft PRs?): have its CI run on it, or look at it and merge it yourself",
   blocked: "GitHub blocks its merge for something the batch can't give: an approving review, resolved conversations, signed commits or a required check that never reported (the branch's rules say which); give it that and mark it ready, or merge it yourself",
   'merge-refused': "GitHub refused the merge (its error is above): look at the repository's merge settings, then merge it yourself",
+  'command-failed': "the project's land command (BATCH_LAND_CMD) didn't merge it, and its exit isn't one BATCH_LAND_EXITS names: its log says why",
 }
+// LAND_WAITS: how many times a land is asked while the project's land command (BATCH_LAND=command) still runs, each
+// ask watching it for BATCH_LAND_WAIT_S: BATCH_LAND_ASKS, 12 by default, about an hour and a half at 480 s.
+const LAND_WAITS = conf.land_asks > 0 ? conf.land_asks : 12
 // hold: batch-land --hold, given the reviewed head (holdPr): what it said, GitHub's word on the PR read after the hold
 // (held, or not held: open, merged, closed or unread), or null when it died or answered for another PR, twice.
 // holdDone: the hold already ran after this land.
@@ -1073,12 +1080,22 @@ for (;;) {
   landTried = true
   holdDone = false
   landAt = reasons.length
-  land = await command('land', 'Ship', `batch-land ${ship.pr} ${sq(reviewedHead)}`,
-    { json: LAND, exits: null, model: 'sonnet', retry: false, wait: true, note: `PR #${ship.pr} reviewed clean at ${reviewedHead}: the command names that head, never the live one.`,
-      // Only batch-land's word on this PR at this head, at the exit relayed, agreeing with itself, counts: anything else
-      // is no answer.
-      check: (v, r) => !!landWord(v, ship.pr, reviewedHead, r.exit) })
+  // A land command still running (wait) is asked again, which watches the same run, up to LAND_WAITS times.
+  // A step that dies between two of those is asked once more: a hold would stop the merge under way.
+  for (let asks = 1, waiting = false, lost = false; ; asks++) {
+    land = await command('land', 'Ship', `batch-land ${ship.pr} ${sq(reviewedHead)}`,
+      { json: LAND, exits: null, model: 'sonnet', retry: false, wait: true, note: `PR #${ship.pr} reviewed clean at ${reviewedHead}: the command names that head, never the live one.`,
+        // Only batch-land's word on this PR at this head, at the exit relayed, agreeing with itself, counts: anything
+        // else is no answer.
+        check: (v, r) => !!landWord(v, ship.pr, reviewedHead, r.exit) })
+    if (!land && waiting && !lost && asks < LAND_WAITS) { lost = true; log(`#${ship.pr}: the land step died while the land command ran; asking once more`); continue }
+    if (!land || land.next !== 'wait' || asks >= LAND_WAITS) break
+    waiting = true
+    log(`#${ship.pr}: the land command is still running; asking again (${asks} of ${LAND_WAITS})`)
+  }
   how = land ? `exit ${land.exit}, ${land.reason}` : 'the step died'
+  // Still running after every ask: the hold below makes it a draft, which GitHub won't merge.
+  if (land && land.next === 'wait') { reasons.push(`it did not land: the land command was still running after ${LAND_WAITS} asks (${land.reason}); it is held now, so it can't merge: look at its log`); break }
   // No word from batch-land, or no word on whether it merged: held, and what the hold read of GitHub says.
   if (!land || land.merged === null) { afterHold(await hold(), how, true); break }
   if (land.next === 'done') {

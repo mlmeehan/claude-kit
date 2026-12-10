@@ -14,8 +14,9 @@
 #                a pass); checks_waiting, those pending checks' names; checks_passed, whether at least one finished as
 #                SUCCESS. A pass is checks_passed with none failed or pending: a SKIPPED or NEUTRAL check is no pass
 #                on its own, so CI that skips a draft's real checks never passes on what it skipped.
-# batch_land_problems prints the land settings' problems, one a line, none when they are sound: BATCH_LAND is gh or
-# ready; BATCH_LAND_WAIT_S, _POLL_S, _SETTLE_S and _AUTO_S are whole seconds above 0, _CALL_S 1 to 60; the settle is shorter than the
+# batch_land_problems prints the land settings' problems, one a line, none when they are sound: BATCH_LAND is gh,
+# ready or command, command with BATCH_LAND_CMD set; BATCH_LAND_EXITS is `N=next` words (N 1 to 255, next retry, fix,
+# merge-main, review or owner), space-separated, each N once; BATCH_LAND_WAIT_S, _POLL_S, _SETTLE_S and _AUTO_S are whole seconds above 0, _CALL_S 1 to 60; the settle is shorter than the
 # wait; and the settle plus the wait leave 60 s of the 600 s Bash call the workflow runs batch-land in, for the hold.
 # batch-land refuses to run with any; batch-settings reports them.
 # batch_gate_problems likewise for the gate's waits (batch-gate --into): BATCH_GATE_WAIT_S and BATCH_GATE_POLL_S are whole
@@ -50,7 +51,17 @@ def checks_passed: any(checks_latest[]; check_done and check_state == "SUCCESS")
 '
 batch_land_problems() {
     local k v ok=1
-    [[ $BATCH_LAND == gh || $BATCH_LAND == ready ]] || echo "BATCH_LAND ($BATCH_LAND) is neither gh nor ready"
+    [[ $BATCH_LAND == gh || $BATCH_LAND == ready || $BATCH_LAND == command ]] || echo "BATCH_LAND ($BATCH_LAND) is none of gh, ready and command"
+    [[ $BATCH_LAND != command || -n ${BATCH_LAND_CMD:-} ]] || echo "BATCH_LAND is command, but BATCH_LAND_CMD is unset: set it to the command that merges a PR"
+    local w seen=' '
+    for w in ${BATCH_LAND_EXITS:-}; do
+        if [[ $w =~ ^([1-9][0-9]{0,2})=(retry|fix|merge-main|review|owner)$ ]] && ((BASH_REMATCH[1] <= 255)) && [[ $seen != *" ${BASH_REMATCH[1]} "* ]]; then
+            seen+="${BASH_REMATCH[1]} "
+        else
+            echo "BATCH_LAND_EXITS ($BATCH_LAND_EXITS) isn't N=next words (N 1 to 255, each once; next retry, fix, merge-main, review or owner): $w"
+            break
+        fi
+    done
     for k in BATCH_LAND_WAIT_S BATCH_LAND_POLL_S BATCH_LAND_SETTLE_S BATCH_LAND_AUTO_S; do
         v=${!k}
         [[ $v =~ ^[1-9][0-9]{0,4}$ ]] || { echo "$k ($v) isn't a whole number of seconds above 0"; ok=0; }
