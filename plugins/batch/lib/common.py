@@ -98,8 +98,64 @@ def gate_problems():
     return out
 
 
-# The integration branch: <lead issue>-batch-<batch id>.
-BATCH_BRANCH = re.compile(r"^(\d+)-batch-(\d{4}-\d{2}-\d{2}-[1-9]\d*)$")
+# The integration branch's name: BATCH_BRANCH_FORMAT, {lead} the lead issue's number and {batch} the batch id in it,
+# {lead}-batch-{batch} by default (a project whose ruleset lets agents push only some names sets its own, such as
+# issue-{lead}/batch-{batch}). An issue's own branch, which marks it taken, starts BATCH_ISSUE_BRANCH, {n} its number:
+# {n}- by default. branch_problems() says what is wrong with either; batch-settings reports it, so a run never starts
+# on one, and until then the defaults stand.
+BATCH_ID = r"\d{4}-\d{2}-\d{2}-[1-9]\d*"
+BRANCH_FORMAT, ISSUE_BRANCH_FORMAT = "{lead}-batch-{batch}", "{n}-"
+_NAME = re.compile(r"[A-Za-z0-9._/-]*")
+
+
+def _shape_problems(key, fmt, fields):
+    out = []
+    if any(fmt.count("{" + f + "}") != 1 for f in fields) or re.sub(r"\{(" + "|".join(fields) + r")\}", "", fmt).count("{"):
+        out.append(f"{key} ({fmt}) must hold {' and '.join('{' + f + '}' for f in fields)} once each, and no other {{...}}")
+    plain = re.sub(r"\{\w+\}", "1", fmt)
+    if not _NAME.fullmatch(plain) or plain.startswith(("/", "-", ".")) or "//" in plain or ".." in plain:
+        out.append(f"{key} ({fmt}) isn't a branch name: letters, digits, '.', '_', '-' and '/', no '..' or '//', "
+                   "not starting with '/', '-' or '.'")
+    return out
+
+
+def branch_problems():
+    """What is wrong with BATCH_BRANCH_FORMAT and BATCH_ISSUE_BRANCH, one string each; [] when they are sound."""
+    fmt, issue = setting("BATCH_BRANCH_FORMAT", BRANCH_FORMAT), setting("BATCH_ISSUE_BRANCH", ISSUE_BRANCH_FORMAT)
+    out = _shape_problems("BATCH_BRANCH_FORMAT", fmt, ("lead", "batch")) + _shape_problems("BATCH_ISSUE_BRANCH", issue, ("n",))
+    if fmt.startswith("batch-"):
+        out.append(f"BATCH_BRANCH_FORMAT ({fmt}) starts batch-, the build branches' names (batch-<id>/leaf-<n>)")
+    if fmt.endswith("/") or fmt.endswith(".lock"):
+        out.append(f"BATCH_BRANCH_FORMAT ({fmt}) can't end with '/' or '.lock'")
+    if not issue.replace("{n}", ""):
+        out.append(f"BATCH_ISSUE_BRANCH ({issue}) needs more than {{n}}: a branch named only by a number would mark it")
+    return out
+
+
+def _formats():
+    if branch_problems():
+        return BRANCH_FORMAT, ISSUE_BRANCH_FORMAT
+    return setting("BATCH_BRANCH_FORMAT", BRANCH_FORMAT), setting("BATCH_ISSUE_BRANCH", ISSUE_BRANCH_FORMAT)
+
+
+def _pattern(fmt, groups):
+    out = ""
+    for part in re.split(r"(\{\w+\})", fmt):
+        out += groups[part[1:-1]] if part.startswith("{") and part.endswith("}") else re.escape(part)
+    return out
+
+
+_FMT, _ISSUE = _formats()
+# BATCH_BRANCH matches a whole integration branch name; BATCH_BRANCH_IN finds one in a ref. Groups: lead, batch.
+BATCH_BRANCH_IN = re.compile(_pattern(_FMT, {"lead": r"(?P<lead>\d+)", "batch": f"(?P<batch>{BATCH_ID})"}))
+BATCH_BRANCH = re.compile("^" + BATCH_BRANCH_IN.pattern + "$")
+# ISSUE_BRANCH matches the start of an issue's own branch name; group n.
+ISSUE_BRANCH = re.compile(_pattern(_ISSUE, {"n": r"(?P<n>\d+)"}))
+
+
+def branch_name(lead, batch):
+    """The integration branch of the batch led by issue lead."""
+    return _FMT.replace("{lead}", str(lead)).replace("{batch}", str(batch))
 
 
 # A payload: issue text the workflow passes as one base64 argument (--b64, --state-b64), with --sum <bytes>:<crc32>,
@@ -160,7 +216,7 @@ SKIP_KINDS = {
     "owner-skipped": True,     # skipped by the owner on the panel
     "owner-question": False,   # a question open on the panel
     "open-pr": False,          # an open PR closes it
-    "branch": False,           # a <n>- branch is on origin
+    "branch": False,           # an issue branch of its (BATCH_ISSUE_BRANCH) is on origin
     "cycle": True,             # in a dependency cycle
     "waits-skipped": True,     # waits on a skipped issue
     "builds-from-main": False,  # --on: needs nothing on the branch

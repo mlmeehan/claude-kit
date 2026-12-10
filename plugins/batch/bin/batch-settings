@@ -13,7 +13,8 @@
 #                            common.sh's batch_land_problems: BATCH_LAND gh or ready, its waits whole seconds above
 #                            0 (BATCH_LAND_CALL_S 1 to 60), the settle shorter than the wait, the two together 540 s or under), the
 #                            gate's waits are sound (batch_gate_problems: BATCH_GATE_WAIT_S and BATCH_GATE_POLL_S whole
-#                            seconds above 0, the wait 540 s or under), and with BATCH_JEV=1, Jev answers (batch-jev --probe). Prints one line a problem; exits 0 with
+#                            seconds above 0, the wait 540 s or under), the branch names' settings are sound
+#                            (lib/common.py's branch_problems), and with BATCH_JEV=1, Jev answers (batch-jev --probe). Prints one line a problem; exits 0 with
 #                            none, 1 with any.
 #   batch-settings --start   the round's first step, before it claims an id: the same JSON object, plus a result for
 #                            each other part of the start, each read whatever the others found, so the workflow's
@@ -49,6 +50,8 @@ port=${BATCH_PANEL_PORT:-8790}
 [[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) ||
     problems+=("BATCH_PANEL_PORT ($port) isn't a port number")
 while IFS= read -r p; do problems+=("$p"); done < <(batch_land_problems; batch_gate_problems)
+# The branch names' settings, read as lib/common.py reads them.
+while IFS= read -r p; do [[ -n $p ]] && problems+=("$p"); done < <(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print("\n".join(common.branch_problems()))' "$here/../lib" 2>/dev/null || echo "BATCH_BRANCH_FORMAT and BATCH_ISSUE_BRANCH couldn't be checked (python3)")
 BATCH_PREFLIGHT_S=${BATCH_PREFLIGHT_S:-120}
 [[ $BATCH_PREFLIGHT_S =~ ^[1-9][0-9]{0,2}$ ]] && ((BATCH_PREFLIGHT_S <= 300)) ||
     problems+=("BATCH_PREFLIGHT_S ($BATCH_PREFLIGHT_S) isn't a whole number of seconds from 1 to 300")

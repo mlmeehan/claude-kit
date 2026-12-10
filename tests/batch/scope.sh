@@ -14,7 +14,7 @@ check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures
 cat >"$tmp/graph.json" <<'EOF'
 {"100": {"children": [101, 102, 104], "blockers": [400]},
  "101": {"blockers": [200]}, "102": {"children": [103]}, "103": {"blockers": [300]}, "104": {"state": "closed"},
- "200": {}, "300": {"children": [301, 302]}, "301": {}, "302": {"labels": ["wontfix"]}, "400": {}, "500": {},
+ "200": {}, "300": {"children": [301, 302]}, "301": {}, "302": {"labels": ["wontfix"]}, "400": {}, "500": {}, "600": {}, "601": {},
  "700": {"blockers": [701]}, "701": {"blockers": [700]}, "800": {}, "900": {"blockers": [901]}, "901": {},
  "50": {"children": [51, 52, 53, 54]}, "51": {}, "52": {"blockers": [51]}, "53": {"blockers": [52]}, "54": {},
  "70": {"children": CHILDREN}, "80": {"more": true},
@@ -31,7 +31,7 @@ def issue(n):
     return {"number": n, "title": f"t{n}", "state": d.get("state", "open"), "labels": [{"name": l} for l in d.get("labels", [])]}
 a = " ".join(sys.argv[1:])
 if a.startswith("pr list --state all"):
-    print('[{"number": 9}]' if "with-pr" in a else "[]"); sys.exit()
+    print('[{"number": 9}]' if "200-batch-2026-01-02-1" in a else "[]"); sys.exit()
 if a.startswith("pr list --state open --label batch-landing"):
     open(os.environ["FIX"] + "/landing-call", "w").write(a)
     if os.environ.get("LANDING_FAIL"): sys.exit("gh: HTTP 502")
@@ -139,13 +139,20 @@ git init -q "$repo"
 g() { git -C "$repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 g commit -q --allow-empty -m "GH #500: on main"
 g remote add origin "$tmp/origin.git"
-g push -q origin HEAD:refs/heads/main HEAD:refs/heads/500-mine HEAD:refs/heads/200-batch-with-pr HEAD:refs/heads/301-batch-alone
+g push -q origin HEAD:refs/heads/main HEAD:refs/heads/500-mine HEAD:refs/heads/200-batch-2026-01-02-1 HEAD:refs/heads/301-batch-2026-01-02-2
 g commit -q --allow-empty -m "GH #51: carried"
 g push -q origin HEAD:refs/heads/51-batch-x
 g fetch -q origin
 rscope() { (cd "$repo" && python3 -I "$root/batch-scope" "$@") >"$tmp/out" 2>"$tmp/err"; }
 rscope --named 500 200 301
 check "a branch on origin takes its issue, but a batch's whose PR doesn't close it" is "[o['number'] for o in d['order']]" "[200]"
+# A project's own names (BATCH_BRANCH_FORMAT, BATCH_ISSUE_BRANCH): issue-<n>/ takes an issue, and its batch branches
+# are read the same way.
+g push -q origin HEAD:refs/heads/issue-600/fix HEAD:refs/heads/issue-200/batch-2026-01-02-3 HEAD:refs/heads/601-plain
+printf 'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\nBATCH_ISSUE_BRANCH=issue-{n}/\n' >"$BATCH_ROOT/.claude/batch.env"
+rscope --named 600 601 200
+check "with its own names: issue-<n>/ takes it, an issue-<n>/batch- branch with no PR too, a plain <n>- branch never" is "[o['number'] for o in d['order']]" "[601]"
+: >"$BATCH_ROOT/.claude/batch.env"
 rscope --named 50 --on origin/51-batch-x
 check "--on: only what waits on the branch's issues, and what waits on that" is "[(o['number'], o['blocked_by']) for o in d['order']]" "[(52, []), (53, [52])]"
 check "--on: the rest builds from main" is "{s['number']: s['why'] for s in d['skipped']}" "{54: 'builds from main'}"

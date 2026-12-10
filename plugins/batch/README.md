@@ -87,6 +87,8 @@ BATCH_PANEL_PORT=8790
 | `BATCH_LAND_CALL_S` | `30` | The longest, in seconds, one GitHub call of `batch-land`'s may take before it is cut off (the PR's file list, three times that): 1 to 60. |
 | `BATCH_PANEL_PORT` | `8790` | The panel's port on `127.0.0.1`. Give each project its own. |
 | `BATCH_PANEL_OPEN` | `1` | `0` prints the panel's address instead of opening it in the browser. |
+| `BATCH_BRANCH_FORMAT` | `{lead}-batch-{batch}` | The integration branch's name: `{lead}` the lead issue's number, `{batch}` the batch id, once each; letters, digits, `.`, `_`, `-` and `/`. For a repository whose ruleset lets agents push only some names, such as `issue-{lead}/batch-{batch}`. Never `batch-…`: the build branches are `batch-<id>/leaf-<n>`. |
+| `BATCH_ISSUE_BRANCH` | `{n}-` | How an issue's own branch name starts, `{n}` its number: a branch on origin that starts so marks the issue taken, and a run skips it. A batch's branch with no PR marks its lead issue so too. |
 | `BATCH_WORKTREES` | `<checkout>/../<project>-worktrees` | Where the integration and build worktrees go. |
 | `BATCH_WT_SETUP` | none | A command `batch-wt-setup` runs in each new worktree, such as `npm ci`. |
 | `BATCH_WORKTREE_GB` | `10` | A built worktree's size, for the capacity check. |

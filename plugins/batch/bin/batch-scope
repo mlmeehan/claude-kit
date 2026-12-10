@@ -53,7 +53,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import GH, SKIP_KINDS, STATE, issues_logged  # noqa: E402
+from common import BATCH_BRANCH, GH, ISSUE_BRANCH, SKIP_KINDS, STATE, issues_logged  # noqa: E402
 
 SKIP_LABELS = ("wontfix", "batch")
 LANDING = "batch-landing"  # batch-land's marker
@@ -263,11 +263,14 @@ def main():
     branched = set()
     for line in branches.splitlines():
         name = line.split("\t")[-1].removeprefix("refs/heads/")
-        m = re.match(r"(\d+)-", name)
-        # A batch's branch is named for its first issue, which its PR leaves out when that issue got stuck.
-        if m and int(m.group(1)) in leaves and int(m.group(1)) not in branched:
-            if not (re.match(r"\d+-batch-", name) and gh("pr", "list", "--state", "all", "--head", name, "--limit", "1", "--json", "number")):
-                branched.add(int(m.group(1)))
+        # An issue's own branch (BATCH_ISSUE_BRANCH) marks it taken. A batch's branch is named for its first issue,
+        # which its PR leaves out when that issue got stuck: one with a PR marks nothing.
+        m = ISSUE_BRANCH.match(name)
+        b = BATCH_BRANCH.match(name)
+        n = int(m.group("n")) if m else int(b.group("lead")) if b else None
+        if n in leaves and n not in branched:
+            if not (b and gh("pr", "list", "--state", "all", "--head", name, "--limit", "1", "--json", "number")):
+                branched.add(n)
     for n in leaves:
         labels = {(l.get("name") if isinstance(l, dict) else l) for l in g.issue[n].get("labels", [])}
         hit = next((l for l in SKIP_LABELS + (ASK_LABELS if a.ranked else ()) if l in labels), None)
@@ -282,7 +285,7 @@ def main():
         elif n in closing:
             skipped[n] = ("open-pr", f"open PR #{closing[n]} closes it")
         elif n in branched:
-            skipped[n] = ("branch", f"a {n}- branch is on origin")
+            skipped[n] = ("branch", f"a branch of #{n}'s is on origin")
 
     # Build order: Kahn's algorithm over the leaves not yet skipped; what's left is a cycle.
     key = lambda n: (min([rank.get(n, 10**9)] + [rank.get(x, 10**9) for x in ancestors(n)]), n)

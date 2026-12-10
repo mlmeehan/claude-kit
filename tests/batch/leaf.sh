@@ -92,5 +92,16 @@ done
 run leftovers x
 check "a bad id exits 2" test $? = 2
 
+# --- a project's own branch name (BATCH_BRANCH_FORMAT): its batch's branch is found the same way
+printf 'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\n' >"$BATCH_ROOT/.claude/batch.env"
+g worktree add -q -b "issue-3/batch-$B" "$tmp/i3" main; work "$tmp/i3" 3
+run list
+check "list names a stray batch branch by the project's format, and only those" bash -c "jq -e '.stray == [{\"issue\": 3, \"branch\": \"issue-3/batch-$B\"}]' '$tmp/out' >/dev/null"
+leaf $D 19; work "$tmp/$D-19" 19
+g push -q origin "batch-$D/leaf-19:refs/heads/issue-19/batch-$D"; g fetch -q
+BATCH_IDLE_S=0 run leftovers $B
+check "a leaf its batch's branch holds, by the project's format, goes" lacks "batch-$D/leaf-19"
+: >"$BATCH_ROOT/.claude/batch.env"
+
 echo "test leaf: $checks checks, $failures failures"
 [[ $failures == 0 ]]

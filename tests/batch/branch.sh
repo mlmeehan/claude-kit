@@ -324,5 +324,15 @@ done
 check "usage reads nothing from GitHub" test ! -s "$tmp/gh.log"
 check "and removes nothing" kept "$tmp/wt/$mb" "$mb"
 
+# --- a project's own branch name (BATCH_BRANCH_FORMAT): a '/' in it, the worktree's folder one level all the same
+printf 'BATCH_WORKTREES=%s\nBATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\n' "$tmp/wt" >"$S"
+run setup 8 $B origin/main
+check "setup names the branch as BATCH_BRANCH_FORMAT says" is "d['branch']" "issue-8/batch-$B"
+check "  its worktree one folder, the '/' a '-'" is "d['worktree']" "$tmp/wt/issue-8-batch-$B"
+check "  holding the branch" test "$(git -C "$tmp/wt/issue-8-batch-$B" rev-parse --abbrev-ref HEAD)" = "issue-8/batch-$B"
+printf 'BATCH_BRANCH_FORMAT=batch-{batch}\n' >"$S"
+run setup 8 $B origin/main
+check "a format with no {lead} isn't used: the default stands" is "d['branch']" "8-batch-$B"
+
 echo "test branch: $checks checks, $failures failures"
 [[ $failures == 0 ]]

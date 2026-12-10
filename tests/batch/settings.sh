@@ -63,12 +63,16 @@ check "--check names each problem, a line each, and exits 1" bash -c "[[ $rc == 
 settings
 check "the JSON carries the same problems, and exits 0" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 3' '$tmp/out' >/dev/null"
 for bad in 'BATCH_LAND=GH' 'BATCH_LAND=auto' 'BATCH_LAND_WAIT_S=0' 'BATCH_LAND_WAIT_S=08' 'BATCH_LAND_WAIT_S=8m' 'BATCH_LAND_POLL_S=-1' \
-    'BATCH_LAND_SETTLE_S=1.5' 'BATCH_LAND_AUTO_S=x' 'BATCH_LAND_WAIT_S=521' 'BATCH_LAND_WAIT_S=20' 'BATCH_LAND_CALL_S=61'; do
+    'BATCH_LAND_SETTLE_S=1.5' 'BATCH_LAND_AUTO_S=x' 'BATCH_LAND_WAIT_S=521' 'BATCH_LAND_WAIT_S=20' 'BATCH_LAND_CALL_S=61' \
+    'BATCH_BRANCH_FORMAT={lead}-x' 'BATCH_BRANCH_FORMAT={lead}/{batch}/' 'BATCH_BRANCH_FORMAT={lead} {batch}' \
+    'BATCH_BRANCH_FORMAT=../{lead}-{batch}' 'BATCH_BRANCH_FORMAT=batch-{batch}-{lead}' 'BATCH_BRANCH_FORMAT={lead}-{batch}-{x}' \
+    'BATCH_ISSUE_BRANCH={n}' 'BATCH_ISSUE_BRANCH=x-{m}/'; do
     printf 'BATCH_GATE=make check\n%s\n' "$bad" >"$file"
     settings --check
     check "--check refuses $bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '${bad%%=*}' '$tmp/out'"
 done
-for good in 'BATCH_LAND=ready' 'BATCH_LAND_WAIT_S=520' 'BATCH_LAND_WAIT_S=21' 'BATCH_LAND_WAIT_S=539\nBATCH_LAND_SETTLE_S=1' 'BATCH_LAND_WAIT_S=' 'BATCH_LAND_CALL_S=60'; do
+for good in 'BATCH_LAND=ready' 'BATCH_LAND_WAIT_S=520' 'BATCH_LAND_WAIT_S=21' 'BATCH_LAND_WAIT_S=539\nBATCH_LAND_SETTLE_S=1' 'BATCH_LAND_WAIT_S=' 'BATCH_LAND_CALL_S=60' \
+    'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\nBATCH_ISSUE_BRANCH=issue-{n}/' 'BATCH_BRANCH_FORMAT=' 'BATCH_BRANCH_FORMAT=b{batch}.{lead}'; do
     printf 'BATCH_GATE=make check\n%b\n' "$good" >"$file"
     settings --check
     check "--check passes $good" test "$rc" = 0

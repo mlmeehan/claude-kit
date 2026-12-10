@@ -47,7 +47,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, BIN, GH, PROJECT, ROOT, setting  # noqa: E402
+from common import BATCH_BRANCH, BIN, GH, PROJECT, ROOT, branch_name, setting  # noqa: E402
 
 ID = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d*")
 REF = re.compile(r"[\w./-]+")
@@ -88,8 +88,9 @@ def has_branch(branch):
 
 
 def setup(a):
-    branch = f"{a.lead}-batch-{a.batch}"
-    wt = str(worktrees_dir(a.worktrees) / branch)
+    branch = branch_name(a.lead, a.batch)
+    # One folder per batch, however many '/' the branch's name has.
+    wt = str(worktrees_dir(a.worktrees) / branch.replace("/", "-"))
     git("fetch", "-q", "origin")
     at, made = worktrees().get(branch), True
     if at and os.path.isdir(at):
