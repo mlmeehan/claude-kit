@@ -539,10 +539,14 @@ ITEM_MAX, LIST_MAX, BODY_MAX = 300, 20, 60000
 
 def inert(x):
     """Issue text as one line that can't mention anyone, link an issue or a URL, close the marker or start markup."""
-    # One pass, each character to its entity, so an entity's own & or # is never escaped again. Then a zero-width
-    # non-joiner inside every :// and after every www, which GitHub would autolink: an entity can be decoded first.
-    t = re.sub(r"[&<>@#`\[\]*_|\\]", lambda m: f"&#{ord(m.group())};", " ".join(str(x).split())[:ITEM_MAX])
-    return re.sub(r"(?i)(:)(//)|(www)(\.)", lambda m: (m.group(1) or m.group(3)) + "\u200c" + (m.group(2) or m.group(4)), t)
+    # GitHub decodes an entity before it links a mention, an issue or a URL (checked on github.com: &#64;name still
+    # mentions), so those three are broken by a zero-width non-joiner instead: after each @ and #, inside each ://,
+    # after each www. Then markup's characters, each to its entity in one pass (an entity's own & and # are never
+    # escaped again); the joiners hold no character that pass touches.
+    t = " ".join(str(x).split())[:ITEM_MAX]
+    t = re.sub(r"(?i)([@#])|(:)(//)|(www)(\.)", lambda m: m.group(1) + "\u200c" if m.group(1)
+               else (m.group(2) or m.group(4)) + "\u200c" + (m.group(3) or m.group(5)), t)
+    return re.sub(r"[&<>`\[\]*_|\\]", lambda m: f"&#{ord(m.group())};", t)
 
 
 def verdict(r):

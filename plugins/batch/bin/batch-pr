@@ -16,7 +16,9 @@
 #                             title is the one given (null when none is). ok only when the PR is open, a draft, from
 #                             <branch>, to the repository's default branch, titled so when a title is given, and closes
 #                             exactly the issues given; why says what isn't so (empty when ok). Exits 0 either way; 1 when GitHub
-#                             couldn't be read (ok false, the rest null or empty, why the reason); 2 on usage.
+#                             couldn't be read (ok false, the rest null or empty, why the reason); 2 on usage. A
+#                             new PR's closing issues show a few seconds after it opens: an issue given and not yet
+#                             listed is read again, BATCH_PR_SETTLE_S (3) seconds apart, up to four reads.
 # Every gh call goes through batch-gh.
 set -uo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
@@ -62,8 +64,18 @@ unread() {
         '{pr: $p, ok: false, draft: null, head: null, base: null, closes: [], missing: [], extra: [], title: null, why: $w}'
     exit 1
 }
-v=$("$gh" pr view "$pr" --json number,state,isDraft,headRefName,baseRefName,title,closingIssuesReferences 2>/dev/null) ||
-    unread "can't read #$pr"
+# GitHub fills in a new PR's closing issues a few seconds after it opens: one given and not yet listed is read again,
+# BATCH_PR_SETTLE_S (3) apart, up to four reads, before it counts as missing.
+settle=${BATCH_PR_SETTLE_S:-3}
+[[ $settle =~ ^[0-9]{1,2}$ ]] || settle=3
+for try in 1 2 3 4; do
+    v=$("$gh" pr view "$pr" --json number,state,isDraft,headRefName,baseRefName,title,closingIssuesReferences 2>/dev/null) ||
+        unread "can't read #$pr"
+    ((try < 4)) || break
+    jq -e '[.closingIssuesReferences[]?.number] as $h | [$ARGS.positional[] | tonumber | select(. as $n | $h | index($n) | not)] | length == 0' \
+        --args ${closes[@]+"${closes[@]}"} <<<"$v" >/dev/null 2>&1 && break
+    sleep "$settle"
+done
 repo=$("$gh" repo view --json nameWithOwner,defaultBranchRef 2>/dev/null) || unread "can't read the repository"
 jq -ce --argjson p "$pr" --arg h "$head" --arg t "$title" --argjson titled "$titled" --argjson repo "$repo" '
     ($repo.nameWithOwner | ascii_downcase) as $me

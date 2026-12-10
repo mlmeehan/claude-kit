@@ -11,7 +11,7 @@ set -uo pipefail
 # environment: auth (auth token), alias and extension (a shell alias, an extension), config, or an alias by name.
 case ${1:-} in
 api | issue | pr | repo | run | label | workflow | release | search | status | help | version | --version | --help | -h | "") ;;
-*) echo "batch-gh: gh $1 isn't run with the batch's GitHub App (only api, issue, pr, repo, run, label, workflow, release, search and status are)" >&2
+*) echo "batch-gh: gh $1 isn't one batch-gh runs (only api, issue, pr, repo, run, label, workflow, release, search and status are)" >&2
    exit 2 ;;
 esac
 here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)

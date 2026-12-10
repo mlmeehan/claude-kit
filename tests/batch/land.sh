@@ -618,7 +618,7 @@ check "a branch BATCH_BRANCH_FORMAT names lands" says true "done" merged false
 for c in "auth token" "auth status --show-token" "alias set x !env" "extension exec x" "config get x" "x"; do
     # shellcheck disable=SC2086
     out=$(BATCH_APP_ENV=$tmp/app.env BATCH_GH_REAL=$tmp/bin/gh "$root/batch-gh" $c 2>&1); rc=$?
-    check "batch-gh $c: refused, gh never run" test "$rc:${out%%(*}" = "2:batch-gh: gh ${c%% *} isn't run with the batch's GitHub App "
+    check "batch-gh $c: refused, gh never run" test "$rc:${out%%(*}" = "2:batch-gh: gh ${c%% *} isn't one batch-gh runs "
 done
 
 # --- BATCH_LAND=command: the project's own merge, run in the background and watched. The stub records its

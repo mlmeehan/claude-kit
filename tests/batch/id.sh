@@ -49,9 +49,10 @@ printf '9-batch-%s-12\n9-batch-fix\n1-batch-%s-99x\n' "$day" "$day" >"$tmp/prs"
 fresh d; id; check "past a merged PR's head, and only a whole id counts" gives "$day-13"
 
 fresh e
-for i in 1 2 3 4 5 6; do (cd "$tmp/repo" && "$root/batch-id") >"$tmp/many.$i" 2>/dev/null & done
+for i in 1 2 3 4 5 6; do (cd "$tmp/repo" && "$root/batch-id"; echo "exit $?" >"$tmp/many.$i.rc") >"$tmp/many.$i" 2>"$tmp/many.$i.err" & done
 wait
-check "six runs at once get six ids" test "$(cat "$tmp"/many.* | sort -u | wc -l | tr -d " ")" = 6
+manyok() { [[ $(cat "$tmp"/many.? | sort -u | wc -l | tr -d " ") == 6 ]] || { head "$tmp"/many.* >&2; return 1; }; }
+check "six runs at once get six ids" manyok
 
 fresh f
 GH_FAILS=1 id; check "an unreadable PR list fails" fails 1 "PR heads"

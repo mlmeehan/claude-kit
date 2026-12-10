@@ -14,7 +14,10 @@ echo "$*" >>"$FIX/calls"
 f=''
 for ((i = 1; i <= $#; i++)); do [[ ${!i} == --json ]] && { j=$((i + 1)); f=${!j}; }; done
 case "$1 $2" in
-"pr view") src=$FIX/pr.json ;;
+"pr view") src=$FIX/pr.json
+    # $FIX/pr.early: what the first reads see (a new PR whose closing issues GitHub hasn't listed yet), one a read.
+    n=$(cat "$FIX/early_n" 2>/dev/null || echo 0)
+    if ((n > 0)); then echo $((n - 1)) >"$FIX/early_n"; src=$FIX/pr.early; fi ;;
 "repo view") src=$FIX/repo.json ;;
 *) exit 0 ;;
 esac
@@ -22,7 +25,7 @@ esac
 jq -c --arg f "$f" '. as $p | reduce ($f | split(","))[] as $k ({}; .[$k] = $p[$k])' "$src"
 GH
 chmod +x "$tmp/gh"
-export FIX=$tmp BATCH_GH=$tmp/gh
+export FIX=$tmp BATCH_GH=$tmp/gh BATCH_PR_SETTLE_S=0
 echo '{"nameWithOwner": "Own/Repo", "defaultBranchRef": {"name": "main"}}' >"$tmp/repo.json"
 # pr [DRAFT] [HEAD] [BASE] [STATE] REFS...: the PR, its closing references each a number, or owner/repo#n.
 pr() {
@@ -52,6 +55,17 @@ check "a draft from the branch to main closing exactly the issues: ok" is '.ok a
 pr true 1-batch-x main OPEN 1
 run check 9 --head 1-batch-x --closes 1 2
 check "one that misses an issue: not ok, naming it" is '(.ok | not) and .missing == [2] and (.why | test("doesn.t close #2"))'
+check "  read four times first" test "$(grep -c '^pr view' "$tmp/calls")" -ge 4
+# A new PR: GitHub lists its closing issues a few seconds after it opens.
+pr true 1-batch-x main OPEN; mv "$tmp/pr.json" "$tmp/pr.early"; pr true 1-batch-x main OPEN 1 2
+echo 2 >"$tmp/early_n"; : >"$tmp/calls"
+run check 9 --head 1-batch-x --closes 1 2
+check "closing issues GitHub lists only on the third read: ok" is '.ok and .closes == [1, 2]'
+check "  read three times" test "$(grep -c '^pr view' "$tmp/calls")" = 3
+rm -f "$tmp/early_n"; : >"$tmp/calls"
+pr true 1-batch-x main OPEN 1 2
+run check 9 --head 1-batch-x --closes 1 2
+check "  all listed at once: read once" test "$(grep -c '^pr view' "$tmp/calls")" = 1
 pr true 1-batch-x main OPEN 1 2 7
 run check 9 --head 1-batch-x --closes 1 2
 check "one that closes an issue the batch didn't merge: not ok, naming it" is '(.ok | not) and .extra == ["#7"] and (.why | test("closes #7, which the batch didn.t merge"))'

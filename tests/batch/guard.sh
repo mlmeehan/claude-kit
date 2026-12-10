@@ -336,7 +336,7 @@ check runner 0 'batch-app --check'
 if echo '{}' | "$guard"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: empty input"; fi
 if echo 'not json' | "$guard"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: bad input"; fi
 # A bare git push (at most a remote) from the default branch; from another branch it passes.
-git init -q -b main "$tmp/repo" && git -C "$tmp/repo" commit -q --allow-empty -m x
+git init -q -b main "$tmp/repo" && git -C "$tmp/repo" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m x
 checkin() { # dir role want command
     local got
     jq -n --arg c "$4" --arg t "batch:batch-$2" --arg d "$1" '{agent_type: $t, cwd: $d, tool_input: {command: $c}}' | "$guard" 2>/dev/null

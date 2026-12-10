@@ -195,7 +195,8 @@ j=$(jq -nc --arg e "$evil" --arg h "$H" '{batch: "B5", outcome: "escalated", pr:
              disputed: [range(25) | {file: "b.rs", line: ., finding: "d"}], more: {jev_dropped: 2, disputed: 0}}}')
 rm -f "$tmp/comments.json"
 panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
-inert_ok() { ! body | sed 1d | grep -qiE '@|(^|[^&])#12|-->|`|\*b\*|\[l\]|\| t|://|www\.'; }
+# GitHub decodes entities before it links (checked on github.com), so @ and # are broken by a joiner, not encoded.
+inert_ok() { ! body | sed 1d | grep -qiE '@[[:alnum:]]|(^|[^&])#12|-->|`|\*b\*|\[l\]|\| t|://|www\.'; }
 check "issue text can't mention, link, close the marker or mark up" inert_ok
 check "  its URLs broken by a zero-width non-joiner, not lost" grep -qF "https:$(printf '\342\200\214')//evil.example/x" <(body)
 check "  and stays one line an item" has '^- .*second line'
