@@ -60,8 +60,7 @@ const RB = "your section of the batch runbook (run batch-runbook '<section>', wi
 const MAX_FINDINGS = 8 // per lens and slice; more escalates
 const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait)
 const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
-const GATE_TRIES = 24 // gate waits of BATCH_GATE_WAIT_S (150 s by default) each: about an hour of gate. Short waits, because a
-// step's Bash call that runs past about 180 s may be moved to the background, and then its answer never comes back
+const GATE_TRIES = 8 // gate waits of BATCH_GATE_WAIT_S (480 s by default) each: about an hour of gate
 const FIX_ROUNDS = 3 // rounds of fixing one failure: the next time it fails, the batch stops
 
 // Every step's prompt opens with a [batch-step ...] tag, which the plugin's hooks/batch-step.sh reads to place the

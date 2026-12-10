@@ -71,7 +71,7 @@ STATE = Path(setting("BATCH_STATE") or Path(os.environ.get("XDG_STATE_HOME") or 
 GH = setting("BATCH_GH") or str(BIN / "batch-gh")
 # The gate's waits (batch-gate --into), lib/common.sh's defaults and its batch_gate_problems rule: whole seconds above
 # 0, the wait at most 540, so a call ends inside the workflow's 600 s Bash call.
-GATE_WAIT_S, GATE_POLL_S = "150", "15"
+GATE_WAIT_S, GATE_POLL_S = "480", "15"
 _SECONDS = re.compile(r"[1-9][0-9]{0,4}")
 
 

@@ -6,7 +6,7 @@
 #                 owner's run by hand, in the worktree
 #   batch-gate --into BRANCH --at SHA [--again]
 #                 the Gate step's command: runs it detached in BRANCH's worktree, once per (BRANCH, SHA), and waits up
-#                 to BATCH_GATE_WAIT_S (150) for it; prints one JSON line {state, head, failed, why, log, crc}. All of
+#                 to BATCH_GATE_WAIT_S (480) for it; prints one JSON line {state, head, failed, why, log, crc}. All of
 #                 it is lib/gate.py's, which says what it checks and prints
 #
 # BATCH_GATE is a shell command: what the project's CI runs, such as `make check` or `scripts/ci.sh`. A script of its

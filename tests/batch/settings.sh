@@ -88,7 +88,7 @@ for good in 'BATCH_GATE_WAIT_S=540' 'BATCH_GATE_WAIT_S=1\nBATCH_GATE_POLL_S=1' '
     check "  and common.py's gate_problems too" test "$(pyproblems)" = 0
 done
 got=$(value - 'BATCH_GATE=x\n' BATCH_GATE_WAIT_S none)
-check "the gate's wait defaults to 150 in common.sh" test "${got%%|*}" = 150
+check "the gate's wait defaults to 480 in common.sh" test "${got%%|*}" = 480
 printf 'BATCH_GATE=make check\nBATCH_LAND=GH\n' >"$file"
 settings
 check "the JSON carries a land problem too" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 1' '$tmp/out' >/dev/null"

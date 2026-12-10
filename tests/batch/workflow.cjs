@@ -714,11 +714,11 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     ;({ r, calls, gates } = await run({ gateSeq: [{ pending: 3 }] }))
     check('a pending gate is asked again on the same run until it finishes', r.outcome === 'merged' && count2(calls, 'gate') === 4 && gates.starts.length === 1)
     ;({ r, calls, gates } = await run({ gateSeq: [{ pending: 99 }] }))
-    check('a gate still pending after 24 asks stops, a draft: it had not finished', r.outcome === 'escalated' && r.draft && /^the gate had not finished: its run goes on, logging to \/state\/gate\/1-batch-x\/ab+/.test(r.reasons[0]) && count2(calls, 'gate') === 24 && gates.starts.length === 1 && !calls.includes('gate repair') && !calls.includes('ci'))
+    check('a gate still pending after eight asks stops, a draft: it had not finished', r.outcome === 'escalated' && r.draft && /^the gate had not finished: its run goes on, logging to \/state\/gate\/1-batch-x\/ab+/.test(r.reasons[0]) && count2(calls, 'gate') === 8 && gates.starts.length === 1 && !calls.includes('gate repair') && !calls.includes('ci'))
     ;({ r, calls } = await run({ deaths: { gate: 1 } }))
     check('a dead gate step is asked again, on the same run', r.outcome === 'merged' && count2(calls, 'gate') === 2)
-    ;({ r, calls } = await run({ deaths: { gate: 24 } }))
-    check('a gate step dead every ask stops', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'the gate step died' && count2(calls, 'gate') === 24)
+    ;({ r, calls } = await run({ deaths: { gate: 8 } }))
+    check('a gate step dead every ask stops', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'the gate step died' && count2(calls, 'gate') === 8)
     ;({ r, calls, gates } = await run({ gateSeq: [{ failed: ['a'] }], gateForge: true }))
     check('a pass the relay made up (the crc as printed for the fail) is dead, asked again: the fail is repaired', r.outcome === 'merged' && count2(calls, 'gate') === 3 && count2(calls, 'gate repair') === 1 && gates.starts.length === 2)
     ;({ r, calls, gates } = await run({ gateBadCrc: true }))
@@ -1094,7 +1094,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     { label: 'remove branch', cmd: 'batch-branch remove 1-batch-x origin/main', model: 'haiku', o: { order: [1], stuck: 1 }, n: 1, died: 2 },
     { label: 'merge main', cmd: 'batch-main --into 1-batch-x', model: 'haiku', n: 1, died: 2 },
     { label: 'ci', cmd: 'batch-ci 9 --wait', model: 'haiku', n: 1, died: 2 },
-    { label: 'gate', cmd: `batch-gate --into 1-batch-x --at ${H(1)}`, model: 'haiku', n: 1, died: 2, dies: 24, diedAll: 24, no: 2, noOpt: { gateBadCrc: true }, noBy: 'a crc a character off' },
+    { label: 'gate', cmd: `batch-gate --into 1-batch-x --at ${H(1)}`, model: 'haiku', n: 1, died: 2, dies: 8, diedAll: 8, no: 2, noOpt: { gateBadCrc: true }, noBy: 'a crc a character off' },
     { label: 'gate', cmd: /^batch-gate --into 1-batch-x --at [0-9a-f]{40}( --again)?$/, model: 'haiku', o: { gateSeq: [{ failed: ['a'] }], repairSeq: ['rerun'] }, n: 2, died: 3 },
     { label: 'round', cmd: /^batch-panel round --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2 },
     { label: 'answers r1', cmd: 'batch-panel answered --issues 2 4', model: 'haiku', o: { escalate: true }, n: 1, died: 2 },
@@ -1202,7 +1202,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls, prompts } = await run({ gateSeq: [{ failed: ['a'] }] }))
   check('a land pins the head the gate passed, the one reviewed after the repair', r.outcome === 'merged' && r.gate.passed && r.gate.head === H(2) && prompts.land.includes(`\nbatch-land 9 '${H(2)}'\n`))
   ;({ r, calls } = await run({ raw: { gate: J({ state: 'pass', head: 'abc1234', failed: [], why: '', log: '/l', crc: sumOf(Buffer.from(JSON.stringify({ state: 'pass', head: 'abc1234', failed: [] }))) }) } }))
-  check('a gate that passed at no full sha is no word, asked every try, then stops', count2(calls, 'gate') === 24 && r.reasons[0] === 'the gate step died')
+  check('a gate that passed at no full sha is no word, asked every try, then stops', count2(calls, 'gate') === 8 && r.reasons[0] === 'the gate step died')
   ;({ r, calls } = await run({ mainSeq: ['badhead'] }))
   check('a merge of main ok at no full sha is a dead step, asked again', count2(calls, 'merge main') === 2 && r.outcome === 'merged')
   ;({ r, calls } = await run({ ciSeq: [{ state: 'pass', head: 'abc1234' }] }))

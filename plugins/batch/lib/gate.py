@@ -20,7 +20,7 @@ detached in the worktree (a session of its own, so it outlives the call): BATCH_
 BATCH_GATE, each through `bash -c`, logged under a "== <setting>: <command>" line, as the no-argument mode does.
 
 Then it waits: it reads the record every BATCH_GATE_POLL_S (15) seconds until the run is finished or BATCH_GATE_WAIT_S
-(150, at most 540) seconds have passed since it began, and prints the last state: pass, fail, or pending. A call for a
+(480, at most 540) seconds have passed since it began, and prints the last state: pass, fail, or pending. A call for a
 SHA whose run finished prints the recorded result at once and never runs it again. A run whose process is gone with no
 result is a fail, ["the gate run died"]. A run superseded while this call waited on it is refused, why "superseded: ...".
 
