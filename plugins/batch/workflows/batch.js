@@ -8,7 +8,7 @@ export const meta = {
     { title: 'Build', detail: 'blockers first, capacity-gated; implement, test, self-review, merge to integration, clean up; issues answered meanwhile join' },
     { title: 'Review', detail: 'whole-branch slices covering every changed path, two lenses, refute plus Jev finding set' },
     { title: 'Fix', detail: 'confirmed findings, one issue at a time, reviewed again until none is left' },
-    { title: 'Gate', detail: 'full gate and suite, again until it passes' },
+    { title: 'Gate', detail: 'batch-gate runs the full gate and suite at the reviewed head; a failure is repaired, reviewed and gated again until it passes' },
     { title: 'Ship', detail: 'draft PR, CI fixed until green, then the merge (land on) or the verdict for the owner' },
   ],
 }
@@ -60,6 +60,8 @@ const RB = "your section of the batch runbook (run batch-runbook '<section>', wi
 const MAX_FINDINGS = 8 // per lens and slice; more escalates
 const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait)
 const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
+const GATE_TRIES = 24 // gate waits of BATCH_GATE_WAIT_S (150 s by default) each: about an hour of gate. Short waits, because a
+// step's Bash call that runs past about 180 s may be moved to the background, and then its answer never comes back
 const FIX_ROUNDS = 3 // rounds of fixing one failure: the next time it fails, the batch stops
 
 // Every step's prompt opens with a [batch-step ...] tag, which the plugin's hooks/batch-step.sh reads to place the
@@ -130,10 +132,16 @@ const FINDINGS = S({ findings: ARR(S({ file: STR, line: INT, issue: INT, finding
 const VERDICT = S({ refuted: BOOL, why: STR })
 const JEVF = S({ answers: { type: 'object' }, route: S({ keep: { type: 'string', enum: ['yes', 'no', 'unsettled'] }, kind: STR }) })
 const FIX = S({ fixed: ARR(STR), not_fixed: ARR(S({ id: STR, why: STR })) })
-const GATE = S({ passed: BOOL, lines: ARR(S({ line: STR, passed: BOOL })), failed: ARR(STR), blocked: STR, fixes: INT, notes: STR, head: STR })
+// batch-gate --into's JSON: the run at head (the sha it was given) pass, fail, pending (still running) or refused (why),
+// failed its failures' names (["exit N"] when the gate named none), log the run's log, and crc the --sum of
+// {state, head, failed} as printed, which the Gate step checks against what was relayed.
+const GATE = S({ state: { type: 'string', enum: ['pass', 'fail', 'pending', 'refused'] }, head: STR, failed: ARR(STR), why: STR, log: STR, crc: STR })
 const MAINED = S({ ok: BOOL, conflict: BOOL, why: STR, head: STR }) // batch-main's JSON
 const MAIN = S({ ok: BOOL, why: STR, head: STR }) // the gater's, on a conflict batch-main left
 const REPAIR = S({ action: { type: 'string', enum: ['fixed', 'rerun', 'blocked'] }, why: STR })
+// A gate failure's repair also names each failure it found in the log: the names the script counts when the gate's own
+// are only ["exit N"]. Its own schema, names required, so a CI, PR or land repair is asked nothing new.
+const GATE_REPAIR = S({ action: { type: 'string', enum: ['fixed', 'rerun', 'blocked'] }, why: STR, names: ARR(STR) })
 const SHIP = S({ pr: INT, url: STR, why: STR }) // pr 0, with why, when GitHub or the project refused it
 const CI = S({ state: { type: 'string', enum: ['pass', 'fail', 'conflict', 'pending', 'no-checks'] }, failed: ARR(STR), head: STR }) // batch-ci's JSON
 // batch-land's last line (its header): merged null when GitHub couldn't be read to say; pr and reviewed echo the PR and
@@ -754,10 +762,10 @@ The fixer: ${nf.why}`, { agentType: 'batch-reader', label: `refute dispute ${f.i
   }
 }
 
-// repair: a builder-grade step that clears a failure of CI or the merge; null when it died.
-const repair = (label, what) => step(`${ctx()}
+// repair: a builder-grade step that clears a failure of the gate, CI, the PR or the merge; null when it died.
+const repair = (label, what, ph = 'Ship', schema = REPAIR) => step(`${ctx()}
 Section: Repair. On ${setup.branch} (worktree ${setup.worktree}): ${what}`,
-  { agentType: 'batch-gater', label, phase: 'Ship', schema: REPAIR })
+  { agentType: 'batch-gater', label, phase: ph, schema })
 
 // mergeMain: origin/main merged into the branch. Returns { ok, head }, the branch's tip, or { ok: false, why } when it
 // couldn't be. batch-main merges and pushes; a conflict it aborts (exit 3), and a gater resolves it. An ok with a head
@@ -773,6 +781,31 @@ Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with
 }
 
 let gate = null, ship = null, ci = null, land = null, landed = false, cleanup = ''
+// gateRun: batch-gate --into <branch> --at <reviewed head>, a command step, asked up to GATE_TRIES times while its run is
+// pending: each ask waits up to BATCH_GATE_WAIT_S on the same run, which goes on between asks, and a run that finished
+// is never run again for that sha. Its word counts only at the reviewed head, its crc matching state, head and failed as
+// relayed: a relay can't compute a CRC-32, so a pass it made up, a character it miscopied, or a line of another head's is
+// a dead step, asked again within the tries. again: the first ask carries --again, which runs a finished gate once more
+// (a repair's rerun); the asks after it only wait on that run, and never send --again, which the script refuses while a
+// run goes on. Returns the last word it took (pending when the tries ran out), or null when every ask died.
+const gateRun = async (again) => {
+  let g = null
+  for (let i = 0; i < GATE_TRIES && !(g && g.state !== 'pending'); i++) {
+    const v = await command('gate', 'Gate', `batch-gate --into ${setup.branch} --at ${reviewedHead}${again && i === 0 ? ' --again' : ''}`,
+      { json: GATE, retry: false, wait: true, check: (v) => v.head === reviewedHead && v.crc === sumOf({ state: v.state, head: v.head, failed: v.failed }) })
+    g = v || g
+  }
+  return g
+}
+// A refusal's why starts with its cause: head-moved (the worktree's HEAD, or origin's, isn't the sha it was given) sends
+// the branch back through the review; any other (no-worktree, dirty, running, superseded) stops the round. A failure
+// the gate named by no check is "exit N".
+const GATE_MOVED = /^head-moved:/
+const UNNAMED = /^exit \d+$/
+// againAt: the head a repair called the gate's failure a flake at, gated again with --again while it is the reviewed
+// head. gateNames: the names gate repairs gave so far, offered to the next so one failure keeps one name.
+let againAt = ''
+const gateNames = []
 // openPr: the PR, or null: prWhy says why when it was refused (pr 0), and is empty when the step died. prNote carries a
 // refusal, and what was done about it since, into the next try's prompt. prFailed: the round stopped on opening it.
 let prWhy = '', prNote = '', prFailed = false
@@ -808,25 +841,41 @@ const green = async ({ dirty = false } = {}) => {
         if (!same(mm.head, reviewedHead)) { merges++; dirty = true; continue }
       }
       merges = 0
-      gate = await step(`${ctx()}
-Section: Gate. In ${setup.worktree}, run the full gate and suite once, fix what fails (two tries), and push.`,
-        { agentType: 'batch-gater', label: 'gate', phase: 'Gate', schema: GATE })
-      // A pass at a head that isn't a full sha passed nothing the script can name: a dead step.
-      if (gate && gate.passed && !SHA_RE.test(gate.head)) gate = null
-      if (gate && gate.blocked) return { ok: false, why: `gate: ${gate.blocked}` }
-      if (!gate || !gate.passed) {
-        const stop = giveUp('gate', gate ? gate.failed : ['the step died'])
+      const again = againAt === reviewedHead
+      againAt = ''
+      const g = await gateRun(again)
+      if (!g) return { ok: false, why: 'the gate step died' }
+      if (g.state === 'pending') return { ok: false, why: `the gate had not finished: its run goes on, logging to ${g.log}` }
+      gate = { passed: g.state === 'pass', state: g.state, head: g.head, failed: g.failed, log: g.log }
+      if (g.state === 'refused') {
+        // The branch moved under the gate: brought to origin's tip and reviewed again, like CI at another head.
+        if (!GATE_MOVED.test(g.why)) return { ok: false, why: `gate: ${g.why || 'refused, with no reason given'}` }
+        const stop = giveUp('gate', ['the branch moved'])
         if (stop) return { ok: false, why: stop }
-      }
-      if (!gate || !same(gate.head, reviewedHead)) {
-        if (gate && gate.passed) {
-          const stop = giveUp('gate', [`it kept moving ${setup.branch}`])
-          if (stop) return { ok: false, why: stop }
-        }
+        moved = true
         dirty = true
         continue
       }
-      if (!gate.passed) continue
+      if (g.state === 'fail') {
+        // A failure counts by its name: the gate's own ("<check>: fail" lines, BATCH_PR_GATE, the run died), counted
+        // first, as for CI, so one back past the limit starts no repair; or, when the gate named none ("exit N"), the
+        // names the repair read in the log, so three different failures don't count as one.
+        const named = g.failed.length > 0 && !g.failed.every((x) => UNNAMED.test(x))
+        if (named) { const stop = giveUp('gate', g.failed); if (stop) return { ok: false, why: stop } }
+        const r = await repair('gate repair', `the gate failed at ${reviewedHead}, the reviewed head: ${g.failed.join(', ') || 'no name'}${named ? '' : ' (it named no check)'}. Its log: ${g.log}. Clear it by the Repair section's Gate rule, and return names: one short, stable name for each failure the log shows${gateNames.length ? `, reusing one of ${JSON.stringify(gateNames)} for a failure named before` : ''}.`, 'Gate', GATE_REPAIR)
+        if (r && r.action === 'blocked') return { ok: false, why: `gate: ${r.why}` }
+        const said = r && Array.isArray(r.names) ? r.names.filter((x) => typeof x === 'string' && x.trim()) : []
+        said.forEach((x) => { if (!gateNames.includes(x)) gateNames.push(x) })
+        // A rerun counts too, under one name, so a flake that keeps failing under new names still stops.
+        const ids = [...(named ? [] : said.length ? said : g.failed.length ? g.failed : ['exit']), ...(r && r.action === 'rerun' ? ['a rerun'] : [])]
+        const stop = ids.length ? giveUp('gate', ids) : ''
+        if (stop) return { ok: false, why: stop }
+        // A rerun: the same head gated again (--again), with no review, as nothing changed.
+        if (r && r.action === 'rerun') { againAt = reviewedHead; continue }
+        // Fixed, or a repair that died: what it pushed is reviewed, then the new head gated; no confirm run first.
+        dirty = true
+        continue
+      }
     }
     phase('Ship')
     if (!ship) {

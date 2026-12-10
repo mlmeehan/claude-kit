@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
-# The batch workflow's gate (the runbook's Gate section): runs the project's gate, BATCH_GATE in .claude/batch.env, from
+# The batch workflow's gate (the runbook, What each command does: Gate): runs the project's gate, BATCH_GATE in .claude/batch.env, from
 # the root of the checkout it is run in (the integration worktree), and logs its output.
 #
-#   batch-gate    runs it once; prints "gate: pass" or "gate: fail (exit N)", then the log's path
+#   batch-gate    runs it once; prints "gate: pass" or "gate: fail (exit N)", then the log's path: the gater's and the
+#                 owner's run by hand, in the worktree
+#   batch-gate --into BRANCH --at SHA [--again]
+#                 the Gate step's command: runs it detached in BRANCH's worktree, once per (BRANCH, SHA), and waits up
+#                 to BATCH_GATE_WAIT_S (150) for it; prints one JSON line {state, head, failed, why, log, crc}. All of
+#                 it is lib/gate.py's, which says what it checks and prints
 #
 # BATCH_GATE is a shell command: what the project's CI runs, such as `make check` or `scripts/ci.sh`. A script of its
 # own can print one "<check>: pass|fail" line per check, which the Gate step reads to name what failed.
 # BATCH_PR_GATE, optional, is a command run first, for a project whose own hooks check a PR before it opens (the checks
 # its `gh pr create` runs): a failure there fails the gate as well, and BATCH_GATE still runs. Both go to the one log,
 # each under a "== <setting>: <command>" line; a failed BATCH_PR_GATE prints "gate: BATCH_PR_GATE fail (exit N)".
-# Exits 0 when the gate passed, 1 when it failed, 2 when no gate is set or the folder is in no repository.
+# With no argument: exits 0 when the gate passed, 1 when it failed, 2 when no gate is set or the folder is in no
+# repository.
 set -uo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
 # shellcheck source=../lib/common.sh
 . "$here/../lib/common.sh" || exit 2
+# With arguments, lib/gate.py, in the environment common.sh exported, which the gate commands then see as they do here.
+(($# == 0)) || exec python3 -I "$BATCH_LIB/gate.py" "$@"
 [[ -n ${BATCH_GATE:-} ]] || { echo "gate: BATCH_GATE is unset in .claude/batch.env: set it to the command the project's CI runs" >&2; exit 2; }
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2

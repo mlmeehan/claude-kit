@@ -58,6 +58,12 @@ check reader 2 'curl 127.0.0.1:8799/'
 check runner 2 'batch-panel serve'
 check command 2 'batch-panel serve'
 check builder 2 'cat ~/.local/state/batch/testproj/panel.json'
+# A gate record is batch-gate's alone: a gater can read the run's log, never write (or name) a result.
+check gater 2 "echo '{\"state\":\"pass\"}' > ~/.local/state/batch/testproj/gate/1-batch-x/$(printf 'a%.0s' {1..40}).json"
+check gater 2 'python3 -c "open(\"gate/1-batch-x/x.json\",\"w\")"'
+check builder 2 'cp /dev/null ~/.local/state/batch/testproj/gate/b/s.json'
+check gater 0 'tail -50 ~/.local/state/batch/testproj/gate/1-batch-x/abc.log'
+check command 0 'batch-gate --into 1-batch-x --at 0123456789abcdef0123456789abcdef01234567'
 check command 0 'batch-leaf leftovers 2031-02-03-1'
 check builder 0 'batch-leaf clear 2031-02-03-1 12 --into 1-batch-2031-02-03-1'
 check command 2 'batch-leaf drop batch-2031-02-03-1/unfinished-12'
@@ -176,6 +182,16 @@ for c in 'batch-slice 1-batch-2031-02-03-1 --base origin/main' 'batch-slicesx 1-
     check command 2 "$c"
 done
 check reader 2 "$sl; git push origin 1-batch-2031-02-03-1:main"
+# batch-gate --into is the Gate step's command; the gater still runs batch-gate by hand, the builder never.
+gt='batch-gate --into 1-batch-2031-02-03-1 --at 0123456789012345678901234567890123456789'
+check command 0 "$gt"
+check command 0 "$gt --again"
+check gater 0 "$gt"
+check builder 2 "$gt"
+for c in "$gt | tail -1" "$gt; batch-gate" 'batch-gate --at 0123456789012345678901234567890123456789 --into 1-batch-2031-02-03-1' \
+    'batch-gate --intox 1' '/x/bin/batch-gate --into 1-batch-2031-02-03-1'; do
+    check command 2 "$c"
+done
 check runner 2 "$sl && batch-land 9 1"
 # shellcheck disable=SC2016 # the commands are the text the guard reads
 for c in 'batch-id; ls' 'batch-id && batch-id' 'batch-ci 9 --wait | tail -1' 'batch-land 9 1 2>&1' 'batch-id > /tmp/id' \

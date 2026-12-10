@@ -124,6 +124,9 @@ function fakes(o) {
   const mainSeq = [...(o.mainSeq || [])], ciSeq = [...(o.ciSeq || [])], gateSeq = [...(o.gateSeq || [])], landSeq = [...(o.landSeq || [])], repairSeq = [...(o.repairSeq || [])], deaths = { ...(o.deaths || {}) }, throws = { ...(o.throws || {}) }
   // The PR step: each call takes the next of o.prSeq ('refused' or 'open'), then o.prAlways, else it opens.
   const prSeq = [...(o.prSeq || [])]
+  // The gate's runs by sha, each run started (its sha, " again" for --again), the gate's calls, the pushes it found, and
+  // the gate repairs.
+  const gates = { runs: {}, starts: [], calls: 0, moves: 0, repairs: 0 }
   // The integration branch's tip, which each step that pushes moves.
   let k = 1
   const tip = () => H(k)
@@ -294,12 +297,38 @@ function fakes(o) {
       push('fix')
       return { fixed: ids, not_fixed: [] }
     }
+    // batch-gate --into <branch> --at <sha> [--again], as its contract gives it: runs are keyed by sha. The first call
+    // for a sha, or --again on its finished run, checks the preconditions, else refuses (origin's tip isn't the sha: the
+    // branch moved; o.gateDirty: uncommitted changes), then starts a run, which takes the next of o.gateSeq, else
+    // o.gateAlways, else a pass: { failed: [names] } fails, { pending: n } is pending for n asks first, {} passes. --again
+    // while a run goes on is refused. A call for a finished run answers its result at once and runs nothing. o.gateMoves:
+    // the first n calls find origin moved by someone else's push. crc is the --sum of {state, head, failed}, by the
+    // test's own CRC-32. Relays that go wrong, on the first call only: o.gateForge, the state turned to pass with the crc
+    // left as printed; o.gateOther, a pass line of another head, its crc its own; o.gateBadCrc, the crc a character off.
     if (l === 'gate') {
-      const g = gateSeq.shift() || o.gateAlways || {}
-      if (g.fixes) push('gate')
-      const head = tip()
-      if (g.ahead) push('gate') // it pushed again after it read its head: the review reads a later tip than the gate passed
-      return { passed: !g.failed && !g.blocked, lines: [], failed: g.failed || [], blocked: g.blocked || '', fixes: g.fixes || 0, notes: '', head: 'head' in g ? g.head : head }
+      const m = /\nbatch-gate --into (\S+) --at (\S+)( --again)?$/.exec(prompt)
+      if (!m || m[1] !== '1-batch-x' || !/^[0-9a-f]{40}$/.test(m[2])) return { exit: 2, out: `gate: usage: ${prompt.split('\n').pop()}` }
+      const sha = m[2], again = !!m[3], first = gates.calls++ === 0
+      const say = (state, failed, why = '') => {
+        let v = { state, head: sha, failed, why, log: `/state/gate/1-batch-x/${sha}.log` }
+        let crc = sumOf(Buffer.from(JSON.stringify({ state: v.state, head: v.head, failed: v.failed })))
+        if (first && o.gateForge) v = { ...v, state: 'pass', failed: [] }
+        if (first && o.gateOther) { v = { ...v, state: 'pass', head: OTHER, failed: [] }; crc = sumOf(Buffer.from(JSON.stringify({ state: 'pass', head: OTHER, failed: [] }))) }
+        if (first && o.gateBadCrc) crc = crc.replace(/.$/, (c) => (c === '0' ? '1' : '0'))
+        return J({ ...v, crc })
+      }
+      if (gates.moves < (o.gateMoves || 0)) { gates.moves++; push('push') }
+      let run = gates.runs[sha]
+      if (!run || (again && run.done)) {
+        if (sha !== tip()) return say('refused', [], `head-moved: origin/1-batch-x is ${tip()}, not ${sha}`)
+        if (o.gateDirty) return say('refused', [], 'dirty: the worktree has changes: M f1 (the branch moved on, they say)')
+        const x = gateSeq.shift() || o.gateAlways || {}
+        run = gates.runs[sha] = { left: x.pending || 0, failed: x.failed || [], done: false }
+        gates.starts.push(again ? `${sha} again` : sha)
+      } else if (again && !run.done) return say('refused', [], `running: the gate run for ${sha} is still going: ask without --again to wait for it`)
+      if (run.left > 0) { run.left--; return say('pending', []) }
+      run.done = true
+      return say(run.failed.length ? 'fail' : 'pass', run.failed)
     }
     // batch-main: 'same' (nothing to merge), 'moved' (merged and pushed), 'conflict' (exit 3: the gater's main conflict
     // step resolves it, moving the tip), 'blocked' (exit 3, and the gater can't), 'failed' (exit 1), 'badhead'.
@@ -323,6 +352,13 @@ function fakes(o) {
     // batch-ci --wait: its JSON, the state its rules give.
     if (l === 'ci') { const x = ciSeq.shift() || o.ciAlways || 'pass'; return J({ state: x.state || x, failed: x.failed || (x === 'fail' ? ['rust'] : []), head: typeof x === 'object' && 'head' in x ? x.head : tip() }) }
     if (l === 'ci repair' || l === 'land repair' || l === 'pr repair') { const x = repairSeq.shift() || 'fixed'; if (x === 'fixed') push('repair'); return { action: x, why: 'because' } }
+    // A gate repair also names the failures it read in the log: the next of o.repairNames, else o.repairNamesAlways, else
+    // none. o.repairWhy: its why.
+    if (l === 'gate repair') {
+      const x = repairSeq.shift() || 'fixed'
+      if (x === 'fixed') push('repair')
+      return { action: x, why: o.repairWhy || 'because', names: (o.repairNames || [])[gates.repairs++] || o.repairNamesAlways || [] }
+    }
     // batch-land --passed and --hold: the lines they print, for the PR their command names (o.passedPr: another).
     // o.holdSays: what the hold finds instead of an open PR it held: 'MERGED', 'MERGED other' (at OTHER), 'CLOSED'.
     if (l === 'passed' || l === 'draft') {
@@ -367,7 +403,7 @@ function fakes(o) {
     for (const s of stages) { try { v = await s(v, it, i) } catch { return null } }
     return v
   }))
-  return { agent, parallel, pipeline, calls, prompts, trace, seen }
+  return { agent, parallel, pipeline, calls, prompts, trace, seen, gates }
 }
 
 const run = (o, args) => runRaw(o, { batch: '2026-12-05-1', parallel: 2, ...args })
@@ -378,7 +414,7 @@ async function runRaw(o, args) {
   const logs = []
   const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'return (async () => {' + (o.body || body) + '})()')
   const r = await fn(args, f.agent, f.parallel, f.pipeline, () => {}, (m) => logs.push(String(m)))
-  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs }
+  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs, gates: f.gates }
 }
 
 let checks = 0, failures = 0
@@ -658,23 +694,64 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('with Jev down, no Jev step runs and findings still verify', !calls.some((c) => c.startsWith('jev ') && c !== 'jev check') && r.review.confirmed === 1)
 
   // Gate, owner paths and CI.
-  ;({ r, calls } = await run({ gateSeq: [{ failed: ['a'], fixes: 1 }, { failed: ['b'] }] }))
-  check('a failing gate runs again until it passes', r.outcome === 'merged' && calls.filter((c) => c === 'gate').length === 3)
-  check('what it pushed is reviewed first', calls.indexOf('slices r2') > calls.indexOf('gate') && r.reviewed_head === H(2))
+  // The gate is batch-gate --into, a command step; the gater only repairs a failure.
+  {
+    let gates
+    ;({ r, calls, prompts, seen, gates } = await run({}))
+    check('a gate that passes on its first ask starts no gater: one call, one run, at the reviewed head', r.outcome === 'merged' && count2(calls, 'gate') === 1 && !seen.some((x) => x.opts.agentType === 'batch:batch-gater') && JSON.stringify(gates.starts) === JSON.stringify([H(1)]) && cmdLine(prompts.gate) === `batch-gate --into 1-batch-x --at ${H(1)}` && relayed(prompts.gate))
+    ;({ r, calls, prompts, seen, gates } = await run({ gateSeq: [{ failed: ['a'] }, { failed: ['b'] }] }))
+    check('a failing gate is repaired, and the pushed head reviewed and gated, until it passes', r.outcome === 'merged' && count2(calls, 'gate') === 3 && count2(calls, 'gate repair') === 2 && JSON.stringify(gates.starts) === JSON.stringify([H(1), H(2), H(3)]) && r.reviewed_head === H(3) && r.gate.head === H(3))
+    check('what a repair pushed is reviewed first: no confirm run before the review', calls.indexOf('slices r2') > calls.indexOf('gate repair') && calls.indexOf('gate', calls.indexOf('gate repair')) > calls.indexOf('slices r2'))
+    const gr = seen.find((x) => x.label === 'gate repair')
+    check('the gate repair is the gater, by the Repair section, told the head, the names and the log, in the Gate phase', gr.opts.agentType === 'batch:batch-gater' && gr.opts.phase === 'Gate' && /\nSection: Repair\./.test(gr.prompt) && gr.prompt.includes(`the gate failed at ${H(1)}, the reviewed head: a.`) && gr.prompt.includes(`Its log: /state/gate/1-batch-x/${H(1)}.log.`) && Object.keys(gr.opts.schema.properties).sort().join() === 'action,names,why')
+    ;({ r, calls, prompts, gates } = await run({ gateSeq: [{ failed: ['a'] }, {}], repairSeq: ['rerun'] }))
+    check('a flake (rerun) is gated again with --again at the same head, with no review', r.outcome === 'merged' && !calls.includes('slices r2') && count2(calls, 'gate') === 2 && JSON.stringify(gates.starts) === JSON.stringify([H(1), `${H(1)} again`]) && cmdLine(prompts.gate) === `batch-gate --into 1-batch-x --at ${H(1)} --again` && r.reviewed_head === H(1))
+    ;({ r, calls, seen, gates } = await run({ gateSeq: [{ failed: ['a'] }, { pending: 2 }], repairSeq: ['rerun'] }))
+    const gl = seen.filter((x) => x.label === 'gate').map((x) => cmdLine(x.prompt))
+    check('a rerun still pending is waited on without --again: --again once', r.outcome === 'merged' && gl.length === 4 && gl.filter((x) => / --again$/.test(x)).length === 1 && / --again$/.test(gl[1]) && gates.starts.length === 2)
+    ;({ r, calls } = await run({ gateSeq: [{ failed: ['docker'] }], repairSeq: ['blocked'], repairWhy: 'no Docker on this computer' }))
+    check('a failure nothing on the branch can fix (blocked) stops at once, a draft, with why', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'gate: no Docker on this computer' && count2(calls, 'gate') === 1 && count2(calls, 'gate repair') === 1 && !calls.includes('slices r2') && !calls.includes('ci'))
+    ;({ r, calls, gates } = await run({ gateSeq: [{ pending: 3 }] }))
+    check('a pending gate is asked again on the same run until it finishes', r.outcome === 'merged' && count2(calls, 'gate') === 4 && gates.starts.length === 1)
+    ;({ r, calls, gates } = await run({ gateSeq: [{ pending: 99 }] }))
+    check('a gate still pending after 24 asks stops, a draft: it had not finished', r.outcome === 'escalated' && r.draft && /^the gate had not finished: its run goes on, logging to \/state\/gate\/1-batch-x\/ab+/.test(r.reasons[0]) && count2(calls, 'gate') === 24 && gates.starts.length === 1 && !calls.includes('gate repair') && !calls.includes('ci'))
+    ;({ r, calls } = await run({ deaths: { gate: 1 } }))
+    check('a dead gate step is asked again, on the same run', r.outcome === 'merged' && count2(calls, 'gate') === 2)
+    ;({ r, calls } = await run({ deaths: { gate: 24 } }))
+    check('a gate step dead every ask stops', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'the gate step died' && count2(calls, 'gate') === 24)
+    ;({ r, calls, gates } = await run({ gateSeq: [{ failed: ['a'] }], gateForge: true }))
+    check('a pass the relay made up (the crc as printed for the fail) is dead, asked again: the fail is repaired', r.outcome === 'merged' && count2(calls, 'gate') === 3 && count2(calls, 'gate repair') === 1 && gates.starts.length === 2)
+    ;({ r, calls, gates } = await run({ gateBadCrc: true }))
+    check('a crc a character off is dead, asked again, and the same run answers', r.outcome === 'merged' && count2(calls, 'gate') === 2 && gates.starts.length === 1)
+    ;({ r, calls, gates } = await run({ gateSeq: [{ failed: ['a'] }], gateOther: true }))
+    check("a pass at another head, its crc its own, is dead: asked again, the fail repaired", r.outcome === 'merged' && count2(calls, 'gate') === 3 && count2(calls, 'gate repair') === 1 && r.gate.head === r.reviewed_head)
+    ;({ r, calls, prompts } = await run({ gateMoves: 1 }))
+    check("a gate refused because the branch moved syncs to origin's tip, reviews it, and gates that head", r.outcome === 'merged' && calls.indexOf('sync r2') > calls.indexOf('gate') && calls.indexOf('slices r2') > calls.indexOf('sync r2') && count2(calls, 'gate') === 2 && cmdLine(prompts.gate) === `batch-gate --into 1-batch-x --at ${r.reviewed_head}` && r.reviewed_head === H(3) && !calls.includes('gate repair'))
+    ;({ r, calls } = await run({ gateMoves: 99 }))
+    check('a branch that keeps moving under the gate stops after three rounds', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'gate: the branch moved still failed after 3 rounds of fixing' && count2(calls, 'gate') === 4 && !calls.includes('ci'))
+    ;({ r, calls } = await run({ gateDirty: true }))
+    check('any other refusal stops the round with its why, and syncs nothing', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'gate: dirty: the worktree has changes: M f1 (the branch moved on, they say)' && count2(calls, 'gate') === 1 && !calls.some((c) => c.startsWith('sync')) && !calls.includes('gate repair'))
+  }
   ;({ r, calls } = await run({ gateAlways: { failed: ['a'] } }))
-  check('the same gate failure stops after three rounds, a draft', r.outcome === 'escalated' && r.draft && has(r, /gate: a still failed/) && calls.filter((c) => c === 'gate').length === 4 && calls.includes('pr') && !calls.includes('ci'))
-  ;({ r, calls } = await run({ gateSeq: ['a', 'b', 'a', 'b', 'a', 'b', 'a', 'b'].map((x) => ({ failed: [x], fixes: 1 })) }))
-  check('two fixes undoing each other stop', r.outcome === 'escalated' && calls.filter((c) => c === 'gate').length === 7)
-  ;({ r, calls } = await run({ gateSeq: ['a', 'b', 'c', 'd', 'e', 'f'].map((x) => ({ failed: [x], fixes: 1 })) }))
-  check('a new failure each round keeps going', r.outcome === 'merged' && calls.filter((c) => c === 'gate').length === 7)
-  ;({ r, calls } = await run({ gateSeq: [{ blocked: 'no Docker' }] }))
-  check('a gate no change can fix stops at once', r.outcome === 'escalated' && has(r, /no Docker/) && calls.filter((c) => c === 'gate').length === 1)
-  ;({ r, calls } = await run({ gateSeq: [{ fixes: 1 }] }))
-  check('a gate fix is reviewed, then lands without another gate', r.outcome === 'merged' && calls.includes('slices r2') && calls.filter((c) => c === 'gate').length === 1)
-  ;({ r, calls } = await run({ gateSeq: [{ fixes: 1 }], findings: true, findRounds: 3 }))
-  check('one whose review finds something is fixed and gated again', r.outcome === 'merged')
-  ;({ r } = await run({ deaths: { gate: 1 } }))
-  check('a dead gate runs again', r.outcome === 'merged')
+  check('the same named gate failure stops after three rounds of repair, a draft, and starts no fourth repair', r.outcome === 'escalated' && r.draft && has(r, /gate: a still failed/) && count2(calls, 'gate') === 4 && count2(calls, 'gate repair') === 3 && calls.includes('pr') && !calls.includes('ci'))
+  ;({ r, calls } = await run({ gateSeq: ['a', 'b', 'a', 'b', 'a', 'b', 'a', 'b'].map((x) => ({ failed: [x] })) }))
+  check('two fixes undoing each other stop', r.outcome === 'escalated' && count2(calls, 'gate') === 7)
+  ;({ r, calls } = await run({ gateSeq: ['a', 'b', 'c', 'd', 'e', 'f'].map((x) => ({ failed: [x] })) }))
+  check('a new failure each round keeps going', r.outcome === 'merged' && count2(calls, 'gate') === 7)
+  // A gate that names no check prints ["exit N"]: the repair's names count instead.
+  ;({ r, calls } = await run({ gateSeq: Array(5).fill({ failed: ['exit 1'] }), repairNames: [['t1'], ['t2'], ['t3'], ['t4'], ['t5']] }))
+  check('different failures the gate names by no check, each named by its repair, keep going', r.outcome === 'merged' && count2(calls, 'gate repair') === 5 && count2(calls, 'gate') === 6)
+  ;({ r, calls, prompts } = await run({ gateAlways: { failed: ['exit 1'] }, repairNamesAlways: ['parse_test'] }))
+  check('the same one, named alike by each repair, stops after three rounds', r.outcome === 'escalated' && r.reasons[0] === 'gate: parse_test still failed after 3 rounds of fixing' && count2(calls, 'gate repair') === 4 && count2(calls, 'gate') === 4)
+  check('a repair is offered the names given before, and told the gate named no check', /\(it named no check\)/.test(prompts['gate repair']) && prompts['gate repair'].includes('reusing one of ["parse_test"] for a failure named before'))
+  ;({ r, calls } = await run({ gateAlways: { failed: ['exit 1'] } }))
+  check('unnamed by the gate and by its repairs too, it counts as its exit', r.outcome === 'escalated' && r.reasons[0] === 'gate: exit 1 still failed after 3 rounds of fixing' && count2(calls, 'gate repair') === 4)
+  ;({ r, calls } = await run({ gateAlways: { failed: ['exit 1'] }, repairSeq: Array(9).fill('rerun'), repairNames: [['f1'], ['f2'], ['f3'], ['f4'], ['f5']] }))
+  check('a flake rerun again and again stops after three reruns, however its repairs name it', r.outcome === 'escalated' && r.reasons[0] === 'gate: a rerun still failed after 3 rounds of fixing' && count2(calls, 'gate repair') === 4 && !calls.includes('slices r2'))
+  ;({ r, calls } = await run({ gateSeq: [{ failed: ['a'] }], deaths: { 'gate repair': 1 } }))
+  check('a gate repair that died is reviewed and gated again: the same head answers its recorded fail, repaired once more', r.outcome === 'merged' && count2(calls, 'gate repair') === 2 && count2(calls, 'gate') === 3)
+  ;({ r, calls } = await run({ gateSeq: [{ failed: ['a'] }], findings: true, findIn: [2] }))
+  check('a gate fix whose review finds something is fixed, reviewed and gated at the last head', r.outcome === 'merged' && count2(calls, 'gate') === 2 && r.gate.head === r.reviewed_head && r.reviewed_head === H(3))
   ;({ r, calls } = await run({ ownerFiles: ['tools/land'] }, { land: true }))
   check("the owner's list (guardrails included) escalates without landing, passed", r.outcome === 'escalated' && has(r, /owner's list/) && !r.draft && r.passed && calls.includes('passed') && !calls.includes('land'))
   ;({ r, calls } = await run({ landAlways: 5 }))
@@ -964,8 +1041,6 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('a land repair that died is not retried: the branch is reviewed again and lands', r.outcome === 'merged' && count('land repair') === 1 && calls.includes('slices r2') && count('land') === 2)
   ;({ r, calls } = await run({ landSeq: [8, 0], repairSeq: ['rerun'] }))
   check("a land repair's rerun is reviewed again like a fix (today's rule), then lands", r.outcome === 'merged' && count('land repair') === 1 && calls.includes('slices r2') && count('gate') === 1 && count('land') === 2)
-  ;({ r, calls } = await run({ gateAlways: { fixes: 1, ahead: true } }))
-  check('a gate that keeps moving the branch past its review stops after three rounds', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'gate: it kept moving 1-batch-x still failed after 3 rounds of fixing' && count('gate') === 4 && !calls.includes('ci'))
   ;({ r, calls } = await run({ ciAlways: { state: 'pass', head: OTHER } }))
   check("a PR head that keeps moving stops after three rounds", r.outcome === 'escalated' && r.draft && r.reasons[0] === "CI: the PR's head moved still failed after 3 rounds of fixing" && count('ci') === 4 && count('pr') === 1 && !calls.includes('land'))
   ;({ r, calls } = await run({ deaths: { ci: 12 } }))
@@ -1019,6 +1094,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     { label: 'remove branch', cmd: 'batch-branch remove 1-batch-x origin/main', model: 'haiku', o: { order: [1], stuck: 1 }, n: 1, died: 2 },
     { label: 'merge main', cmd: 'batch-main --into 1-batch-x', model: 'haiku', n: 1, died: 2 },
     { label: 'ci', cmd: 'batch-ci 9 --wait', model: 'haiku', n: 1, died: 2 },
+    { label: 'gate', cmd: `batch-gate --into 1-batch-x --at ${H(1)}`, model: 'haiku', n: 1, died: 2, dies: 24, diedAll: 24, no: 2, noOpt: { gateBadCrc: true }, noBy: 'a crc a character off' },
+    { label: 'gate', cmd: /^batch-gate --into 1-batch-x --at [0-9a-f]{40}( --again)?$/, model: 'haiku', o: { gateSeq: [{ failed: ['a'] }], repairSeq: ['rerun'] }, n: 2, died: 3 },
     { label: 'round', cmd: /^batch-panel round --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2 },
     { label: 'answers r1', cmd: 'batch-panel answered --issues 2 4', model: 'haiku', o: { escalate: true }, n: 1, died: 2 },
     { label: 'remove merged', cmd: 'batch-branch remove 1-batch-x --merged 9', model: 'haiku', n: 1, died: 1, no: 1, noOpt: { keepMerged: 'the worktree holds untracked files' }, noBy: 'a refusal' },
@@ -1082,18 +1159,19 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   {
     const lines = new Map()
     for (const [o, args] of [[{}, {}], [{ parts: { 1: ['a', 'b'] } }, {}], [{ order: [1], stuck: 1 }, {}], [{ escalate: true, answerSeq: [[2]] }, {}],
-      [{ findings: true }, {}], [{}, { issues: [100] }], [{}, { land: false }], [{ landAlways: 9 }, {}], [{ landAlways: { exit: 9, out: 'no JSON' } }, {}], [{ landSeq: [4, 0], landing: [42] }, {}]]) {
+      [{ findings: true }, {}], [{}, { issues: [100] }], [{}, { land: false }], [{ landAlways: 9 }, {}], [{ landAlways: { exit: 9, out: 'no JSON' } }, {}], [{ landSeq: [4, 0], landing: [42] }, {}],
+      [{ gateSeq: [{ failed: ['a'] }], repairSeq: ['rerun'] }, {}]]) {
       const res = await run(o, args)
       for (const x of res.seen) if (x.opts.agentType === 'batch:batch-command') lines.set(commandOf(x.prompt), x.label)
     }
     const off = [...lines].filter(([c]) => !c || !guardPasses(c)).map(([c, l]) => `${l}: ${JSON.stringify(c)}`)
     const scripts = new Set([...lines.keys()].map((c) => c.split(' ')[0]))
-    const allowed = ['batch-id', 'batch-settings', 'batch-jev', 'batch-panel', 'batch-scope', 'batch-leaf', 'batch-split', 'batch-branch', 'batch-capacity', 'batch-merge', 'batch-ledger', 'batch-main', 'batch-ci', 'batch-land', 'batch-parents', 'batch-gh', 'batch-slices']
+    const allowed = ['batch-id', 'batch-settings', 'batch-jev', 'batch-panel', 'batch-scope', 'batch-leaf', 'batch-split', 'batch-branch', 'batch-capacity', 'batch-merge', 'batch-ledger', 'batch-main', 'batch-ci', 'batch-land', 'batch-parents', 'batch-gh', 'batch-slices', 'batch-gate']
     const unused = allowed.filter((x) => !scripts.has(x))
     check(`the command role's guard passes every command step's line (${lines.size} lines; refused: ${off.join(', ') || 'none'}; scripts never run: ${unused.join(', ') || 'none'})`, lines.size > 20 && !off.length && !unused.length)
   }
   ;({ r, calls, prompts } = await run({}))
-  check('the steps that wait name the Bash timeout to pass', ['capacity #1', 'ci', 'integration branch', 'land', 'remove merged'].every((l) => /in the foreground with a Bash timeout of 600000 ms/.test(prompts[l])))
+  check('the steps that wait name the Bash timeout to pass', ['capacity #1', 'ci', 'gate', 'integration branch', 'land', 'remove merged'].every((l) => /in the foreground with a Bash timeout of 600000 ms/.test(prompts[l])))
   ;({ r, calls } = await run({ raw: { 'integration branch': J({ branch: '1-batch-x; rm -rf /', worktree: '/w', head: H(1) }) } }))
   check('an integration branch name that is no plain ref is a dead step: the round fails before any build', r.outcome === 'failed' && r.step === 'integration branch' && !calls.some((c) => c.startsWith('capacity')))
   check("the settings' worktree folder reaches the integration branch and each build", /--worktrees '\/wt'$/.test(prompts['integration branch']) && /own worktree, \/wt\/batch-2026-12-05-1-leaf-1, on local branch/.test(prompts['build #1']))
@@ -1121,10 +1199,10 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // Heads: every head the script compares is a full sha, checked where it is read, on success only.
   ;({ r, calls } = await run({ badSliceHead: true }))
   check('a slicer that reads no full sha is a dead step, asked again', count2(calls, 'slices') === 2 && r.outcome === 'merged' && r.reviewed_head === H(1))
-  ;({ r, calls } = await run({ gateSeq: [{ head: 'abc1234' }] }))
-  check('a gate that passed at no full sha passed nothing: gated again', count2(calls, 'gate') === 2 && r.outcome === 'merged')
-  ;({ r, calls } = await run({ gateSeq: [{ blocked: 'no Docker', head: '' }] }))
-  check('a blocked gate with no head keeps its reason', r.outcome === 'escalated' && has(r, /gate: no Docker/) && count2(calls, 'gate') === 1)
+  ;({ r, calls, prompts } = await run({ gateSeq: [{ failed: ['a'] }] }))
+  check('a land pins the head the gate passed, the one reviewed after the repair', r.outcome === 'merged' && r.gate.passed && r.gate.head === H(2) && prompts.land.includes(`\nbatch-land 9 '${H(2)}'\n`))
+  ;({ r, calls } = await run({ raw: { gate: J({ state: 'pass', head: 'abc1234', failed: [], why: '', log: '/l', crc: sumOf(Buffer.from(JSON.stringify({ state: 'pass', head: 'abc1234', failed: [] }))) }) } }))
+  check('a gate that passed at no full sha is no word, asked every try, then stops', count2(calls, 'gate') === 24 && r.reasons[0] === 'the gate step died')
   ;({ r, calls } = await run({ mainSeq: ['badhead'] }))
   check('a merge of main ok at no full sha is a dead step, asked again', count2(calls, 'merge main') === 2 && r.outcome === 'merged')
   ;({ r, calls } = await run({ ciSeq: [{ state: 'pass', head: 'abc1234' }] }))
@@ -1400,7 +1478,7 @@ exit 0
   // Through the script: a note after any command step's JSON (or its id, or a hold's line) changes nothing, not even
   // the number of calls, and the lenient read is logged. The owner check alone is strict: exit 0 with any text is
   // unchecked.
-  const JSON_STEPS = new Set(['settings', 'landing', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'landed check', 'slices', 'slices r'])
+  const JSON_STEPS = new Set(['settings', 'landing', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'landed check', 'slices', 'slices r', 'gate'])
   const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev')
   {
     const off = [], logged = new Set(), jsonLabels = new Set(), tried = new Set()
@@ -1476,6 +1554,21 @@ exit 0
         async (b) => { const x = await run({ body: b, mainSeq: ['moved'] }); return x.r.outcome === 'merged' && !x.calls.some((c) => /^(spec|standards) .* r2$/.test(c)) }],
       ['slices with no --since', "${reviewedHead ? ` --since ${reviewedHead}` : ''}", '', async (b) => cmdLine((await run({ body: b, findings: true })).prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)}`],
       ['slices with no --at', "${synced ? ` --at ${synced}` : ''}", '', async (b) => cmdLine((await run({ body: b, landSeq: [4, 0] })).prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)} --at ${H(2)}`],
+      // The gate as a command step: its word taken only with its crc, at the reviewed head; a repair's push reviewed
+      // before the next gate; failures the gate names by no check counted by the repair's names; a rerun not reviewed.
+      ['gate without the crc check', ' && v.crc === sumOf({ state: v.state, head: v.head, failed: v.failed })', '',
+        async (b) => (await run({ body: b, gateSeq: [{ failed: ['a'] }], gateForge: true })).calls.includes('gate repair')],
+      ['a gate pass at another head', 'v.head === reviewedHead && ', '', async (b) => (await run({ body: b, gateSeq: [{ failed: ['a'] }], gateOther: true })).calls.includes('gate repair')],
+      ['a confirm gate before the review', 'no confirm run first.\n        dirty = true', 'no confirm run first.\n        await gateRun(false)\n        dirty = true',
+        async (b) => { const x = await run({ body: b, gateSeq: [{ failed: ['a'] }] }); return x.r.outcome === 'merged' && x.calls.indexOf('gate', x.calls.indexOf('gate repair')) > x.calls.indexOf('slices r2') }],
+      ['unnamed gate failures counted alike', "named ? [] : said.length ? said : g.failed.length ? g.failed : ['exit']", "named ? [] : g.failed.length ? g.failed : ['exit']",
+        async (b) => (await run({ body: b, gateSeq: Array(5).fill({ failed: ['exit 1'] }), repairNames: [['t1'], ['t2'], ['t3'], ['t4'], ['t5']] })).r.outcome === 'merged'],
+      ['a gate rerun reviewed first', "if (r && r.action === 'rerun') { againAt = reviewedHead; continue }", "if (r && r.action === 'rerun') { dirty = true; continue }",
+        async (b) => { const x = await run({ body: b, gateSeq: [{ failed: ['a'] }, {}], repairSeq: ['rerun'] }); return x.r.outcome === 'merged' && !x.calls.includes('slices r2') }],
+      ['--again on every ask of a rerun', "again && i === 0 ? ' --again' : ''", "again ? ' --again' : ''",
+        async (b) => (await run({ body: b, gateSeq: [{ failed: ['a'] }, { pending: 2 }], repairSeq: ['rerun'] })).r.outcome === 'merged'],
+      ['every gate refusal synced and reviewed', 'if (!GATE_MOVED.test(g.why)) return', 'if (false) return',
+        async (b) => (await run({ body: b, gateDirty: true })).r.reasons[0] === 'gate: dirty: the worktree has changes: M f1 (the branch moved on, they say)'],
       ['command prompts read the runbook', '    const r = await step(`Run exactly this one command', '    const r = await step(`${ctx()}\nSection: Command. Run exactly this one command',
         async (b) => (await run({ body: b, findings: true })).seen.filter((x) => x.opts.agentType === 'batch:batch-command').every((x) => relayed(x.prompt))],
     ]

@@ -18,6 +18,9 @@
 # ready; BATCH_LAND_WAIT_S, _POLL_S, _SETTLE_S and _AUTO_S are whole seconds above 0, _CALL_S 1 to 60; the settle is shorter than the
 # wait; and the settle plus the wait leave 60 s of the 600 s Bash call the workflow runs batch-land in, for the hold.
 # batch-land refuses to run with any; batch-settings reports them.
+# batch_gate_problems likewise for the gate's waits (batch-gate --into): BATCH_GATE_WAIT_S and BATCH_GATE_POLL_S are whole
+# seconds above 0, and the wait at most 540, so the call ends inside the 600 s Bash call the workflow runs it in.
+# lib/common.py's gate_problems is the same rule.
 # The settings file is .claude/batch.env in BATCH_ROOT (BATCH_SETTINGS names another), as plain BATCH_KEY=value lines
 # (a line for any other name is skipped; a trailing CR dropped; ~ and $HOME expanded). One rule, as lib/common.py's: a
 # setting is the environment variable of its name when set and non-empty, else the file's first line for it when
@@ -61,6 +64,16 @@ batch_land_problems() {
         echo "BATCH_LAND_WAIT_S ($BATCH_LAND_WAIT_S) plus BATCH_LAND_SETTLE_S ($BATCH_LAND_SETTLE_S) is over 540: batch-land needs 60 s of its 600 s Bash call to hold the PR"
     return 0
 }
+batch_gate_problems() {
+    local k v
+    for k in BATCH_GATE_WAIT_S BATCH_GATE_POLL_S; do
+        v=${!k}
+        [[ $v =~ ^[1-9][0-9]{0,4}$ ]] || echo "$k ($v) isn't a whole number of seconds above 0"
+    done
+    [[ $BATCH_GATE_WAIT_S =~ ^[1-9][0-9]{0,4}$ ]] && ((BATCH_GATE_WAIT_S > 540)) &&
+        echo "BATCH_GATE_WAIT_S ($BATCH_GATE_WAIT_S) is over 540: one batch-gate call has to end inside the workflow's 600 s Bash call"
+    return 0
+}
 batch_payload() { python3 -I "$BATCH_LIB/common.py" payload "$1" "${2-}"; }
 BATCH_LIB=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export BATCH_LIB
@@ -98,5 +111,6 @@ export BATCH_OWNER_PATHS=${BATCH_OWNER_PATHS:-$BATCH_OWNER_PATHS_DEFAULT}
 export BATCH_LAND=${BATCH_LAND:-gh}
 export BATCH_LAND_WAIT_S=${BATCH_LAND_WAIT_S:-480} BATCH_LAND_POLL_S=${BATCH_LAND_POLL_S:-15}
 export BATCH_LAND_SETTLE_S=${BATCH_LAND_SETTLE_S:-20} BATCH_LAND_AUTO_S=${BATCH_LAND_AUTO_S:-90} BATCH_LAND_CALL_S=${BATCH_LAND_CALL_S:-30}
+export BATCH_GATE_WAIT_S=${BATCH_GATE_WAIT_S:-150} BATCH_GATE_POLL_S=${BATCH_GATE_POLL_S:-15}
 export BATCH_WORKTREES=${BATCH_WORKTREES:-$(dirname "$BATCH_ROOT")/$BATCH_PROJECT-worktrees}
 unset _batch_common _batch_file _batch_line _batch_k _batch_v _batch_seen

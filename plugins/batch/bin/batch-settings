@@ -10,8 +10,9 @@
 #   batch-settings --check   checks them without claiming or changing anything: the gate is set, BATCH_OWNER_PATHS is a
 #                            pattern grep -E accepts, the panel port is a port, the land settings are sound (lib/
 #                            common.sh's batch_land_problems: BATCH_LAND gh or ready, its waits whole seconds above
-#                            0 (BATCH_LAND_CALL_S 1 to 60), the settle shorter than the wait, the two together 540 s or under), and with
-#                            BATCH_JEV=1, Jev answers (batch-jev --probe). Prints one line a problem; exits 0 with
+#                            0 (BATCH_LAND_CALL_S 1 to 60), the settle shorter than the wait, the two together 540 s or under), the
+#                            gate's waits are sound (batch_gate_problems: BATCH_GATE_WAIT_S and BATCH_GATE_POLL_S whole
+#                            seconds above 0, the wait 540 s or under), and with BATCH_JEV=1, Jev answers (batch-jev --probe). Prints one line a problem; exits 0 with
 #                            none, 1 with any.
 # Exits 2 when there are no settings to read, or on usage.
 set -uo pipefail
@@ -32,7 +33,7 @@ grep -E -- "$BATCH_OWNER_PATHS" </dev/null >/dev/null 2>&1
 port=${BATCH_PANEL_PORT:-8790}
 [[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) ||
     problems+=("BATCH_PANEL_PORT ($port) isn't a port number")
-while IFS= read -r p; do problems+=("$p"); done < <(batch_land_problems)
+while IFS= read -r p; do problems+=("$p"); done < <(batch_land_problems; batch_gate_problems)
 
 if ((check)); then
     if [[ ${BATCH_JEV:-0} == 1 ]] && ! "$here/batch-jev" --probe >/dev/null 2>&1; then

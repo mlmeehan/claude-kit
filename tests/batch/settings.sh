@@ -73,6 +73,22 @@ for good in 'BATCH_LAND=ready' 'BATCH_LAND_WAIT_S=520' 'BATCH_LAND_WAIT_S=21' 'B
     settings --check
     check "--check passes $good" test "$rc" = 0
 done
+# The gate's waits (batch-gate --into): whole seconds above 0, the wait at most 540; lib/common.py's rule the same.
+pyproblems() { (cd "$BATCH_ROOT" && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from common import gate_problems; print(len(gate_problems()))' "$plugin/lib"); }
+for bad in 'BATCH_GATE_WAIT_S=541' 'BATCH_GATE_WAIT_S=0' 'BATCH_GATE_WAIT_S=8m' 'BATCH_GATE_POLL_S=0' 'BATCH_GATE_POLL_S=1.5' 'BATCH_GATE_POLL_S=015'; do
+    printf 'BATCH_GATE=make check\n%s\n' "$bad" >"$file"
+    settings --check
+    check "--check refuses $bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '${bad%%=*}' '$tmp/out'"
+    check "  and common.py's gate_problems too" test "$(pyproblems)" = 1
+done
+for good in 'BATCH_GATE_WAIT_S=540' 'BATCH_GATE_WAIT_S=1\nBATCH_GATE_POLL_S=1' 'BATCH_GATE_POLL_S=600' 'BATCH_GATE_WAIT_S='; do
+    printf 'BATCH_GATE=make check\n%b\n' "$good" >"$file"
+    settings --check
+    check "--check passes $good" test "$rc" = 0
+    check "  and common.py's gate_problems too" test "$(pyproblems)" = 0
+done
+got=$(value - 'BATCH_GATE=x\n' BATCH_GATE_WAIT_S none)
+check "the gate's wait defaults to 150 in common.sh" test "${got%%|*}" = 150
 printf 'BATCH_GATE=make check\nBATCH_LAND=GH\n' >"$file"
 settings
 check "the JSON carries a land problem too" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 1' '$tmp/out' >/dev/null"

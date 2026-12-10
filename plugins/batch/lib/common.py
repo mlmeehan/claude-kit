@@ -4,7 +4,8 @@ first line for it when non-empty, else its default. The one exception: BATCH_OTL
 turns telemetry off.
 
   sys.path.insert(0, <the plugin's lib/>)
-  from common import ROOT, STATE, GH, LIB, BIN, setting, issues_logged, SKIP_KINDS, payload, BadSum, SUM_EXIT
+  from common import ROOT, STATE, GH, LIB, BIN, setting, issues_logged, SKIP_KINDS, payload, BadSum, SUM_EXIT,
+                     gate_problems
 
 Exits 2, after one line on stderr, when the current folder is in no git repository or the project has no settings file.
 
@@ -68,6 +69,24 @@ def setting(name, default=""):
 PROJECT = setting("BATCH_PROJECT") or ROOT.name
 STATE = Path(setting("BATCH_STATE") or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "batch" / PROJECT)
 GH = setting("BATCH_GH") or str(BIN / "batch-gh")
+# The gate's waits (batch-gate --into), lib/common.sh's defaults and its batch_gate_problems rule: whole seconds above
+# 0, the wait at most 540, so a call ends inside the workflow's 600 s Bash call.
+GATE_WAIT_S, GATE_POLL_S = "150", "15"
+_SECONDS = re.compile(r"[1-9][0-9]{0,4}")
+
+
+def gate_problems():
+    """The gate's wait settings' problems, one string each; [] when they are sound."""
+    out = []
+    wait = setting("BATCH_GATE_WAIT_S", GATE_WAIT_S)
+    for k, v in (("BATCH_GATE_WAIT_S", wait), ("BATCH_GATE_POLL_S", setting("BATCH_GATE_POLL_S", GATE_POLL_S))):
+        if not _SECONDS.fullmatch(v):
+            out.append(f"{k} ({v}) isn't a whole number of seconds above 0")
+    if _SECONDS.fullmatch(wait) and int(wait) > 540:
+        out.append(f"BATCH_GATE_WAIT_S ({wait}) is over 540: one batch-gate call has to end inside the workflow's 600 s Bash call")
+    return out
+
+
 # The integration branch: <lead issue>-batch-<batch id>.
 BATCH_BRANCH = re.compile(r"^(\d+)-batch-(\d{4}-\d{2}-\d{2}-[1-9]\d*)$")
 

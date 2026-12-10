@@ -19,8 +19,8 @@
 #   command  an allow-list: exactly one plain command, one of the plugin's that the workflow's command steps run
 #            (batch-id, batch-settings, batch-jev, batch-panel, batch-scope, batch-leaf, batch-split, batch-branch,
 #            batch-capacity, batch-merge, batch-ledger, batch-main, batch-ci, batch-land, batch-parents, batch-runbook,
-#            batch-slices)
-#            or batch-gh pr view; no newline, ;, &, |, $, backquote or redirection. The rules below hold for it too
+#            batch-slices), batch-gate --into (the Gate step's run in the branch's worktree; a bare batch-gate would gate
+#            the folder the step runs in) or batch-gh pr view; no newline, ;, &, |, $, backquote or redirection. The rules below hold for it too
 #   agent    another subagent in a session running a batch step (one a builder started): the rules below, but for the
 #            bare gh
 #   scripts  that change a branch, a worktree or the issues, only by the roles whose steps run them: batch-branch,
@@ -28,7 +28,7 @@
 #            command role's and the builder's; batch-main (it pushes the integration branch) the command role's and the
 #            gater's
 #   all      never a forced worktree removal, or a leaf or unfinished branch deleted by hand (batch-leaf does both
-#            without losing work); never the panel's server or state, which take the owner's answers (batch-panel's
+#            without losing work); never the panel's server or state, which take the owner's answers, or a gate record (batch-gate --into writes them; its log is fine to read) (batch-panel's
 #            up, ask, decided, answered and round are fine); never gh pr merge or gh pr ready (gh pr -R <repo> merge
 #            too), and never batch-land outside the command role (the Land steps: only batch-land marks a PR ready and
 #            merges it); never gh pr edit --base (-B), which retargets a PR; never a push to the default branch
@@ -114,7 +114,7 @@ command)
     # One plain command: the Bash tool reports its exit, so nothing is appended to it.
     one="a command step runs the one batch command its prompt gives, as given, with nothing added (the Bash tool reports the exit)"
     [[ $cmd != *$'\n'* && $cmd != *[\;\&\|\$\`\<\>]* ]] || refuse "$one"
-    [[ $cmd =~ ^[[:space:]]*(batch-(id|settings|jev|panel|scope|leaf|split|branch|capacity|merge|ledger|main|ci|land|parents|runbook|slices)|batch-gh[[:space:]]+pr[[:space:]]+view)([[:space:]]|$) ]] || refuse "$one"
+    [[ $cmd =~ ^[[:space:]]*(batch-(id|settings|jev|panel|scope|leaf|split|branch|capacity|merge|ledger|main|ci|land|parents|runbook|slices)|batch-gh[[:space:]]+pr[[:space:]]+view|batch-gate[[:space:]]+--into)([[:space:]]|$) ]] || refuse "$one"
     ;;
 esac
 # The plugin's scripts that change a branch, a worktree or the issues, run as a command (not mentioned in an argument).
@@ -192,6 +192,7 @@ has 'app_token|app-token\.json' && refuse "the App's token stays inside batch-gh
 has 'git[^;&|]*worktree[[:space:]]+remove[^;&|]*[[:space:]](--force|-f+)([[:space:]]|$)' && refuse "a forced removal loses uncommitted work: batch-leaf clears a leaf"
 has 'git[^;&|]*branch[[:space:]][^;&|]*(-[dD]|--delete)[^;&|]*(leaf|unfinished)-' && refuse "batch-leaf clears a leaf; an unfinished branch is the owner's to delete"
 has 'batch-leaf[[:space:]]+drop' && refuse "an unfinished branch is the owner's to delete"
+has '(^|[/[:space:]"'"'"'=])gate/[^[:space:];&|]*\.json' && refuse "the gate's records are batch-gate's: read its log, never write a result"
 has "(127\\.0\\.0\\.1|localhost):${BATCH_PANEL_PORT:-8790}|panel\\.json|batch-panel[[:space:]]+serve" && refuse "the panel takes only the owner's answers"
 has "${ghpr}(merge|ready)([[:space:]]|\$)" && refuse "a batch PR is marked ready and merged only by batch-land, in the Land step"
 [[ $role == command ]] || { has 'batch-land' && refuse "only the Land steps run batch-land"; }
