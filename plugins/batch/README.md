@@ -16,7 +16,7 @@ Issues the owner answers while the round builds join it. An issue too large for 
 /batch:batch              # the queue: open issues labeled ready-for-agent or needs-triage
 ```
 
-The workflow's rules live in its runbook, [`reference/batch-workflow.md`](reference/batch-workflow.md). Its agents read their section with `batch-runbook '<section>'`.
+The workflow's rules live in its runbook, [`reference/batch-workflow.md`](reference/batch-workflow.md). The agents that judge or write read their section with `batch-runbook '<section>'`; the command role reads none, its rules being in its own definition.
 
 ## What it needs
 
@@ -31,20 +31,42 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
 ## What it ships
 
 - **The workflow,** `workflows/batch.js`, run as `/batch:batch`.
-- **Four role agents,** `batch:batch-reader`, `batch:batch-builder`, `batch:batch-gater` and `batch:batch-runner`, each limited to the tools its steps need.
-- **Two hooks:**
-  - `hooks/batch-guard.sh` refuses a role the commands its steps never run, such as a reader's commit or a builder's PR.
+- **Five role agents,** each limited to the tools its steps need:
+  - `batch:batch-reader` reads and judges: triage, the Decider, review and refuting;
+  - `batch:batch-builder` edits: builds, resolves merge conflicts and fixes findings;
+  - `batch:batch-gater` resolves a conflict with `main`, and repairs a failure of the gate, CI, the PR or a land;
+  - `batch:batch-runner` writes the PR (the verdict on it is `batch-panel round`'s, worded by the script);
+  - `batch:batch-command` (haiku, Bash only) runs each step that is only a command, such as `batch-slices`, which splits the branch's changes for the review, or `batch-gate`, which runs the gate, and relays what it printed.
+- **Three hooks:**
+  - `hooks/batch-guard.sh` refuses a role the commands its steps never run, such as a reader's commit or a builder's PR, and lets the command role run nothing but one plain `batch-*` command. Every role is refused a merge or a ready, a push to the default branch, a PR's base changed, a write into a `.claude` folder or the settings, and the App's token.
+  - `hooks/batch-files.sh` refuses the Edit and Write tools a `.claude` folder (but a build worktree's own), the settings file and the state folder.
   - `hooks/batch-step.sh` feeds the panel's live view, and telemetry when it is on.
 
-  Both act only inside the four agents, and pass every other session's tool calls at once.
+  They act only inside the five agents, and inside any other subagent of a session while one of the five is running in it (such as one a builder starts), which the two guards hold to the rules every role keeps. The owner's own thread, and every session running no batch step, pass at once. See [Safety](#safety) for what the guards can and can't stop.
 - **Commands on the Bash `PATH`:**
-  - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-leaf`, `batch-capacity`, `batch-wt-setup`, `batch-gate`, `batch-land`, `batch-parents` and `batch-next`;
+  - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-split`, `batch-leaf`, `batch-branch`, `batch-capacity`, `batch-wt-setup`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-gate`, `batch-ci`, `batch-pr`, `batch-land`, `batch-parents` and `batch-next`;
   - the owner's view: `batch-panel` and `batch-runbook`;
   - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-jev`, `batch-record` and `batch-telemetry`.
 
+## Safety
+
+The real protection against a wrong merge is GitHub's, and the owner sets it up:
+
+- **A ruleset or branch protection on the default branch:** a PR required, the project's CI checks required, and no bypass for any identity the agents use: the batch App, and the owner's own login, whose `gh` and `git push` credentials the agents run with. An owner who can bypass the rules lets every agent bypass them too.
+- **Agent credentials that can't merge or push to the default branch** without that PR: with the ruleset above and no bypass, neither the App nor the owner's `git push` credentials can.
+
+The plugin's own checks are a second line behind that:
+
+- **`batch-land`** merges only a PR it has checked: at the reviewed head, on the default branch, its checks passed, none of the owner's paths. With `BATCH_LAND=gh` it merges at the reviewed head or not at all. `BATCH_LAND=ready` is **not pinned**: the repository's own auto-merge merges whatever head the PR has, and `batch-land` only watches.
+- **The guards** (`batch-guard.sh`, `batch-files.sh`) read a command's text and a file's path. They catch an honest mistake, or a steered step's plain attempt: `gh pr merge`, a push to `main`, an edit of `.claude/batch.env`. They don't stop a determined agent, which can write a script and run it, or build a command they can't read.
+- **The `batch-landing` label** is on a PR while `batch-land` may have made it ready. A PR still carrying it was left by a land that never finished. A run lists those at its start; look at each before anything else.
+- **Merge queues aren't supported.** On a default branch that requires one, the merge call only queues the PR, and `batch-land` can't take a queued PR back out.
+
 ## Settings
 
-Put them in `.claude/batch.env` at the project's root, one `KEY=value` a line; `~` and `$HOME` are expanded. An environment variable of the same name overrides each line. Every script reads the main checkout's file, so the worktrees see the same settings. The file holds no secret, and can be committed.
+Put them in `.claude/batch.env` at the project's root, one `KEY=value` a line; `~` and `$HOME` are expanded. Only `BATCH_` keys are read: a line for any other name (`PATH`, `GH_TOKEN`, …) is skipped, never exported. One rule holds for each, in the shell and in Python alike: an environment variable of the same name wins when it is set and not empty; otherwise the file's first line for it, when not empty; otherwise its default. An empty value means the default, never "off", with one exception: `BATCH_OTLP_URL` set and empty in the environment turns telemetry off. Every script reads the main checkout's file, so the worktrees see the same settings. The file holds no secret, and can be committed. The role agents may not set a batch setting inline on a command (`BATCH_X=… cmd`, `env`, `export`), nor write the file: the guards refuse both.
+
+`batch-settings --check` checks them without changing anything: the gate is set, `BATCH_OWNER_PATHS` is a pattern `grep -E` accepts, the panel's port is a port, and, with `BATCH_JEV=1`, Jev answers. It prints one line a problem and exits 1 when there is any. Run it after changing the file.
 
 ```
 # .claude/batch.env
@@ -54,11 +76,23 @@ BATCH_PANEL_PORT=8790
 
 | Setting | Default | |
 |---|---|---|
-| `BATCH_GATE` | none: required | The command the project's CI runs, run from the checkout's root. The Gate step runs it once a round, on the integration branch with `main` merged in. |
-| `BATCH_OWNER_PATHS` | `^(\.claude/\|\.github/\|CLAUDE\.md$\|AGENTS\.md$)` | An extended regex over repository paths. A batch touching one passes, stays a draft labeled `batch-passed`, and waits for the owner to merge it. |
-| `BATCH_LAND` | `gh` | How a clean batch lands. `gh` marks the PR ready and turns on squash auto-merge, pinned to the reviewed head. `ready` only marks it ready, for a repository whose own workflow turns on auto-merge. |
+| `BATCH_GATE` | none: required | The command the project's CI runs, run from the checkout's root. `batch-gate` runs it in the integration worktree, at the reviewed head with `main` merged in, once for each head (again only when a repair calls a failure a flake). It can print one `<check>: pass\|fail` line per check, which name its failures. |
+| `BATCH_PR_GATE` | none | For a project whose own hooks check a PR before `gh pr create` lets it open: a command that runs those checks. `batch-gate` runs it before `BATCH_GATE`, both logged, and either failing fails the gate, so a refusal is fixed before the PR step. A PR still refused is repaired, reviewed and gated again, and the round stops when one comes back after three repairs. |
+| `BATCH_PREFLIGHT` | none | A command that must succeed before a run starts, such as a check that another system working the same issues is stopped. Run once by the first step, from the checkout's root, as `bash -c`; a failure (its exit and last line) ends the run before it claims anything. |
+| `BATCH_PREFLIGHT_S` | `120` | How long, in seconds, the preflight may run before it is cut off and counted as failed: 1 to 300. |
+| `BATCH_PR_TITLE` | none: one imperative sentence the PR step writes | The batch PR's title, from a template: `{batch}` the batch id, `{issues}` the merged issues as `#1, #2`, such as `Batch {batch}: GH {issues}`. At most 120 printable characters, with no quote, backquote, `$`, `\`, `;`, `&`, `|`, `<` or `>`. The PR step is given it exactly, and `batch-pr check` reads it back. |
+| `BATCH_OWNER_PATHS` | `^((.*/)?\.claude(/\|$)\|\.github(/\|$)\|(.*/)?\.mcp\.json$\|(.*/)?(CLAUDE\|CLAUDE\.local\|AGENTS)\.md$\|(docs/)?CODEOWNERS$)`: a `.claude` folder at any depth, `.github`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at any depth, and `CODEOWNERS` | An extended regex in `grep -E`'s dialect (POSIX ERE: no `\d`, `(?:…)` or lookaround), matched by `grep -Ei`, **ignoring case** (a case-folding filesystem checks `.Claude/` out as `.claude/`), against repository paths, one a line: each changed file's name, and a renamed file's old name. A folder's pattern should match its bare name too (`\.claude(/\|$)`, not `\.claude/`): a PR can add a symlink named `.claude`, which lists as that one path. `batch-land` alone applies it, to the PR's files on GitHub: `batch-land --owner <pr>` before a PR passes without a land, and `batch-land` itself, first of all it checks, when it lands. A batch touching one passes, stays a draft labeled `batch-passed`, and waits for the owner to merge it. A pattern `grep -E` refuses stops a round at its settings, and holds every PR. |
+| `BATCH_LAND` | `gh` | How a clean batch lands; anything but `gh`, `ready` or `command` stops a round at its settings. `command` marks the PR ready and runs `BATCH_LAND_CMD`, the project's own merge, in the background, watching it across as many Land calls as it takes (up to 12), then reads GitHub to say what merged. `gh` marks the PR ready, waits for its checks at the reviewed head to settle and pass and for GitHub to call it mergeable, then squash-merges it itself with `gh pr merge --match-head-commit <sha>`: pinned at the merge, so GitHub refuses any other head. `ready` only marks it ready, for a repository whose own workflow turns on auto-merge for a ready PR; that merge is not pinned to the reviewed head (batch-land only watches it, and holds the PR when its head moves). Either way, from just before the ready until it exits, the PR carries the label `batch-landing`, which `batch-land` creates if the repository hasn't one: a PR still carrying it was left by a land that never finished. |
+| `BATCH_LAND_CMD` | none: required with `BATCH_LAND=command` | The project's own merge of a batch PR, run as `bash -c` from the checkout's root, with `BATCH_LAND_PR`, `BATCH_LAND_SHA` (the reviewed head) and `BATCH_LAND_BRANCH` in its environment. It must merge only through GitHub, and only at a head the project checked: `batch-land` reads GitHub after it, and a merge at a head that wasn't reviewed is reported as such. Its output goes to a log under the state folder. |
+| `BATCH_LAND_EXITS` | none | With `BATCH_LAND=command`: what the workflow does after the command exits N without a merge, as `N=next` words, such as `6=merge-main 8=fix 15=retry`: `retry`, `fix` (a repair), `merge-main`, `review` or `owner`. An exit it doesn't name stops the round. |
+| `BATCH_LAND_ASKS` | `12` | With `BATCH_LAND=command`: how many Land calls watch a land command still running (each up to `BATCH_LAND_WAIT_S`) before the PR is held, from 1 to 99. Raise it for a project whose merge waits on its CI longer than about an hour and a half. |
+| `BATCH_LAND_SETTLE_S` | `20` | How long, in seconds, `batch-land` waits after marking a PR ready before it looks, so checks that start only on a ready PR show up before it merges. Shorter than `BATCH_LAND_WAIT_S`. |
+| `BATCH_LAND_AUTO_S` | `90` | With `BATCH_LAND=ready`: how long, in seconds, after the ready the repository has to turn auto-merge on before `batch-land` holds the PR and the workflow asks again. |
+| `BATCH_LAND_CALL_S` | `30` | The longest, in seconds, one GitHub call of `batch-land`'s may take before it is cut off (the PR's file list, three times that): 1 to 60. |
 | `BATCH_PANEL_PORT` | `8790` | The panel's port on `127.0.0.1`. Give each project its own. |
 | `BATCH_PANEL_OPEN` | `1` | `0` prints the panel's address instead of opening it in the browser. |
+| `BATCH_BRANCH_FORMAT` | `{lead}-batch-{batch}` | The integration branch's name: `{lead}` the lead issue's number, `{batch}` the batch id, once each; letters, digits, `.`, `_`, `-` and `/`. For a repository whose ruleset lets agents push only some names, such as `issue-{lead}/batch-{batch}`. Never `batch-…`: the build branches are `batch-<id>/leaf-<n>`. |
+| `BATCH_ISSUE_BRANCH` | `{n}-` | How an issue's own branch name starts, `{n}` its number: a branch on origin that starts so marks the issue taken, and a run skips it. A batch's branch with no PR marks its lead issue so too. |
 | `BATCH_WORKTREES` | `<checkout>/../<project>-worktrees` | Where the integration and build worktrees go. |
 | `BATCH_WT_SETUP` | none | A command `batch-wt-setup` runs in each new worktree, such as `npm ci`. |
 | `BATCH_WORKTREE_GB` | `10` | A built worktree's size, for the capacity check. |
@@ -66,6 +100,12 @@ BATCH_PANEL_PORT=8790
 | `BATCH_BUILDER_DENY` | none | An extended regex over Bash commands the builder may not run, such as the whole test suite (`cargo test --workspace`). The full suite is the Gate step's. |
 | `BATCH_PROJECT` | the main checkout's folder name | The state folder's name, `~/.local/state/batch/<project>/`, and the telemetry's project tag. |
 | `BATCH_PASSED_LABEL` | `batch-passed` | The label on a PR that passed but waits on the owner. |
+| `BATCH_PASSED_READY` | `0` | `1`: a PR that passed but waits on the owner is marked ready too, with auto-merge off, for a project whose owner reviews ready PRs; it still carries `BATCH_PASSED_LABEL`, and nothing merges it but the owner. Not with `BATCH_LAND=ready`, whose auto-merge would take it: that stops a round at its settings. |
+| `BATCH_CI_WAIT_S`, `BATCH_LAND_WAIT_S`, `BATCH_WAIT_S` | `480`, `480`, `480` | How long one `batch-ci --wait`, `batch-land` and `batch-capacity --wait` wait, in seconds, before the workflow asks again. Each runs inside one Bash call, which the workflow ends at 600 s: the wait plus one poll must stay well under that. The defaults leave at least 30 s. `batch-land`'s wait counts from its start, and `BATCH_LAND_WAIT_S` plus `BATCH_LAND_SETTLE_S` may be at most 540, leaving 60 s for the hold: more stops a round at its settings. |
+| `BATCH_CI_POLL_S`, `BATCH_LAND_POLL_S`, `BATCH_POLL_S` | `60`, `15`, `30` | How often, in seconds, those three look again. `batch-land`'s waits are whole seconds above 0. |
+| `BATCH_GATE_WAIT_S` | `480` | How long one `batch-gate --into` call waits on the gate's run, in seconds, before it prints `pending` and the workflow asks again (up to eight times). The run goes on between calls, in the background. Whole seconds above 0, and at most 540, so the call ends inside the workflow's 600 s Bash call: more stops a round at its settings. |
+| `BATCH_GATE_POLL_S` | `15` | How often, in seconds, `batch-gate --into` reads its run's record while it waits: whole seconds above 0. |
+| `BATCH_TICK_S` | `30` | How often, in seconds, a running step's card on the panel and board is updated. |
 
 ### Optional parts
 
@@ -75,15 +115,21 @@ All are off until set.
   - `BATCH_APP_ID`, `BATCH_APP_INSTALLATION_ID` and `BATCH_APP_SLUG`;
   - its key, as `BATCH_APP_KEY_FILE`, or as `BATCH_APP_KEY_OP`, a 1Password reference. `BATCH_APP_OP_KEYCHAIN` can name the macOS keychain service holding the `op` service-account token.
 
-  `batch-gh` then runs `gh` as the App, so a run spends the App's API quota and not the owner's. Without it, `batch-gh` runs `gh` as the owner. See the runbook's *The batch App*.
+  The App needs read and write access to issues and pull requests (comments, the PR, and its labels, `batch-landing` and `batch-passed` among them), to actions for reruns, and, for `BATCH_LAND=gh`, to contents: GitHub's merge needs contents write. That also lets the App write any branch through the API, so the default branch's ruleset must give it no bypass ([Safety](#safety)).
+
+  `batch-gh` then runs `gh` as the App, so a run spends the App's API quota and not the owner's. Without it, `batch-gh` runs `gh` as the owner. `batch-gh` runs only `gh`'s repository commands (`api`, `issue`, `pr`, `repo`, `run`, `label`, `workflow`, `release`, `search` and `status`), never one that could show the App's token or run a shell with it, such as `auth`, `alias` or `extension`. See the runbook's *The batch App*.
 - **Jev.** TypeSafe's Jev is an outside service that answers typed questions with probabilities. Each step has a rule for running without it.
   - `BATCH_JEV=1` turns it on, to add a second opinion to triage, the Decider and review findings.
   - The key comes from `TYPESAFE_API_KEY`, or from what `BATCH_JEV_KEY_CMD` prints, such as a secret manager's read command.
-  - `BATCH_JEV_SETS` names a project's own question sets, which replace `lib/jev.json`.
-- **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only.
+  - `BATCH_JEV_SETS` names a project's own question sets, which replace `lib/jev.json`; `BATCH_JEV_MODEL` and `BATCH_JEV_URL` name another model or endpoint.
+- **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. Set and empty in the environment, it turns telemetry off whatever the file says.
   - Records spool under the state folder while the collector is unreachable.
   - `lib/dashboard.json` is a Grafana board for them, which reads a Loki data source.
 
+## Updating
+
+The plugin tracks this repository's commits. A run begun before an update that changes the workflow's prompts can't be resumed after it: finish or close its PR, then start again (the runbook's *Stopping and resuming*). An update to `lib/dashboard.json` reaches Grafana only when the board is imported again.
+
 ## Tests
 
-`tests/batch/run.sh` runs the offline tests: the workflow with fake agents, which spend no tokens, the guard, the step feed, the panel, and each script against a fake `gh`. The repository's `tests/run.sh` runs them too.
+`tests/batch/run.sh` runs the offline tests: the workflow with fake agents, which spend no tokens, the guards, the step feed, the panel, and each script against a fake `gh`. The repository's `tests/run.sh` runs them too.

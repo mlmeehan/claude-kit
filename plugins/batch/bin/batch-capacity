@@ -6,7 +6,7 @@
 #   batch-capacity          one JSON line: the figures and the floors they're held to, how many more worktrees
 #                                 the disk holds, "short" (which of disk, memory and load leave no room) and "ok"
 #   batch-capacity --wait   the same line once there is room; checks every BATCH_POLL_S (30) seconds and exits
-#                                 75 when BATCH_WAIT_S (540) pass with none, inside a tool call's 10 minutes: the
+#                                 75 when BATCH_WAIT_S (480) pass with none, inside a tool call's 10 minutes: the
 #                                 workflow calls it again for a longer wait
 #   --reserve N                   counts N worktrees already started, whose build output may not have grown yet, as taken
 #
@@ -26,7 +26,7 @@ cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null ||
 max_load=${BATCH_MAX_LOAD:-$((cpus * 3 / 4))}
 ((max_load >= 1)) || max_load=1
 poll=${BATCH_POLL_S:-30}
-wait_s=${BATCH_WAIT_S:-540}
+wait_s=${BATCH_WAIT_S:-480}
 
 wait=0 reserve=0
 while (($#)); do

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The batch workflow's id (the runbook, Batch id): workflow scripts can't read the clock, so this
 # works out <local date>-<k>, one past the day's highest k in origin's branches, local ones, the newest 500 PRs' heads
-# and the claims, and claims it: a folder named for it, made atomically, so two runs with no branch yet never share one.
+# and the claims, and claims it: a folder named for it, made atomically (batch_claim), so two runs with no branch yet
+# never share one.
 #
 #   batch-id              claims and prints the next id
 #   batch-id --claim ID   records the id a run was given, claimed already or not, and prints it
@@ -25,7 +26,7 @@ esac
 
 mkdir -p "$dir" 2>/dev/null || die "can't make the claims folder $dir"
 # claim ID: 0 when this call made it, 1 when it was claimed already.
-claim() { mkdir "$dir/$1" 2>/dev/null && return 0; [[ -d $dir/$1 ]] || die "can't claim $1 in $dir"; return 1; }
+claim() { batch_claim "$dir/$1" && return 0; [[ -d $dir/$1 ]] || die "can't claim $1 in $dir"; return 1; }
 
 if [[ -n $given ]]; then
     claim "$given" || true

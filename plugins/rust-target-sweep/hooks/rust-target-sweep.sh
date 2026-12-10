@@ -2,8 +2,9 @@
 # SessionStart: cap target/ for any Rust project. Deletes rustc
 # incremental session dirs (target/**/incremental/<crate>/s-*) untouched for
 # STALE_DAYS (cargo sweep ignores incremental/), then emptied crate dirs, then
-# cargo sweep --maxsize. One sweep at a time per project (mkdir lock; macOS has
-# no flock). Skips projects that ship their own .claude/hooks/target-sweep.sh.
+# cargo sweep --maxsize. One sweep at a time per project (a lock file made with
+# O_EXCL by bash's noclobber: macOS has no flock, and uutils' mkdir, Ubuntu
+# 26.04's, isn't exclusive when two make one folder at once). Skips projects that ship their own .claude/hooks/target-sweep.sh.
 # `--sync` runs in the foreground. RUST_TARGET_SWEEP_STALE_DAYS and
 # RUST_TARGET_SWEEP_MAXSIZE override the defaults below.
 STALE_DAYS=${RUST_TARGET_SWEEP_STALE_DAYS:-1}
@@ -14,10 +15,11 @@ dir=${CLAUDE_PROJECT_DIR:-$(pwd)}
 lock="$dir/target/.rust-target-sweep.lock"
 
 sweep() {
-  # A lock left by a killed sweep goes stale after an hour.
+  # A lock left by a killed sweep goes stale after an hour; an older version's was a folder.
   find "$lock" -maxdepth 0 -type d -mmin +60 -exec rmdir {} \; 2>/dev/null
-  mkdir "$lock" 2>/dev/null || return 0
-  trap 'rmdir "$lock" 2>/dev/null' EXIT
+  find "$lock" -maxdepth 0 -type f -mmin +60 -exec rm -f {} \; 2>/dev/null
+  (set -C; : >"$lock") 2>/dev/null || return 0
+  trap 'rm -f "$lock"' EXIT
   local inc old d
   while IFS= read -r inc; do
     # Crate dirs untouched for STALE_DAYS, listed before their sessions go (deleting

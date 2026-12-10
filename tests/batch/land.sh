@@ -6,79 +6,584 @@ tmp=$(mktemp -d)
 . "$(dirname "$0")/env.sh"
 trap 'rm -rf "$tmp"' EXIT
 checks=0 failures=0
-check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1 (exit $rc; $(cat "$tmp/out"))"; fi; }
+check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1 (exit $rc; $(tail -3 "$tmp/out" | tr '\n' ' '))"; fi; }
 sha=0123456789012345678901234567890123456789
-# The fake gh: pr view prints the next state of $FIX/views (one JSON a line, the last repeating); the rest is logged.
+other=${sha/0/f}
+# The fake gh, modeled on gh 2.x for the calls batch-land makes. A full read (one asking for statusCheckRollup) serves
+# the next line of $FIX/views (one JSON a line, the last repeating; FAIL fails it); every read serves the last line
+# served (once a hold has begun, $FIX/final when there is one), with what the calls changed over it ($FIX/ov), cut to
+# the fields asked. pr ready and --undo refuse a PR that isn't open; pr merge compares --match-head-commit and merges
+# a mergeable PR for real (later reads say MERGED); --disable-auto turns auto-merge off. gh api prints the files,
+# $FIX/files, as gh --paginate does: one JSON array a page of 30. Flag files make a call fail or change the PR.
 cat >"$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >>"$FIX/calls"
+[[ -e $FIX/hangall ]] && exec sleep 30
+ov() { cat "$FIX/ov" 2>/dev/null || echo '{}'; }
+setov() { jq -c "$1" <<<"$(ov)" >"$FIX/ov.t" && mv "$FIX/ov.t" "$FIX/ov"; }
+cur() {
+    local line
+    if [[ -e $FIX/held && -e $FIX/final ]]; then line=$(cat "$FIX/final"); else line=$(cat "$FIX/last" 2>/dev/null || head -1 "$FIX/views"); fi
+    [[ -n $line && $line != FAIL ]] || return 1
+    jq -c --argjson o "$(ov)" '. + $o' <<<"$line"
+}
 case "$1 $2" in
 "pr view")
-    if [[ " $* " == *" isDraft "* || $* == *"--jq .isDraft"* ]]; then cat "$FIX/draft" 2>/dev/null || echo true; exit; fi
-    n=$(cat "$FIX/n" 2>/dev/null || echo 1)
-    line=$(sed -n "${n}p" "$FIX/views"); [[ -n $line ]] || line=$(tail -1 "$FIX/views")
-    echo $((n + 1)) >"$FIX/n"; echo "$line" ;;
-"pr ready") [[ -e $FIX/stuck && ${4:-} == --undo ]] && exit 1; [[ ${4:-} == --undo ]] && echo true >"$FIX/draft" || echo false >"$FIX/draft" ;;
-"api --paginate") cat "$FIX/files" ;;
+    f='' q=''; shift 3
+    while (($#)); do case $1 in --json) f=$2; shift 2 ;; --jq) q=$2; shift 2 ;; *) shift ;; esac; done
+    if [[ $f == *statusCheckRollup* ]]; then
+        n=$(cat "$FIX/n" 2>/dev/null || echo 1)
+        line=$(sed -n "${n}p" "$FIX/views"); [[ -n $line ]] || line=$(tail -1 "$FIX/views")
+        echo $((n + 1)) >"$FIX/n"
+        [[ $line == FAIL ]] && exit 1
+        echo "$line" >"$FIX/last"
+    fi
+    pr=$(cur) || exit 1
+    out=$(jq -c --arg f "$f" '. as $p | reduce ($f | split(","))[] as $k ({}; .[$k] = $p[$k])' <<<"$pr")
+    if [[ -n $q ]]; then jq -r "$q" <<<"$out"; else echo "$out"; fi ;;
+"pr ready")
+    if [[ ${4:-} == --undo ]]; then
+        touch "$FIX/held"
+        pr=$(cur) || exit 1
+        [[ $(jq -r .state <<<"$pr") == OPEN ]] || { echo "X Pull request #$3 is closed" >&2; exit 1; }
+        [[ -e $FIX/stuck ]] && exit 1
+        setov '.isDraft = true'
+    else
+        pr=$(cur) || exit 1
+        [[ $(jq -r .state <<<"$pr") == OPEN ]] || { echo "X Pull request #$3 is closed. Only draft pull requests can be marked as ready" >&2; exit 1; }
+        [[ -e $FIX/noready ]] && { echo "X GraphQL: not allowed" >&2; exit 1; }
+        setov '.isDraft = false'
+        [[ -e $FIX/on_ready ]] && setov "$(cat "$FIX/on_ready")"
+        [[ -e $FIX/hang_after_ready ]] && touch "$FIX/hangall"
+    fi ;;
+"pr merge")
+    pr=$(cur) || exit 1
+    [[ $(jq -r .state <<<"$pr") == OPEN ]] || { echo "X Pull request #$3 is not open" >&2; exit 1; }
+    if [[ ${4:-} == --disable-auto ]]; then
+        [[ -e $FIX/noauto_off ]] && exit 1
+        [[ -e $FIX/rearm ]] || setov '.autoMergeRequest = null'
+        exit 0
+    fi
+    [[ -e $FIX/slowmerge ]] && sleep 3
+    [[ -e $FIX/merge_moves ]] && { setov ".headRefOid = \"$(cat "$FIX/merge_moves")\""; pr=$(cur); }
+    want=$(sed -n 's/.*--match-head-commit \([0-9a-f]*\).*/\1/p' <<<"$*")
+    [[ -z $want || $want == "$(jq -r .headRefOid <<<"$pr")" ]] || { echo "GraphQL: Head branch was modified. Review and try the merge again." >&2; exit 1; }
+    [[ -e $FIX/nomerge ]] && { echo "GraphQL: Merge method squash is not allowed" >&2; exit 1; }
+    [[ $(jq -r .isDraft <<<"$pr") == true ]] && { echo "X Pull request #$3 is a draft" >&2; exit 1; }
+    case $(jq -r .mergeStateStatus <<<"$pr") in
+    CLEAN | HAS_HOOKS | UNSTABLE) [[ -e $FIX/queue ]] || setov '.state = "MERGED"' ;;
+    *) [[ " $* " == *" --auto "* ]] || { echo "X Pull request #$3 is not mergeable" >&2; exit 1; }
+       setov '.autoMergeRequest = {mergeMethod: "SQUASH"}' ;;
+    esac ;;
+"pr edit") [[ -e $FIX/noedit ]] && exit 1; [[ -e $FIX/nolabel && $* == *"--add-label batch-landing"* ]] && exit 1 ;;
+"repo view") [[ -e $FIX/norepo ]] && exit 1; cat "$FIX/default" 2>/dev/null || echo main ;;
+"api --paginate")
+    [[ -e $FIX/slowapi ]] && sleep 3
+    [[ -e $FIX/noapi ]] && { echo "batch-gh: no token" >&2; exit 4; }
+    [[ -e $FIX/movehead ]] && echo "$(jq -c --arg h "$(cat "$FIX/movehead")" '.headRefOid = $h' "$FIX/last")" >"$FIX/last"
+    if jq -e . "$FIX/files" >/dev/null 2>&1; then
+        pages=$(jq -c 'if length == 0 then . else . as $a | range(0; length; 30) as $i | $a[$i:$i+30] end' "$FIX/files")
+        if [[ -e $FIX/apicut ]]; then head -1 <<<"$pages"; exit 1; fi
+        echo "$pages"
+    else cat "$FIX/files"; fi ;;
 esac
 exit 0
 GH
 chmod +x "$tmp/gh"
-export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state BATCH_LAND_POLL_S=0 BATCH_LAND_WAIT_S=2 BATCH_LAND=ready
-view() { # view STATE HEAD MERGESTATE AUTO [PATH] [CONCLUSION]
-    jq -nc --arg s "$1" --arg h "$2" --arg m "$3" --argjson a "$4" --arg p "${5:-src/core/x.rs}" --arg c "${6:-SUCCESS}" \
-        '{state: $s, headRefOid: $h, isDraft: true, mergeStateStatus: $m, autoMergeRequest: (if $a then {mergeMethod: "SQUASH"} else null end), statusCheckRollup: [{conclusion: $c}]}'
+export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state BATCH_LAND_POLL_S=1 BATCH_LAND_WAIT_S=5 BATCH_LAND_SETTLE_S=1 \
+    BATCH_LAND_AUTO_S=60 BATCH_LAND_CALL_S=5 BATCH_LAND=gh
+# view STATE HEAD MERGESTATE AUTO [CHECKS] [DRAFT] [BASE] [MERGEABLE]: a full read of the PR. CHECKS is the conclusion
+# of its one check run, build (RUNNING: in progress; NONE: no check at all), or a statusCheckRollup's JSON.
+view() {
+    local c=${5:-SUCCESS}
+    case $c in
+    NONE) c='[]' ;;
+    RUNNING) c='[{"__typename": "CheckRun", "name": "build", "workflowName": "ci", "status": "IN_PROGRESS", "conclusion": "", "startedAt": "2026-01-01T00:00:00Z"}]' ;;
+    \[*) ;;
+    *) c="[{\"__typename\": \"CheckRun\", \"name\": \"build\", \"workflowName\": \"ci\", \"status\": \"COMPLETED\", \"conclusion\": \"$c\", \"startedAt\": \"2026-01-01T00:00:00Z\"}]" ;;
+    esac
+    jq -nc --arg s "$1" --arg h "$2" --arg m "$3" --argjson a "$4" --argjson c "$c" --argjson d "${6:-true}" --arg b "${7:-main}" --arg g "${8:-MERGEABLE}" --arg br "${9:-9-batch-2026-01-02-1}" \
+        '{state: $s, headRefOid: $h, headRefName: $br, baseRefName: $b, isDraft: $d, mergeable: $g, mergeStateStatus: $m,
+          autoMergeRequest: (if $a then {mergeMethod: "SQUASH"} else null end), statusCheckRollup: $c}'
 }
-scene() { : >"$tmp/calls"; rm -f "$tmp/n" "$tmp/draft" "$tmp/stuck"; printf 'src/core/x.rs\n' >"$tmp/files"; printf '%s\n' "$@" >"$tmp/views"; }
-land() { "$root/batch-land" "$@" >"$tmp/out" 2>&1; rc=$?; }
+# The gate's read: a draft at the reviewed head, its checks passed, which GitHub calls BLOCKED, as it calls a draft.
+gate=$(view OPEN $sha BLOCKED false)
+files() { jq -nc '[$ARGS.positional[] | {filename: .}]' --args "$@" >"$tmp/files"; }
+flags=(landexit landsleep landmerge landenv n ov last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi)
+scene() { : >"$tmp/calls"; for f in "${flags[@]}"; do rm -f "${tmp:?}/$f"; done; files src/core/x.rs; printf '%s\n' "$@" >"$tmp/views"; }
+# land ARGS: runs batch-land, killed after 40 s so a wait that never ends fails its check instead of hanging the test.
+land() {
+    "$root/batch-land" "$@" >"$tmp/out" 2>&1 &
+    local pid=$! dog
+    (sleep 40; kill "$pid" 2>/dev/null) >/dev/null 2>&1 &
+    dog=$!
+    wait "$pid"; rc=$?
+    kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
+}
 called() { grep -q -- "$1" "$tmp/calls"; }
+# nowrite: nothing was written to the PR: no ready, merge, label or edit.
+nowrite() { ! grep -qE '^(pr (ready|merge|edit)|label) ' "$tmp/calls"; }
+# before A B: the first call matching A came before the first matching B.
+before() { local a b; a=$(grep -n -m1 -- "$1" "$tmp/calls" | cut -d: -f1); b=$(grep -n -m1 -- "$2" "$tmp/calls" | cut -d: -f1); [[ -n $a && -n $b ]] && ((a < b)); }
+# after A B: the last call matching A came after the last matching B.
+after() { local a b; a=$(grep -n -- "$1" "$tmp/calls" | tail -1 | cut -d: -f1); b=$(grep -n -- "$2" "$tmp/calls" | tail -1 | cut -d: -f1); [[ -n $a && -n $b ]] && ((a > b)); }
+held_now() { cur=$(cat "$tmp/ov" 2>/dev/null || echo '{}'); jq -e '.isDraft == true and (.autoMergeRequest == null)' <<<"$cur" >/dev/null; }
+# says MERGED NEXT CAUSE HELD: the JSON line batch-land printed last holds these, echoes PR 9 and the reviewed sha,
+# says done exactly when merged, and its exit is the script's.
+says() {
+    tail -1 "$tmp/out" | jq -e --argjson m "$1" --arg n "$2" --arg c "$3" --argjson h "$4" --argjson e "$rc" --arg s "$sha" \
+        '.merged == $m and .next == $n and .cause == $c and .held == $h and .exit == $e and (.reason | length > 0)
+         and .pr == 9 and .reviewed == $s and has("head") and has("base") and ((.next == "done") == (.merged == true))' >/dev/null
+}
+unlabeled() { called '^pr edit 9 --remove-label batch-landing' && after '^pr edit 9 --remove-label batch-landing' '^pr ready 9'; }
 
-scene "$(view OPEN $sha CLEAN false)" "$(view OPEN $sha CLEAN true)" "$(view MERGED $sha CLEAN true)"
+# Settings batch-land refuses before it reads anything.
+for bad in "BATCH_LAND=GH" "BATCH_LAND_WAIT_S=8m" "BATCH_LAND_POLL_S=0" "BATCH_LAND_SETTLE_S=abc" "BATCH_LAND_AUTO_S=-1" \
+    "BATCH_LAND_WAIT_S=540" "BATCH_LAND_SETTLE_S=5" "BATCH_LAND_CALL_S=0"; do
+    scene "$gate"
+    env "$bad" "$root/batch-land" 9 $sha >"$tmp/out" 2>&1; rc=$?
+    check "$bad: usage, before any call" bash -c "[[ $rc == 2 && ! -s '$tmp/calls' ]] && grep -q '${bad%%=*}' '$tmp/out'"
+    check "$bad: and the JSON line" says null stop usage false
+done
+
+# Landing, gh mode: merged by its own pinned merge, once the checks settle and GitHub calls it mergeable.
+scene "$gate" "$(view OPEN $sha UNKNOWN false SUCCESS false)" "$(view OPEN $sha CLEAN false SUCCESS false)"
 land 9 $sha
-check "a clean PR at the reviewed head merges" test $rc = 0
-check "by being marked ready" called '^pr ready 9$'
-check "with no merge of its own in ready mode" bash -c "! grep -q '^pr merge 9 --squash' '$tmp/calls'"
-scene "$(view OPEN $sha CLEAN false)" "$(view MERGED $sha CLEAN true)"
-BATCH_LAND=gh land 9 $sha
-check "gh mode turns auto-merge on, pinned to the reviewed head" called "^pr merge 9 --squash --auto --match-head-commit $sha"
-scene "$(view OPEN ffff$sha CLEAN false)"
+check "gh: a clean PR at the reviewed head merges" test $rc = 0
+check "and says so: merged, done, echoing the PR, both heads and the base" bash -c "tail -1 '$tmp/out' | jq -e '.merged and .next == \"done\" and .cause == \"merged\" and .pr == 9 and .reviewed == \"$sha\" and .head == \"$sha\" and .base == \"main\"' >/dev/null"
+check "by its own merge, pinned to the reviewed head, never --auto" bash -c "grep -qx 'pr merge 9 --squash --match-head-commit $sha' '$tmp/calls' && ! grep -q -- '--auto' '$tmp/calls'"
+check "only after GitHub called it CLEAN (not UNKNOWN)" test "$(grep -c '^pr merge 9 --squash' "$tmp/calls")" = 1
+check "labeled batch-landing just before it was marked ready" before '^pr edit 9 --add-label batch-landing' '^pr ready 9$'
+check "and the label off once it merged" unlabeled
+check "it read the default branch" called '^repo view'
+scene "$(view OPEN $sha BLOCKED false SUCCESS true trunk)" "$(view OPEN $sha CLEAN false SUCCESS false trunk)"
+echo trunk >"$tmp/default"
 land 9 $sha
-check "a head that isn't the reviewed one is held" test $rc = 4
-check "and never marked ready" bash -c "! grep -q '^pr ready 9$' '$tmp/calls'"
-scene "$(view OPEN $sha CLEAN false)"
-{ seq -f 'src/core/f%g.rs' 150; echo .github/workflows/ci.yml; } >"$tmp/files"
+check "gh: a PR on a default branch that isn't main lands" bash -c "[[ $rc == 0 ]] && tail -1 '$tmp/out' | jq -e '.base == \"trunk\"' >/dev/null"
+# Ready mode: the repository's own auto-merge merges it; batch-land never does.
+scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)" "$(view MERGED $sha CLEAN true SUCCESS false)"
+BATCH_LAND=ready land 9 $sha
+check "ready: a clean PR the repository merges is done" test $rc = 0
+check "and says: merged, done" says true "done" merged false
+check "marked ready, with no merge of its own" bash -c "grep -q '^pr ready 9$' '$tmp/calls' && ! grep -q '^pr merge 9 --squash' '$tmp/calls'"
+check "and the label off" unlabeled
+
+# The gate: refusals before anything is written.
+scene "$(view MERGED $sha CLEAN false)"
 land 9 $sha
-check "the owner's paths are held, past the first hundred files" test $rc = 5
-scene "$(view OPEN $sha CLEAN false)" "$(view OPEN $sha DIRTY true)"
+check "already merged at the reviewed head: done, nothing written" bash -c "[[ $rc == 0 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: done" says true "done" merged false
+scene "$(view MERGED "$other" CLEAN false)"
 land 9 $sha
-check "a conflict is held" test $rc = 6
-check "auto-merge off and back to a draft" bash -c "grep -q '^pr merge 9 --disable-auto' '$tmp/calls' && grep -q '^pr ready 9 --undo' '$tmp/calls'"
-scene "$(view OPEN $sha CLEAN false)" "$(view OPEN $sha BEHIND true)"
+check "already merged at another head is 11, named" bash -c "[[ $rc == 11 ]] && grep -q 'merged at $other, not the reviewed $sha' '$tmp/out'"
+check "and says: done, merged unreviewed, its head echoed" bash -c "tail -1 '$tmp/out' | jq -e '.cause == \"merged-unreviewed\" and .head == \"$other\"' >/dev/null"
+scene "$(view CLOSED $sha CLEAN false)"
 land 9 $sha
-check "behind main is held" test $rc = 7
-scene "$(view OPEN $sha CLEAN false)" "$(view OPEN $sha BLOCKED true x FAILURE)"
+check "closed at the start: 9 closed, nothing written" bash -c "[[ $rc == 9 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: stop, closed, nothing to hold" says false stop closed false
+check "and its files never read" bash -c "! grep -q '^api ' '$tmp/calls'"
+scene "$(view OPEN $sha BLOCKED false SUCCESS true release)"
 land 9 $sha
-check "a failed check is held" test $rc = 8
-scene "$(view OPEN $sha CLEAN false)" "$(view OPEN ${sha/0/f} CLEAN true)"
+check "a base that isn't the default branch: 9 wrong-base, nothing written" bash -c "[[ $rc == 9 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls' && grep -q release '$tmp/out'"
+check "and says: stop, wrong base, held (the read showed a draft)" says false stop wrong-base true
+scene "$gate"; touch "$tmp/norepo"
 land 9 $sha
-check "a head that moves while it waits is held" test $rc = 4
-scene "$(view OPEN $sha CLEAN false)" "$(view OPEN $sha BLOCKED true)"
+check "a default branch GitHub won't say: 3, nothing written" bash -c "[[ $rc == 3 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: retry, merged false" says false retry pending true
+scene "$(view OPEN "$other" BLOCKED false)"
 land 9 $sha
-check "not merged when the wait ends is held, to try again" test $rc = 3
-scene "$(view OPEN $sha CLEAN false)" "$(view CLOSED $sha CLEAN false)"
+check "a head that isn't the reviewed one: 4, nothing written" bash -c "[[ $rc == 4 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: review, held" says false review head-moved true
+scene "$(view OPEN "$other" CLEAN false SUCCESS false)"
 land 9 $sha
-check "a closed PR stops" test $rc = 9
-scene "$(view OPEN $sha CLEAN false)" "$(view OPEN $sha DIRTY true)"
-touch "$tmp/stuck"
+check "the same on a PR already ready: held now, back to a draft" bash -c "[[ $rc == 4 ]] && grep -q '^pr ready 9 --undo' '$tmp/calls' && ! grep -q '^pr ready 9$' '$tmp/calls'"
+check "and says: review, held" says false review head-moved true
+scene "$(view OPEN $sha BLOCKED false SUCCESS true main CONFLICTING)"
 land 9 $sha
-check "a PR that can't be held again says so with its own exit" test $rc = 10
-scene "$(view OPEN $sha CLEAN false)"
+check "a conflict at the gate: 6, nothing written" bash -c "[[ $rc == 6 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: merge main" says false merge-main conflict true
+scene "$(view OPEN $sha DIRTY false)"
+land 9 $sha
+check "DIRTY at the gate: 6" test $rc = 6
+scene "$(view OPEN $sha BEHIND false)"
+land 9 $sha
+check "behind at the gate: 7, nothing written" bash -c "[[ $rc == 7 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: merge main, behind" says false merge-main behind true
+scene "$(view OPEN $sha BLOCKED false FAILURE)"
+land 9 $sha
+check "a failed check at the gate: 8, naming it, nothing written" bash -c "[[ $rc == 8 ]] && grep -q 'build' '$tmp/out' && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: fix" says false fix check-failed true
+for c in STARTUP_FAILURE ACTION_REQUIRED TIMED_OUT CANCELLED; do
+    scene "$(view OPEN $sha BLOCKED false $c)"
+    land 9 $sha
+    check "$c at the gate is a failure: 8" test $rc = 8
+done
+scene "$(view OPEN $sha BLOCKED false RUNNING)"
+land 9 $sha
+check "a check still running at the gate: 3, nothing written" bash -c "[[ $rc == 3 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: retry, held" says false retry pending true
+for c in SKIPPED NONE '[{"__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "SKIPPED"}, {"__typename": "StatusContext", "context": "b", "state": "NEUTRAL"}]'; do
+    scene "$(view OPEN $sha BLOCKED false "$c")"
+    land 9 $sha
+    check "no check passed (${c:0:12}): 9 no-checks, nothing written" bash -c "[[ $rc == 9 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+    check "and says: stop, no checks" says false stop no-checks true
+done
+superseded='[{"__typename": "CheckRun", "name": "build", "workflowName": "ci", "status": "COMPLETED", "conclusion": "CANCELLED", "startedAt": "2026-01-01T00:00:00Z"}, {"__typename": "CheckRun", "name": "build", "workflowName": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-01-01T00:05:00Z"}]'
+scene "$(view OPEN $sha BLOCKED false "$superseded")" "$(view OPEN $sha CLEAN false "$superseded" false)"
+land 9 $sha
+check "a run cancelled and run again, passing: lands" test $rc = 0
+regressed='[{"__typename": "CheckRun", "name": "build", "workflowName": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-01-01T00:00:00Z"}, {"__typename": "CheckRun", "name": "build", "workflowName": "ci", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:05:00Z"}]'
+scene "$(view OPEN $sha BLOCKED false "$regressed")"
+land 9 $sha
+check "a run that passed, then failed run again: 8" test $rc = 8
+scene "$(view OPEN $sha BLOCKED false '[{"conclusion": "SUCCESS"}, {"conclusion": "FAILURE"}]')"
+land 9 $sha
+check "nameless checks stand alone: one failed is 8" test $rc = 8
+
+# The owner's paths, in both modes: never marked ready, never merged.
+for mode in gh ready; do
+    scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"
+    files src/a.rs .github/workflows/ci.yml
+    BATCH_LAND=$mode land 9 $sha
+    check "$mode: the owner's paths: 5, nothing written" bash -c "[[ $rc == 5 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+    check "$mode: and says: the owner's, held" says false owner owner-paths true
+done
+# The owner's paths come before the merge state and the checks: such a PR waits on the owner, never merging main first.
+scene "$(view OPEN $sha BEHIND false)"
+files .github/workflows/ci.yml
+land 9 $sha
+check "the owner's paths on a PR behind main: 5, not 7" bash -c "[[ $rc == 5 ]] && ! grep -q '^pr ready 9$' '$tmp/calls'"
+scene "$(view OPEN $sha BLOCKED false FAILURE)"
+files CLAUDE.md
+land 9 $sha
+check "and on one whose check failed: 5, not 8" test $rc = 5
+scene "$(view OPEN "$other" BLOCKED false)"
+files CLAUDE.md
+land 9 $sha
+check "a head that moved is still 4 first: its files aren't the reviewed head's" test $rc = 4
+scene "$gate"
+# shellcheck disable=SC2046 # one path a word
+files $(seq -f 'src/core/f%g.rs' 150) .github/workflows/ci.yml
+land 9 $sha
+check "the owner's paths past the first hundred files: 5" test $rc = 5
+scene "$gate"
+# shellcheck disable=SC2046
+files $(seq -f 'src/f%g.rs' 39) CLAUDE.md src/z.rs
+land 9 $sha
+check "an owner file on page 2 of gh's pages: 5, never marked ready" bash -c "[[ $rc == 5 ]] && ! grep -q '^pr ready 9$' '$tmp/calls'"
+scene "$gate"
+printf '[{"filename": "ci-old.yml", "previous_filename": ".github/workflows/ci.yml"}]' >"$tmp/files"
+land 9 $sha
+check "a file renamed out of the owner's paths: 5" bash -c "[[ $rc == 5 ]] && ! grep -q '^pr ready 9$' '$tmp/calls'"
+scene "$gate"
+BATCH_OWNER_PATHS='^(\.github' land 9 $sha
+check "an owner pattern grep refuses: 9, naming it, never marked ready" bash -c "[[ $rc == 9 ]] && grep -qF '^(\.github' '$tmp/out' && ! grep -q '^pr ready 9$' '$tmp/calls'"
+check "and says: stop, bad pattern" says false stop bad-pattern true
+scene "$gate"
+jq -nc '[range(3000) | {filename: "src/f\(.).rs"}]' >"$tmp/files"
+land 9 $sha
+check "3,000 files, where GitHub's list may stop: 9, never marked ready" bash -c "[[ $rc == 9 ]] && grep -q '3000' '$tmp/out' && ! grep -q '^pr ready 9$' '$tmp/calls'"
+check "and says: stop, too many files" says false stop too-many-files true
+for how in "not json" noapi apicut; do
+    scene "$gate"
+    # shellcheck disable=SC2046
+    files $(seq -f 'src/f%g.rs' 39) CLAUDE.md
+    case $how in "not json") echo 'not json' >"$tmp/files" ;; *) touch "$tmp/$how" ;; esac
+    land 9 $sha
+    check "files that can't be read ($how): 3, nothing written" bash -c "[[ $rc == 3 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+    check "and says: retry, merged false" says false retry pending true
+done
+scene FAIL
+land 9 $sha
+check "a PR that can't be read at all: 3, nothing written" bash -c "[[ $rc == 3 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: retry, merged false, not held" says false retry pending false
+scene "$gate"; echo "$other" >"$tmp/movehead"
+land 9 $sha
+check "a head that moves while the files are read: 4, never marked ready" bash -c "[[ $rc == 4 ]] && ! grep -q '^pr ready 9$' '$tmp/calls'"
+check "and says: review" says false review head-moved true
+scene "$gate"
+BATCH_LAND_WAIT_S=3 BATCH_LAND_SETTLE_S=2 land 9 $sha
+check "too little of the wait left to watch it: 3, nothing written" bash -c "[[ $rc == 3 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+# Auto-merge on before ready: turned off first, or the land stops.
+scene "$(view OPEN $sha BLOCKED true)" "$(view OPEN $sha CLEAN false SUCCESS false)"
+land 9 $sha
+check "gh: auto-merge left on is turned off before ready, then it lands" bash -c "[[ $rc == 0 ]] && grep -q '^pr merge 9 --disable-auto' '$tmp/calls'" &&
+    check "the turning off before the ready" before '^pr merge 9 --disable-auto' '^pr ready 9$'
+scene "$(view OPEN $sha BLOCKED true)"; touch "$tmp/rearm"
+land 9 $sha
+check "auto-merge that won't turn off: never marked ready" bash -c "! grep -q '^pr ready 9$' '$tmp/calls'"
+check "and says: unheld (auto-merge still on), 10" says false stop unheld false
+scene "$gate"; touch "$tmp/nolabel"
+land 9 $sha
+check "a PR that can't be labeled batch-landing: 9, never marked ready" bash -c "[[ $rc == 9 ]] && ! grep -q '^pr ready 9$' '$tmp/calls'"
+check "and says: stop, not ready, held" says false stop not-ready true
+scene "$gate"; touch "$tmp/noready"
+land 9 $sha
+check "a PR that can't be marked ready: 9, held" test $rc = 9
+check "and says: stop, not ready" says false stop not-ready true
+check "and the label off" called '^pr edit 9 --remove-label batch-landing'
+
+# The wait, in both modes: each way it ends short of a merge holds the PR and takes the label off.
+for mode in gh ready; do
+    export BATCH_LAND=$mode
+    scene "$gate" "$(view OPEN $sha DIRTY true SUCCESS false)"
+    land 9 $sha
+    check "$mode: a conflict while it waits: 6" test $rc = 6
+    check "$mode: and says: merge main, held" says false merge-main conflict true
+    check "$mode: back to a draft, auto-merge off, after it was ready" bash -c "grep -q '^pr ready 9 --undo' '$tmp/calls' && grep -q '^pr merge 9 --disable-auto' '$tmp/calls'" && check "$mode: held as the fake sees it" held_now
+    check "$mode: and the label off after the hold" unlabeled
+    scene "$gate" "$(view OPEN $sha BEHIND true SUCCESS false)"
+    land 9 $sha
+    check "$mode: behind main: 7" says false merge-main behind true
+    scene "$gate" "$(view OPEN $sha UNSTABLE true FAILURE false)"
+    land 9 $sha
+    check "$mode: a check failed while it waits: 8, never merged" bash -c "[[ $rc == 8 ]] && ! grep -q '^pr merge 9 --squash' '$tmp/calls'"
+    check "$mode: and says: fix" says false fix check-failed true
+    scene "$gate" "$(view OPEN "$other" CLEAN true SUCCESS false)"
+    land 9 $sha
+    check "$mode: a head that moves while it waits: 4" says false review head-moved true
+    scene "$gate" "$(view OPEN $sha BLOCKED true RUNNING false)"
+    land 9 $sha
+    check "$mode: not merged when the wait ends: 3, held" says false retry pending true
+    check "$mode: naming what it waits on" grep -q 'build' "$tmp/out"
+    scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)" "$(view CLOSED $sha CLEAN false SUCCESS false)"
+    [[ $mode == gh ]] && printf '%s\n' "$gate" "$(view CLOSED $sha BLOCKED false SUCCESS false)" >"$tmp/views"
+    land 9 $sha
+    check "$mode: closed while it waits: 9 closed, not 10" test $rc = 9
+    check "$mode: and says: stop, closed, nothing to hold" says false stop closed false
+    scene "$gate" "$(view OPEN $sha DIRTY true SUCCESS false)"; touch "$tmp/stuck"
+    land 9 $sha
+    check "$mode: a PR that can't be held again: 10" says false stop unheld false
+    check "$mode: and the batch-landing label stays on" bash -c "! grep -q '^pr edit 9 --remove-label' '$tmp/calls'"
+    scene "$gate" "$(view OPEN $sha DIRTY true SUCCESS false)"; touch "$tmp/noauto_off"
+    land 9 $sha
+    check "$mode: a draft whose auto-merge won't turn off isn't held: 10" says false stop unheld false
+    scene "$gate" FAIL
+    land 9 $sha
+    check "$mode: a wait GitHub can't be read in still ends, held" says false retry pending true
+    scene "$gate" FAIL; echo FAIL >"$tmp/final"
+    land 9 $sha
+    check "$mode: unreadable to the end, the hold too: 10, merged unknown" says null stop unheld false
+    scene "$gate" FAIL "$(view MERGED $sha CLEAN true SUCCESS false)"
+    land 9 $sha
+    check "$mode: one unreadable poll, then merged: 0" test $rc = 0
+    scene "$gate" "$(view MERGED "$other" CLEAN true SUCCESS false)"
+    land 9 $sha
+    check "$mode: merged while it waits, at another head: 11" says true "done" merged-unreviewed false
+    scene "$gate" "$(view OPEN $sha DIRTY true SUCCESS false)"; view MERGED $sha CLEAN true SUCCESS false >"$tmp/final"; touch "$tmp/stuck"
+    land 9 $sha
+    check "$mode: merged by the time it holds: done, not 10" says true "done" merged false
+    scene "$gate" "$(view OPEN $sha DIRTY true SUCCESS false)"; view MERGED "$other" CLEAN true SUCCESS false >"$tmp/final"
+    land 9 $sha
+    check "$mode: merged at another head by the time it holds: 11" says true "done" merged-unreviewed false
+    scene "$gate" "$(view OPEN $sha BLOCKED false SUCCESS false)"
+    land 9 $sha
+    check "$mode: BLOCKED with its checks passed, twice: 9 blocked" says false stop blocked true
+    check "$mode: two reads a poll apart" test "$(grep -c '^pr view 9 --json state,base' "$tmp/calls")" -ge 3
+    check "$mode: naming a required review" grep -q 'review' "$tmp/out"
+done
+export BATCH_LAND=gh
+scene "$gate" "$(view OPEN $sha BLOCKED false SUCCESS false)" "$(view OPEN $sha CLEAN false SUCCESS false)"
+land 9 $sha
+check "gh: BLOCKED once, then CLEAN, lands" test $rc = 0
+# Ready mode: auto-merge must come on within BATCH_LAND_AUTO_S.
+scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"
+BATCH_LAND=ready BATCH_LAND_AUTO_S=1 land 9 $sha
+check "ready: auto-merge not on after BATCH_LAND_AUTO_S: 3, naming it" bash -c "[[ $rc == 3 ]] && grep -q 'auto-merge hasn.t come on' '$tmp/out'"
+scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)" "$(view OPEN $sha CLEAN true SUCCESS false)" "$(view MERGED $sha CLEAN true SUCCESS false)"
+BATCH_LAND=ready BATCH_LAND_AUTO_S=1 BATCH_LAND_WAIT_S=8 land 9 $sha
+check "ready: auto-merge on, then merged, past BATCH_LAND_AUTO_S: 0" test $rc = 0
+scene "$gate" "$(view OPEN $sha CLEAN false RUNNING false)"
+BATCH_LAND=ready BATCH_LAND_AUTO_S=60 land 9 $sha
+check "ready: within BATCH_LAND_AUTO_S, the wait runs out instead: 3, naming the check" bash -c "[[ $rc == 3 ]] && grep -q 'build' '$tmp/out' && ! grep -q 'auto-merge hasn.t' '$tmp/out'"
+# gh mode: the merge call.
+scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/queue"
+land 9 $sha
+check "gh: a merge GitHub takes but doesn't make (a queue): never reported merged" bash -c "[[ $rc == 3 ]] && tail -1 '$tmp/out' | jq -e '.merged == false' >/dev/null"
+check "and asked once" test "$(grep -c '^pr merge 9 --squash' "$tmp/calls")" = 1
+scene "$gate" "$(view OPEN $sha CLEAN false RUNNING false)"
+land 9 $sha
+check "gh: CLEAN with a check still running: never merged, 3 when the wait ends" bash -c "[[ $rc == 3 ]] && ! grep -q '^pr merge 9 --squash' '$tmp/calls'"
+scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/nomerge"
+land 9 $sha
+check "gh: a merge GitHub refuses twice: 9 merge-refused, held, with gh's error" bash -c "[[ $rc == 9 ]] && grep -q 'squash is not allowed' '$tmp/out' && [[ \$(grep -c '^pr merge 9 --squash' '$tmp/calls') == 2 ]]"
+check "and says: stop, merge refused" says false stop merge-refused true
+scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; echo "$other" >"$tmp/merge_moves"
+land 9 $sha
+check "gh: a push just before the merge: GitHub refuses it, then 4 head-moved" says false review head-moved true
+scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; echo ".headRefOid = \"$other\"" >"$tmp/on_ready"
+land 9 $sha
+check "gh: a push just after the ready: 4, never merged" bash -c "[[ $rc == 4 ]] && ! grep -q '^pr merge 9 --squash' '$tmp/calls'"
+scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)" "$(view OPEN $sha CLEAN false SUCCESS false)"
+land 9 $sha
+check "gh: auto-merge the repository turns on is turned off, then it lands pinned" bash -c "[[ $rc == 0 ]] && grep -q '^pr merge 9 --disable-auto' '$tmp/calls'"
+scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)"; touch "$tmp/rearm"
+land 9 $sha
+check "gh: auto-merge that keeps coming on: never merged by it, and unheld while it stays on" bash -c "[[ $rc == 10 ]] && ! grep -q '^pr merge 9 --squash' '$tmp/calls' && grep -q 'keeps coming on' '$tmp/out'"
+
+# Stopped: before anything is written nothing changes; after, it holds.
+scene "$gate"; touch "$tmp/slowapi"
+BATCH_LAND_WAIT_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
+pid=$!
+for _ in $(seq 100); do grep -q '^api ' "$tmp/calls" && break; sleep 0.05; done
+t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
+check "killed at the gate: 9 killed at once, nothing written" bash -c "[[ $rc == 9 && $dt -le 1 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+check "and says: stop, killed, held (a draft), JSON last" says false stop killed true
+for sig in TERM INT HUP; do
+    scene "$gate" "$(view OPEN $sha BLOCKED true RUNNING false)"
+    # A script's & starts a job with INT ignored, which no trap can undo: start it with INT at its default.
+    BATCH_LAND_WAIT_S=30 python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
+    pid=$!
+    for _ in $(seq 100); do grep -q '^pr ready 9$' "$tmp/calls" && break; sleep 0.05; done
+    sleep 0.3; kill -$sig $pid; wait $pid; rc=$?
+    check "$sig after the ready: held, 9 killed" bash -c "[[ $rc == 9 ]] && grep -q '^pr ready 9 --undo' '$tmp/calls' && grep -q '^pr merge 9 --disable-auto' '$tmp/calls'"
+    check "$sig: and says: stop, killed, held, JSON last" says false stop killed true
+done
+scene "$gate" "$(view OPEN $sha BLOCKED true RUNNING false)"
+BATCH_LAND_WAIT_S=60 BATCH_LAND_POLL_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
+pid=$!
+for _ in $(seq 100); do grep -q '^pr ready 9$' "$tmp/calls" && break; sleep 0.05; done
+sleep 1.5; t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
+check "TERM during a 30 s poll ends at once" bash -c "[[ $rc == 9 && $dt -le 3 ]]"
+scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/slowmerge"
+BATCH_LAND_WAIT_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
+pid=$!
+for _ in $(seq 100); do grep -q '^pr merge 9 --squash' "$tmp/calls" && break; sleep 0.05; done
+t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
+check "TERM during the merge call: held at once, 9" bash -c "[[ $rc == 9 && $dt -le 2 ]] && grep -q '^pr ready 9 --undo' '$tmp/calls'"
+# GitHub hangs after the ready: every call is cut off, the hold has its own budget, and it says it couldn't hold.
+scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/hang_after_ready"
+SECONDS=0
+BATCH_LAND_CALL_S=2 land 9 $sha
+check "GitHub hanging after the ready: 10, merged unknown, JSON last, in time" bash -c "[[ $SECONDS -le 30 ]]" && check "and says: stop, unheld" says null stop unheld false
+
+# --hold, --passed.
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"
+land --hold 9
+check "hold: a draft with auto-merge off, the label off" bash -c "[[ $rc == 0 ]] && grep -q '^pr merge 9 --disable-auto' '$tmp/calls' && grep -q '^pr ready 9 --undo' '$tmp/calls' && grep -q '^pr edit 9 --remove-label batch-landing' '$tmp/calls'"
+# hj FILTER: the hold's last line is one JSON object FILTER holds true for.
+hj() { tail -1 "$tmp/out" | jq -e "$1" >/dev/null; }
+check "hold: its last line is JSON: held, open, at the head, on main, no sha given" hj ".pr == 9 and .held == true and .state == \"OPEN\" and .head == \"$sha\" and .base == \"main\" and .reviewed == null"
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/stuck"
+land --hold 9
+check "hold that leaves it ready: 1, don't merge it" bash -c "[[ $rc == 1 ]] && grep -q \"don't merge it\" '$tmp/out'"
+check "  and its JSON says not held, though open" hj '.held == false and .state == "OPEN"'
+scene "$(view OPEN $sha CLEAN true SUCCESS true)"; touch "$tmp/noauto_off"
+land --hold 9
+check "hold of a draft whose auto-merge stays on: 1" test $rc = 1
+scene "$(view MERGED $sha CLEAN false)"
+land --hold 9
+check "hold of a merged PR: 0, nothing to hold" bash -c "[[ $rc == 0 ]] && grep -q 'nothing to hold' '$tmp/out'"
+check "  and its JSON says merged, at its head" hj ".held == false and .state == \"MERGED\" and .head == \"$sha\""
+scene "$(view MERGED "$other" CLEAN false)"
+land --hold 9 $sha
+check "hold of a PR merged at another head than the reviewed one says so" bash -c "[[ $rc == 0 ]] && grep -q 'not the reviewed $sha' '$tmp/out'"
+check "  and its JSON names the merged head and echoes the reviewed one" hj ".state == \"MERGED\" and .head == \"$other\" and .reviewed == \"$sha\""
+scene "$(view MERGED "$other" CLEAN false SUCCESS false release)"
+land --hold 9 $sha
+check "  and the base it merged into" hj '.base == "release"'
+scene "$(view CLOSED $sha CLEAN false)"
+land --hold 9
+check "hold of a closed PR: 0, nothing to hold" bash -c "[[ $rc == 0 ]] && grep -q 'CLOSED: nothing to hold' '$tmp/out'"
+check "  and its JSON says closed, not held" hj '.held == false and .state == "CLOSED"'
+scene FAIL
+land --hold 9
+check "hold GitHub can't read: 1" test $rc = 1
+check "  and its JSON says nothing of the PR's state" hj '.pr == 9 and .held == false and .state == null and .head == null and .base == null'
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"
 land --passed 9
 check "passed: labeled, a draft" bash -c "[[ $rc == 0 ]] && grep -q '^pr edit 9 --add-label batch-passed' '$tmp/calls' && grep -q '^pr ready 9 --undo' '$tmp/calls'"
-land --hold 9
-check "hold: a draft with auto-merge off" bash -c "[[ $rc == 0 ]] && grep -q '^pr merge 9 --disable-auto' '$tmp/calls'"
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/stuck"
+land --passed 9
+check "passed that can't hold: 1, no label" bash -c "[[ $rc == 1 ]] && ! grep -q '^pr edit 9 --add' '$tmp/calls'"
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/noedit"
+land --passed 9
+check "passed that can't label: 1" test $rc = 1
+scene "$(view MERGED $sha CLEAN false)"
+land --passed 9
+check "passed of a merged PR: 1" test $rc = 1
+# BATCH_PASSED_READY=1: labeled, then marked ready, auto-merge off; never with BATCH_LAND=ready.
+scene "$(view OPEN $sha CLEAN true SUCCESS false)"
+BATCH_PASSED_READY=1 land --passed 9
+check "passed, ready too: 0, labeled, then ready" bash -c "[[ $rc == 0 ]] && grep -q 'ready, auto-merge off' '$tmp/out'"
+check "  held first (auto-merge off), labeled, then ready" bash -c "jq -e '.isDraft == false and .autoMergeRequest == null' '$tmp/ov' >/dev/null"
+check "  the ready after the label" after '^pr ready 9$' '^pr edit 9 --add-label batch-passed'
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/noready"
+BATCH_PASSED_READY=1 land --passed 9
+check "passed, ready too, refused the ready: 1" test $rc = 1
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"
+BATCH_PASSED_READY=1 BATCH_LAND=ready land --passed 9
+check "passed, ready too, with BATCH_LAND=ready: 1, the PR left alone" bash -c "[[ $rc == 1 ]] && ! grep -qE '^pr (ready|edit)' '$tmp/calls'"
+
+# Usage.
 land 9 abc
 check "a short sha is usage" test $rc = 2
+check "and says: stop, usage, merged unknown, no reviewed sha" bash -c "tail -1 '$tmp/out' | jq -e '.cause == \"usage\" and .merged == null and .reviewed == null and .pr == 9' >/dev/null"
+land
+check "no arguments are usage, with the JSON line too" bash -c "[[ $rc == 2 ]] && tail -1 '$tmp/out' | jq -e '.cause == \"usage\" and .pr == null' >/dev/null"
+land 9 $sha extra
+check "an extra argument is usage" test $rc = 2
+land --hold x
+check "a bad --hold is usage, with no JSON line" bash -c "[[ $rc == 2 ]] && ! grep -q '{' '$tmp/out'"
+land --hold 9 abc
+check "--hold with a short sha is usage" test $rc = 2
+(cd "$tmp" && BATCH_SETTINGS=$tmp/none.env "$root/batch-land" 9 $sha >"$tmp/out" 2>&1); rc=$?
+check "no settings to read: 2, and the JSON line" bash -c "[[ $rc == 2 ]] && tail -1 '$tmp/out' | jq -e '.merged == null and .next == \"stop\" and .exit == 2' >/dev/null"
+
+# --owner: read-only, the owner's files a line each.
+scene "$(view OPEN $sha CLEAN false)"
+files src/a.rs .github/workflows/ci.yml CLAUDE.md
+land --owner 9
+check "--owner lists the owner's files, one a line, exit 5" bash -c "[[ $rc == 5 ]] && [[ \$(cat '$tmp/out') == \$'.github/workflows/ci.yml\nCLAUDE.md' ]]"
+check "and changes nothing" nowrite
+files src/a.rs
+land --owner 9
+check "--owner with none: exit 0, nothing printed" bash -c "[[ $rc == 0 && ! -s '$tmp/out' ]]"
+printf '[{"filename": "ci-old.yml", "previous_filename": ".github/workflows/ci.yml"}]' >"$tmp/files"
+land --owner 9
+check "--owner names a renamed file's old name" bash -c "[[ $rc == 5 ]] && grep -qx '.github/workflows/ci.yml' '$tmp/out'"
+BATCH_OWNER_PATHS='^(\.github' land --owner 9
+check "--owner with a pattern grep refuses: 9" test $rc = 9
+jq -nc '[range(3000) | {filename: "src/f\(.).rs"}]' >"$tmp/files"
+land --owner 9
+check "--owner at 3,000 files: 9, not clean" test $rc = 9
+echo 'not json' >"$tmp/files"
+land --owner 9
+check "--owner that can't read the files: 1" test $rc = 1
+# shellcheck disable=SC2046
+files $(seq -f 'src/f%g.rs' 39) CLAUDE.md src/z.rs
+land --owner 9
+check "--owner finds an owner file on page 2" bash -c "[[ $rc == 5 ]] && grep -qx CLAUDE.md '$tmp/out'"
+touch "$tmp/noapi"
+land --owner 9
+check "--owner whose gh call fails: 1" test $rc = 1
+rm -f "$tmp/noapi"; touch "$tmp/apicut"
+land --owner 9
+check "--owner, page 1 then a failure: 1" test $rc = 1
+land --owner x
+check "--owner with no PR is usage" test $rc = 2
+# The default owner's paths, matched ignoring case: a .claude or .github file or symlink as well as folder, a .claude
+# folder at any depth, CLAUDE.md, CLAUDE.local.md and AGENTS.md at any depth, .mcp.json, CODEOWNERS.
+scene "$(view OPEN $sha CLEAN false)"
+for f in .claude .github .claude/settings.json .Claude/settings.json .CLAUDE/batch.env .GitHub/workflows/x.yml \
+    CLAUDE.md claude.md sub/CLAUDE.md a/b/AGENTS.md agents.md CLAUDE.local.md sub/Claude.Local.md .mcp.json sub/.mcp.json \
+    CODEOWNERS docs/CODEOWNERS .github/CODEOWNERS pkg/.claude/skills/x/SKILL.md; do
+    files src/a.rs "$f"
+    land --owner 9
+    check "--owner: $f is the owner's" bash -c "[[ $rc == 5 ]] && grep -qxF '$f' '$tmp/out'"
+done
+for f in src/claude.rs docs/claude-notes.md .githubx/y my.claude/x src/.github/x.yml AGENTS.md.bak src/CODEOWNERS.rs .mcp.json.example; do
+    files src/a.rs "$f"
+    land --owner 9
+    check "--owner: $f isn't the owner's" test $rc = 0
+done
+files src/a.rs Migrations/001.sql
+BATCH_OWNER_PATHS='^migrations/' land --owner 9
+check "--owner: the owner's own pattern ignores case too" test $rc = 5
+scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"
+files src/a.rs .Claude/settings.json
+land 9 $sha
+check "a land: a case variant of the owner's paths is 5, never marked ready" bash -c "[[ $rc == 5 ]] && ! grep -q '^pr ready 9$' '$tmp/calls'"
 
 # batch-gh: no App runs gh as is; an App that can't give a token refuses.
 mkdir -p "$tmp/bin"
@@ -92,6 +597,105 @@ check "an App that can't give a token refuses, not falling back" bash -c "[[ $rc
 mkdir -p "$tmp/state"; printf '{"token": "tok123", "expires": %d}' $(($(date +%s) + 3000)) >"$tmp/state/app-token.json"
 out=$(BATCH_APP_ENV=$tmp/app.env BATCH_GH_REAL=$tmp/bin/gh "$root/batch-gh" pr list); rc=$?
 check "a cached token is used" test "$out" = "real tok123 pr list"
+
+# Only a batch's own PR: one from another branch (another's, a fork's) is refused at the gate, held, never readied.
+for br in feature/x 9-batch-x 9-batch-2026-01-02-1-extra; do
+    scene "$(view OPEN $sha BLOCKED false SUCCESS true main MERGEABLE "$br")"
+    land 9 $sha
+    check "a PR from $br: not-batch, stop" says false stop not-batch true
+    check "  never marked ready" bash -c "! grep -q '^pr ready 9$' '$tmp/calls'"
+done
+b=12-batch-2026-01-02-1
+scene "$(view OPEN $sha BLOCKED false SUCCESS true main MERGEABLE $b)" "$(view OPEN $sha CLEAN false SUCCESS false main MERGEABLE $b)"
+land 9 $sha
+check "one from another batch's branch is a batch's: it lands" says true "done" merged false
+b=9/batch-2026-01-02-1
+scene "$(view OPEN $sha BLOCKED false SUCCESS true main MERGEABLE $b)" "$(view OPEN $sha CLEAN false SUCCESS false main MERGEABLE $b)"
+BATCH_BRANCH_FORMAT='{lead}/batch-{batch}' land 9 $sha
+check "a branch BATCH_BRANCH_FORMAT names lands" says true "done" merged false
+
+# batch-gh runs only gh's repository commands: never one that can show the App's token or run a shell with it.
+for c in "auth token" "auth status --show-token" "alias set x !env" "extension exec x" "config get x" "x"; do
+    # shellcheck disable=SC2086
+    out=$(BATCH_APP_ENV=$tmp/app.env BATCH_GH_REAL=$tmp/bin/gh "$root/batch-gh" $c 2>&1); rc=$?
+    check "batch-gh $c: refused, gh never run" test "$rc:${out%%(*}" = "2:batch-gh: gh ${c%% *} isn't one batch-gh runs "
+done
+
+# --- BATCH_LAND=command: the project's own merge, run in the background and watched. The stub records its
+# environment, sleeps $FIX/landsleep seconds, merges the PR when $FIX/landmerge is there, and exits $FIX/landexit (0).
+cat >"$tmp/landcmd" <<'CMD'
+#!/usr/bin/env bash
+env | grep -E '^BATCH_LAND_(PR|SHA|BRANCH)=' | sort >"$FIX/landenv"
+echo "checking"
+[[ -e $FIX/landsleep ]] && sleep "$(cat "$FIX/landsleep")"
+if [[ -e $FIX/landmerge ]]; then
+    jq -c '.state = "MERGED"' <<<"$(cat "$FIX/ov" 2>/dev/null || echo '{}')" >"$FIX/ov.t" && mv "$FIX/ov.t" "$FIX/ov"
+fi
+echo "the last line here"
+exit "$(cat "$FIX/landexit" 2>/dev/null || echo 0)"
+CMD
+chmod +x "$tmp/landcmd"
+cland() { BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd BATCH_LAND_EXITS='7=merge-main 8=fix' land "$@"; }
+recorded() { python3 -I "$plugin/lib/landrun.py" state 9 $sha | jq -r .state; }
+cscene() { scene "$@"; rm -rf "$tmp/state/land"; }
+
+cscene "$gate"; touch "$tmp/landmerge"
+cland 9 $sha
+check "command: the gate, ready, then the land command, which merges it: merged" says true "done" merged false
+check "  marked ready before the command ran, the label off after" bash -c "grep -q '^pr ready 9$' '$tmp/calls'" && check "  label off" unlabeled
+check "  the command saw the PR, the reviewed head and the branch" test "$(cat "$tmp/landenv")" = "$(printf 'BATCH_LAND_BRANCH=9-batch-2026-01-02-1\nBATCH_LAND_PR=9\nBATCH_LAND_SHA=%s' $sha)"
+check "  its record set aside" test "$(recorded)" = none
+
+cscene "$gate"; echo 7 >"$tmp/landexit"
+cland 9 $sha
+check "an exit BATCH_LAND_EXITS names: held, its next the workflow's" says false merge-main command-merge-main true
+check "  the reason holds its exit, last line and log" grep -q 'the land command exited 7: the last line here (its log: ' "$tmp/out"
+check "  held now" held_now
+check "  and set aside, so the next land runs it again" test "$(recorded)" = none
+cscene "$gate"; echo 9 >"$tmp/landexit"
+cland 9 $sha
+check "an exit it doesn't name: command-failed, stop" says false stop command-failed true
+cscene "$gate"
+cland 9 $sha
+check "exit 0 with the PR not merged: command-failed, stop" says false stop command-failed true
+
+# Room for a slow gate under load: the wait 4 s, the command 10 s, the second call's wait past its end.
+cscene "$gate"; echo 10 >"$tmp/landsleep"; touch "$tmp/landmerge"
+BATCH_LAND_WAIT_S=4 cland 9 $sha
+check "a command still running when the wait ends: 12, wait, not held" says false wait running false
+check "  the label left on" bash -c "! grep -q 'remove-label batch-landing' '$tmp/calls'"
+check "  the PR left ready" bash -c "jq -e '.isDraft == false' '$tmp/ov' >/dev/null"
+check "  the run recorded, still going" test "$(recorded)" = running
+printf '%s\n' "$(view OPEN "$other" BLOCKED false)" >"$tmp/views"; rm -f "$tmp/n"
+BATCH_LAND_WAIT_S=20 cland 9 $sha
+check "asked again, it skips the gate (the head moved) and watches the same run to its merge" says true "done" merged false
+check "  no second ready, no second run" test "$(grep -c '^pr ready 9$' "$tmp/calls")" = 1
+
+cscene "$gate"; echo 6 >"$tmp/landsleep"
+BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
+lp=$!
+sleep 2; kill -TERM $lp; wait $lp; rc=$?
+check "batch-land stopped while the command runs: held, so the command can't merge it" says false stop killed true
+check "  the command left running" test "$(recorded)" = running
+sleep 5
+
+# A run for another head still going: busy, nothing started, held.
+cscene "$gate"; echo 6 >"$tmp/landsleep"
+mkdir -p "$tmp/state/land/9"
+BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd BATCH_LAND_PR=9 python3 -I "$plugin/lib/landrun.py" start 9 "$other" x >/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -e $tmp/landenv ]] && break; sleep 0.5; done
+rm -f "$tmp/landenv"
+cland 9 $sha
+check "a land command still running at another head: pending, held, none started" says false retry pending true
+check "  the reason says so" grep -q 'still runs for #9 at another head' "$tmp/out"
+check "  no second run" test ! -e "$tmp/landenv"
+sleep 7
+
+for bad in "BATCH_LAND_CMD=" "BATCH_LAND_EXITS=7=merge" "BATCH_LAND_EXITS=0=fix" "BATCH_LAND_EXITS=7=fix 7=retry"; do
+    scene "$gate"
+    env BATCH_LAND=command BATCH_LAND_CMD="$tmp/landcmd" "$bad" "$root/batch-land" 9 $sha >"$tmp/out" 2>&1; rc=$?
+    check "command with $bad: usage, before any call" bash -c "[[ $rc == 2 && ! -s '$tmp/calls' ]]"
+done
 
 echo "test land: $checks checks, $failures failures"
 [[ $failures == 0 ]]

@@ -38,7 +38,7 @@ A plugin holds only the folders it uses. See [CLAUDE.md](CLAUDE.md) for adding o
 
 ## Checks
 
-`tests/run.sh` runs `claude plugin validate` on the marketplace and on every plugin, ShellCheck on the scripts, and the offline tests. CI runs the same on every push.
+`tests/run.sh` runs `claude plugin validate` on the marketplace and on every plugin, ShellCheck on the scripts, a Python syntax check, a scan for personal data in what git would publish (`tests/privacy.sh`), and the offline tests. CI runs the same on every push.
 
 ## License
 

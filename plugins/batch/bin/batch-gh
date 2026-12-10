@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # gh, run as the batch's GitHub App when one is set up (the runbook, The batch App), else as the
-# owner's own login. Every script under ci/batch/ calls GitHub through it, and the workflow's agents run it in place of
+# owner's own login. Every script of the plugin's calls GitHub through it, and the workflow's agents run it in place of
 # gh, so a batch spends the App's rate limit (5,000 calls an hour per installation, more on a larger account), not
 # the owner's.
 #
 # An App that is set up but can't give a token stops the call (exit 4) rather than fall back to the owner's quota.
 # BATCH_GH_REAL names the gh to run (default: the first gh on PATH that isn't this file).
 set -uo pipefail
+# Only gh's commands for repositories, never one that could show the App's token or run a shell with it in its
+# environment: auth (auth token), alias and extension (a shell alias, an extension), config, or an alias by name.
+case ${1:-} in
+api | issue | pr | repo | run | label | workflow | release | search | status | help | version | --version | --help | -h | "") ;;
+*) echo "batch-gh: gh $1 isn't one batch-gh runs (only api, issue, pr, repo, run, label, workflow, release, search and status are)" >&2
+   exit 2 ;;
+esac
 here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
 real=${BATCH_GH_REAL:-}
 if [[ -z $real ]]; then

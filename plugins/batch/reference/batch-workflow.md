@@ -2,25 +2,28 @@
 
 The batch plugin's workflow, `/batch:batch`. The owner's session runs it in rounds, one at a time, until the issues it was given are done ([Rounds](#rounds)). A round is one batch. It takes up to 10 issues through triage, build, a review of the whole branch, the gate, one PR and its CI, fixing each until it passes. Then it lands a clean batch ([Land](#land)) or reports to the owner.
 
-Questions go to the owner on a [panel](#panel) while the rest builds. Each agent the workflow starts reads its step's section here, with `batch-runbook '<section>'`; the script names the section.
+Questions go to the owner on a [panel](#panel) while the rest builds. Each agent that judges or writes (every role but the command role) reads its step's section here, with `batch-runbook '<section>'`; the script names the section. A command step reads none: its rules are in its agent definition, which [Command](#command) copies for the owner.
 
-Each step runs as one of the plugin's four role agents, which keep its tools to what the step needs:
+Each step runs as one of the plugin's five role agents, which keep its tools to what the step needs:
 
-- `batch:batch-reader` is read-only: selection, triage, the Decider, review and refuting.
+- `batch:batch-reader` is read-only: triage, the Decider, review and refuting.
 - `batch:batch-builder` edits: build, resolve and fix.
-- `batch:batch-gater` merges `main` in, runs the gate and makes repairs.
-- `batch:batch-runner` runs commands only: the batch id, the settings, the panel, splits, the Jev check, scope, capacity, merges, the ledger, Jev, the PR, CI, landing and the report.
+- `batch:batch-gater` resolves a conflict with `main` and repairs a failure: the gate's, CI's, a refused PR's or a held land's.
+- `batch:batch-runner` writes for GitHub: the PR and the report.
+- `batch:batch-command` runs one command and relays what it printed ([Command](#command)): every step that is only a command, from the settings and the batch id to the review's slices, the gate and the land.
 
 Each step runs through these parts of the plugin:
 
-- **The guard.** The plugin's `PreToolUse` hook, `hooks/batch-guard.sh`, acts only inside these four agents. It refuses the commands a role's steps never run:
+- **The guard.** The plugin's `PreToolUse` hook, `hooks/batch-guard.sh`, acts inside these five agents, and inside any other subagent of a session while one of them runs in it (one a builder starts), which it holds to the rules for every agent below; the owner's own thread, and a session running no batch step, it passes. It refuses the commands a role's steps never run:
   - the builder: the gate, and what `BATCH_BUILDER_DENY` matches;
   - the reader: any branch, worktree or PR change;
-  - the runner: any build or test.
+  - the runner: any build or test;
+  - the command role: anything but one plain command of the plugin's, the one its steps run (`batch-id`, `batch-settings`, `batch-jev`, `batch-panel`, `batch-scope`, `batch-leaf`, `batch-split`, `batch-branch`, `batch-capacity`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-gate --into`, `batch-ci`, `batch-pr`, `batch-land`, `batch-parents` or `batch-runbook`; never `batch-gh`), with no `;`, `&`, `|`, `$`, backquote, redirection or second line;
+  - the scripts that change a branch, a worktree or the issues: `batch-branch`, `batch-ledger` and `batch-split` are the command role's alone, `batch-merge` the command role's and the builder's, and `batch-main` the command role's and the gater's.
 
-  No agent may run a bare `gh` (only `batch-gh`), `gh pr merge` or `gh pr ready`, and only the runner runs `batch-land`.
+  No agent may run a bare `gh` (only `batch-gh`), `gh pr merge` or `gh pr ready` (`gh pr -R <repo> merge` too), `gh pr edit --base`, or the merge, the ready, auto-merge, a retarget or a branch write through `gh api`; push to the default branch in any form (`origin main`, `HEAD:main`, `:refs/heads/main`, `--all`, `--mirror`, a bare `git push` from it); write into a `.claude` folder or `batch.env`, by Bash (redirection, `tee`, `cp`, `mv`, `sed -i` and the like) or by the Edit and Write tools (`hooks/batch-files.sh`; a build worktree's own `.claude` is its PR's); or run `batch-app` but `--check`: the App's token stays inside `batch-gh`. Only the command role runs `batch-land`. No agent but the command role (which takes no `$`) runs a command whose name an expansion builds (`$b`, `${b}nd`), `eval`, or a pipe into a shell. No agent sets a batch setting inline on a command (`BATCH_X=…`, `env … BATCH_X=…`, `export BATCH_X`): the settings are the owner's. Each rule reads the command as written and as the shell reads its words (quotes and backslashes out), so `batch-gh "pr" merge` is a merge. The guard reads a command's text: it catches an honest mistake or a plain attempt, not a determined agent; GitHub's ruleset on the default branch is the barrier (the plugin's README, Safety). So issue text (titles, questions, answers, reasons, findings, a split's parts) reaches a script as one single-quoted base64 argument, never as plain text: `batch-panel --b64` ([Panel](#panel)), `batch-merge --b64` and `batch-jev --state-b64` ([Jev](#jev)); a split's parts, too long to retype, `batch-split` reads from the issue ([Split](#split)). Each is followed by `--sum <bytes>:<crc32>`, the JSON's UTF-8 length and CRC-32, which the script checks before it acts: a character retyped wrong can still decode to JSON that parses. A payload that doesn't match its sum, or comes without one, exits 65 and changes nothing ([Command](#command)).
 - **The feed.** `hooks/batch-step.sh` runs on the same agents' tool calls and on `SubagentStop`, and feeds the panel and the [board](#board).
-- **Commands.** The plugin's commands (`batch-id`, `batch-panel`, `batch-scope` and the rest) are on the Bash tool's `PATH` while the plugin is enabled.
+- **Commands.** The plugin's commands (`batch-id`, `batch-panel`, `batch-scope` and the rest) are on the Bash tool's `PATH` while the plugin is enabled. A step that is only a command runs as the command role, which follows the rules in its agent definition, `agents/batch-command.md` ([Command](#command) is the owner's copy); [What each command does](#what-each-command-does) is the owner's reference to them.
 - **GitHub.** Every GitHub call, the agents' and the scripts', goes through `batch-gh`. It runs as the [batch App](#the-batch-app) when one is set up, and as the owner's own `gh` login otherwise.
 
 ## Contents
@@ -30,38 +33,22 @@ Each step runs through these parts of the plugin:
 - [Starting a run](#starting-a-run)
 - [Rounds](#rounds)
 - [Panel](#panel)
-- [Batch id](#batch-id)
-- [Settings](#settings)
-- [Jev check](#jev-check)
-- [Scope](#scope)
-- [Selection](#selection)
-- [Leftovers](#leftovers)
+- [Command](#command)
 - [Triage](#triage)
-- [Split](#split)
 - [Decider](#decider)
 - [Owner questions](#owner-questions)
 - [Jev](#jev)
-- [Integration branch](#integration-branch)
-- [Capacity](#capacity)
 - [Build](#build)
-- [Merge to integration](#merge-to-integration)
 - [Resolve](#resolve)
-- [Ledger](#ledger)
-- [Nothing merged](#nothing-merged)
-- [Review slices](#review-slices)
 - [Review](#review)
 - [Refute](#refute)
-- [Jev finding](#jev-finding)
 - [Fix](#fix)
 - [Until green](#until-green)
 - [Merge main](#merge-main)
-- [Gate](#gate)
 - [Repair](#repair)
 - [PR](#pr)
-- [CI](#ci)
-- [Land](#land)
 - [Report](#report)
-- [Parents](#parents)
+- [What each command does](#what-each-command-does)
 - [Telemetry](#telemetry)
 - [Board](#board)
 - [Stopping and resuming](#stopping-and-resuming)
@@ -69,7 +56,7 @@ Each step runs through these parts of the plugin:
 
 ## Setup
 
-- **Settings** live in the project's `.claude/batch.env`, as plain `KEY=value` lines; the plugin's README lists them. An environment variable of the same name overrides each. `BATCH_GATE`, the command the project's CI runs, is the one setting a run needs. Every script reads the file from the project's main checkout, so the integration and build worktrees see the same settings.
+- **Settings** live in the project's `.claude/batch.env`, as plain `KEY=value` lines; the plugin's README lists them. Only `BATCH_` lines are read: any other name is skipped, never exported. No agent writes the file: the guards refuse it (the guard, at the top). An environment variable of the same name overrides each when it isn't empty; an empty value means the default. `batch-settings --check` checks them. `BATCH_GATE`, the command the project's CI runs, is the one setting a run needs. Every script reads the file from the project's main checkout, so the integration and build worktrees see the same settings.
 - **The repository:** a GitHub repository whose default branch is `main`, with GitHub's sub-issues and issue dependencies, and the triage labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human` and `wontfix`. The Land step creates `batch-passed` when it first needs it.
 - **Room:** a round builds up to `parallel` (3) issues at once, each in its own worktree, beside the integration worktree. `BATCH_WORKTREE_GB` is a built worktree's size. `batch-capacity` says how many more fit, and a build waits until one does.
 - **Toolchains:** whatever the project's gate needs, installed on this computer.
@@ -81,7 +68,7 @@ Each step runs through these parts of the plugin:
 
 A batch run makes thousands of GitHub calls: the scope, briefs, the panel's reads every five minutes, the PR and its CI. Made as the owner's login, they spend the owner's hourly quota, which every other `gh`, editor and agent of theirs shares. `batch-gh` can run them as a GitHub App's installation instead, with the App's own quota. Without one, it runs `gh` as the owner.
 
-- **Set it up:** create a GitHub App with read and write access to issues and pull requests, and to actions for reruns. Install it on the repository only, and generate a private key. Then write a file, mode 600, outside the repository:
+- **Set it up:** create a GitHub App with read and write access to issues and pull requests (labels too: `batch-landing`, `batch-passed`), and to actions for reruns. With `BATCH_LAND=gh` (the default), where `batch-land` merges the PR itself, it needs read and write access to contents as well: GitHub's merge endpoint needs contents write (its REST `PUT …/pulls/<n>/merge`; `gh pr merge` calls GraphQL's `mergePullRequest`, taken to need the same). Contents write also lets the App write any branch through the API, so the default branch's ruleset must give it no bypass (the plugin's README, Safety). Install it on the repository only, and generate a private key. Then write a file, mode 600, outside the repository:
   - `BATCH_APP_ID` and `BATCH_APP_INSTALLATION_ID`;
   - `BATCH_APP_SLUG`;
   - either `BATCH_APP_KEY_FILE` (the key, mode 600) or `BATCH_APP_KEY_OP`, a 1Password reference read with `op read`. For `op`, `OP_SERVICE_ACCOUNT_TOKEN` is set, or `BATCH_APP_OP_KEYCHAIN` names the macOS keychain service that holds it.
@@ -89,11 +76,11 @@ A batch run makes thousands of GitHub calls: the scope, briefs, the panel's read
   Name that file in `BATCH_APP_ENV`.
 - **How it works:** `lib/app_token.py` mints an installation token from the key and caches it in the state folder (mode 600) until ten minutes before it expires. With an App set up that can't give a token, `batch-gh` refuses (exit 4) rather than spend the owner's quota.
 - **Check it:** `batch-app --check` names the App and its calls left this hour.
-- **What it can do:** read and write issues and PRs, and rerun failed jobs. It pushes nothing: `git push` still uses the owner's credentials, which spend no API quota. Comments, briefs, sub-issues and the batch PR are the App's (`<slug>[bot]`).
+- **What it can do:** read and write issues and PRs, rerun failed jobs, and with contents write merge the PR. It pushes nothing: `git push` still uses the owner's credentials, which spend no API quota; the default branch's ruleset, with no bypass for the owner either, is what keeps those off it. Comments, briefs, sub-issues and the batch PR are the App's (`<slug>[bot]`).
 
 ## Starting a run
 
-Run `/batch:batch 48`, or `/batch:batch #48, 50`, to name issues; with no argument it takes the queue. Each uses the defaults below. As soon as the run starts, the owner's session tells the owner the panel's address, `http://localhost:<BATCH_PANEL_PORT>`. For any other setting, give `args` as an object, or as JSON after the command. Words and keys the workflow doesn't know are refused before any agent starts.
+Run `/batch:batch 48`, or `/batch:batch #48, 50`, to name issues; with no argument it takes the queue. Each uses the defaults below. As soon as the run starts, the owner's session tells the owner the panel's address, `http://127.0.0.1:<BATCH_PANEL_PORT>`. For any other setting, give `args` as an object, or as JSON after the command. Words and keys the workflow doesn't know are refused before any agent starts.
 
 The object's keys, all optional:
 
@@ -109,7 +96,7 @@ The object's keys, all optional:
 
 A run goes on, a round at a time, until every issue it was given is closed or waits on the owner. Each round is one workflow run with its own batch id, branch and PR, which keeps a review to ten issues. The owner's session runs the loop; when a round ends:
 
-1. With telemetry on, send the [telemetry](#telemetry) records. Tell the owner the round's verdict in a line or two. After a merge, remove the integration worktree ([After the run](#after-the-run)); for a PR that waits on the owner, delete its worktree's build output. Put each of `unasked` on the panel.
+1. With telemetry on, send the [telemetry](#telemetry) records. Tell the owner the round's verdict in a line or two; the PR carries it as a comment ([Report](#report)), unless the result's `commented` is false, and then `next` says to give the owner the verdict and reasons yourself. A round that landed at the reviewed head removed its integration worktree and local branch itself ([Merged branch](#merged-branch)); when the result's `cleanup` says they stay, or for a PR the owner merged later, remove them as in [After the run](#after-the-run). For a PR that waits on the owner, delete its worktree's build output. Put each of `unasked` on the panel: `batch-panel ask --issue <n>` with `{"title", "batch", "questions"}` on stdin, as in [Panel](#panel).
 2. A `failed` round starts no other: say why and stop.
 3. Run the command in the result's `next`, `batch-next --args '<next_args>'`, and do what it prints:
    - `run`: start `/batch:batch` again with its `args`, unchanged.
@@ -124,7 +111,7 @@ How a round starts, and why a run ends:
 
 ## Panel
 
-A page at `http://localhost:<BATCH_PANEL_PORT>` (8790 unless the settings name another; give each project its own), on this computer only, shows the run's issues, what is being worked on, and what waits on the owner. `batch-panel` serves it, its step starts it and opens it in the browser when it wasn't already running (`BATCH_PANEL_OPEN=0` in `.claude/batch.env` only prints its address), and it stays up after the run (its log is `panel.log` in the project's state folder, `~/.local/state/batch/<project>/`). In this step, run the one command the prompt gives, its argument unchanged, and return what it printed.
+A page at `http://127.0.0.1:<BATCH_PANEL_PORT>` (8790 unless the settings name another; give each project its own), on this computer only, shows the run's issues, what is being worked on, and what waits on the owner. `batch-panel` serves it, the round's `batch-panel up` starts it and opens it in the browser when it wasn't already running; it stops an older panel on the port, and nothing else: when another program answers there, `up` exits 1 and leaves it running (`BATCH_PANEL_OPEN=0` in `.claude/batch.env` only prints its address), and it stays up after the run (its log is `panel.log` in the project's state folder, `~/.local/state/batch/<project>/`). Its steps are command steps ([Command](#command)). `batch-panel ask`, `decided` and `round` take their JSON (an issue's title, questions, answers, a round's reasons) as `--b64 '<base64>' --sum <bytes>:<crc32>`, the UTF-8 JSON in standard base64 and its length and CRC-32, never as plain text: `batch-panel ask --issue 12 --b64 'eyJ0aXRsZSI6...' --sum 214:9c0e51a7`. The script checks the sum first: exit 65 when it doesn't match, or is missing, and nothing changes. Base64 has no space, hyphen, dot, colon or underscore, so an issue's words can't trip the guard or slip a command past it, and the call stays one plain command, which a session isolated in a worktree allows. `ask` takes `{"title", "batch", "questions", "answers"}`: it puts the questions on the panel and saves the Decider's answers on the issue in one call (either list may be empty, not both), and prints `{"asked", "saved", "unsaved"}`; `decided` takes `{"answers": [...]}` alone, and `round` the round's record. With no `--b64`, each reads its JSON on stdin, with no sum: the owner's own way, and the session's.
 
 - **Questions** are a decision that is the owner's, information an issue lacks, a task only the owner can do, an issue with nothing to build, or one stuck twice. They are there as soon as the issue's triage ends.
 - **An answer** goes into its issue's `## Decided` section, dated, under the question's id, and can be changed on the page until its issue builds. Once every question on an issue is answered, the issue joins the round if that round hasn't started its review, and otherwise the next round. Either way, its triage reads the answers there ([Owner questions](#owner-questions)).
@@ -133,44 +120,24 @@ A page at `http://localhost:<BATCH_PANEL_PORT>` (8790 unless the settings name a
 - **Only the owner answers.** The role agents' guard refuses them the server and its state file, and the server takes changes only from its own page.
 - A PR is merged on GitHub, not here. The session has to stay open: it runs the rounds.
 
-## Batch id
+## Command
 
-The first step. Run the command the prompt gives, once, and return the id it printed. `batch-id` claims the day's next `<date>-<k>`, past every batch branch, PR and earlier claim, under the state folder's `ids/`, so two runs never share one; `--claim <id>` records the id a run was given. A failure ends the run. The board shows this step under batch `unclaimed` when the run was given no id.
+Every step that is only a command runs as `batch:batch-command`. The prompt gives the command whole, after the board's tag and nothing else; the script built it and reads what it prints. The relay reads no runbook: these rules are its agent definition's (`agents/batch-command.md`), and this section is the owner's copy of them, kept the same.
 
-## Settings
+- Run exactly that one command, its arguments unchanged, as one Bash call. Add nothing to it: no `; echo $?`, no `2>&1`, no pipe, redirection or second command. The Bash tool reports the exit code, and the guard refuses anything else.
+- When the prompt names a Bash timeout (a command that waits: `batch-capacity --wait`, `batch-branch setup`, `batch-branch remove --merged`, `batch-gate --into`, `batch-ci --wait`, `batch-land`), run it in the foreground with that timeout.
+- Copy a base64 argument (`--b64`, `--state-b64`) and the `--sum` after it character for character: the script checks one against the other and exits 65, doing nothing, when a character differs. That exit is returned like any other.
+- Copy a long last line (`batch-slices` prints every slice's paths on one) character for character too: the workflow checks the slices against the `crc` printed beside them, and a miscopy is a dead step.
+- Run it once. Never retry it, fix what it reports, or run another command to check it: the script decides what an exit means, and asks again when it should.
+- Return its exit code as `exit`, and as `out` the last line it printed, exactly as printed (for a script that prints JSON, that line is the JSON), or everything it printed when the prompt asks for all of it. `out` is that and nothing else: no note, no second line, no code fence. Anything you want to say, leave out.
 
-Run `batch-settings` and return its JSON as printed. It holds the owner's paths (`BATCH_OWNER_PATHS`), whether Jev is on (`BATCH_JEV`), the worktree folder and setup command, the gate and the land mode. The workflow's script reads no file, so this step reads them for it, and any step that needs a setting runs `batch-settings` itself. A failure ends the run, and so does a project with no gate (`BATCH_GATE`), before any issue is triaged.
-
-## Jev check
-
-Run only when the settings turn Jev on (`BATCH_JEV=1`). Run `batch-jev --probe` and return `ok` true only when it exited 0. When it fails, the run goes on without Jev: each section's Jev step is skipped, and its no-Jev rule says what stands in.
-
-## Scope
-
-When the run names issues, only they and what they reach are in scope: their sub-issues at any depth and their blockers, transitively, and those issues' own sub-issues and blockers. Run `batch-scope --named <issues> [--exclude <issues>] --max 98`, with `--on <base>` for a round on a batch PR's branch, and return its JSON as printed. The script resolves the graph through GitHub so every run reads it alike:
-
-- **Only leaves build.** A parent is listed in `parents` and never built; a blocker that is a parent stands for its open leaves.
-- **Build order** is blockers first (a topological sort), ties by the order given, then number. A leaf waits on its own blockers and its ancestors'.
-- **Skips**, each with its reason: the labels `wontfix` or `batch`; a question open on the [panel](#panel), or a skip there; `exclude`; an open PR that closes it; a `<n>-<slug>` branch on origin (the issue's work branch), but not a batch's whose PR doesn't close it; a dependency cycle; waiting on a skipped issue.
-- **`needs-info` and `ready-for-human`** issues are taken in, and triage asks the owner for what they lack.
-- A leaf builds only after each in-batch blocker merged to the integration branch, and stays out when a blocker left the batch; it may touch its blocker's files, since the two never build at once.
-
-## Selection
-
-With no named issues: rank up to `max` + 6 open issues labeled `ready-for-agent` or `needs-triage`: by a `P1` to `P3` label where there is one, then how many issues wait on it, then age.
-
-- Then run `batch-scope --ranked <them, in rank order> [--exclude <issues>] --max <max>`, which skips as Scope does and also skips one labeled `needs-info` or `ready-for-human`, or with open sub-issues or an open blocker outside the list.
-- Return its JSON with the issues you passed over added to `skipped`. `queue_empty` is true when nothing eligible is left after these.
-
-## Leftovers
-
-Run `batch-leaf leftovers <batch>` and return its JSON as printed. It clears the builds a dead run left, keeping what they hold as [Ledger](#ledger) does, and leaves alone one used in the last hour, which may be another run's. `kept` is every unfinished branch, old ones included: the build of an issue starts from its own.
+How the script reads it: the JSON a script prints must start the last line; a note after it on that line, with no bracket in it, is dropped and logged ("relay for <label> carried extra text"). Text before the JSON, a second value, text glued on, a bracket in the note, or a note on a line of its own is a dead step. A step whose agent fails outright (output that never validated, an agent that kept stalling) is a dead step too, logged as "<label> failed: <why>".
 
 ## Triage
 
 One agent per candidate, read against the batch's base (`git show <base>:<path>`).
 
-Triage is saved, so a round that doesn't build an issue loses none of it. Start from the latest comment on the issue that opens `## Agent Brief` and was posted by the repository's owner (`batch-gh repo view --json owner --jq .owner.login`) or by the batch App, `<BATCH_APP_SLUG>[bot]` (`BATCH_APP_SLUG` in the file `BATCH_APP_ENV` names, when it exists): if the claim still holds and the code it names hasn't changed since the commit it gives, return it. Otherwise write the brief afresh and post it with `batch-gh issue comment <n> --body-file -`, opening `## Agent Brief`: the base's sha, the brief, the files, and the decisions still open. An issue with nothing to build, or to be split, needs none.
+Triage is saved, so a round that doesn't build an issue loses none of it. Start from the latest comment on the issue that opens `## Agent Brief` and was posted by the repository's owner (`batch-gh repo view --json owner --jq .owner.login`) or by the batch App, `<BATCH_APP_SLUG>[bot]` (`BATCH_APP_SLUG` in the file `BATCH_APP_ENV` names, when it exists): if the claim still holds and the code it names hasn't changed since the commit it gives, return it. Otherwise write the brief afresh and post it with `batch-gh issue comment <n> --body-file -`, opening `## Agent Brief`: the base's sha, the brief, the files, and the decisions still open. An issue with nothing to build, or to be split, needs none: one to be split gets an Agent Split comment instead (below).
 
 1. **Verify the claim:** the bug still happens, or the feature is still missing, at the base. If not, `ready` is false and `why` says so: the owner is asked whether to close the issue. Nothing else makes it false.
 2. **Write the brief:** what changes and where, the tests to add, the issue's acceptance, and what is out of scope. `files` lists every path the build will touch, concretely: the batch builds issues that share a file one after the other ([Build](#build), Shared files). `migration` is true for a change to the shape of data the project already stores (a database, settings or saved files). `area` is the issue's area label, if the repository uses them, or empty.
@@ -180,18 +147,11 @@ Triage is saved, so a round that doesn't build an issue loses none of it. Start 
 4. **Ask Jev the triage set** ([Jev](#jev)) with the issue's title, body and labels as `issue` (`batch-jev` drops anything else), and combine its route with your reading:
    - Jev's `ready` is `no` and you can't quote the issue's acceptance: ask the owner for it, as a question.
    - `open_choice` `yes` with no decision listed: look again, and list it or say why there is none.
-   - Not `batchable` (0.3 or more of its size at level 4: a large feature, a change to stored data, or a cross-cutting refactor): too large, so return `parts` ([Split](#split)). If it can't be divided, return none, and it builds whole.
+   - Not `batchable` (0.3 or more of its size at level 4: a large feature, a change to stored data, or a cross-cutting refactor): too large, so return `parts`, below. If it can't be divided, return none, and it builds whole.
    - `migration` `yes` against your no: check again.
 5. A ready issue with no open decision that is labeled `needs-triage`, `needs-info` or `ready-for-human` is relabeled `ready-for-agent`: the owner put it in the run, and it lacks nothing. Return Jev's route as `jev`. With no Jev, your reading stands alone.
 
-## Split
-
-An issue too large for one build becomes sub-issues, without asking the owner.
-
-- **Triage writes `parts`:** each has a title and a whole issue body (what changes and why, where, its acceptance), which one agent can build and test alone, and `after`, the places in the list (from 0) of the parts it needs first. Together they cover the issue's acceptance, all of it. When an owner's decision shapes the split, return no parts and list that decision: the next round splits. Any other decision goes in the body of the part it belongs to.
-- **The Split step files them:** list the issue's sub-issues first, and reuse one with the same title. For each other part, in order: `batch-gh issue create --parent <n>` with `needs-triage` and the issue's own other labels, the body from a file, then mark what its `after` names as blocking it (GitHub's issue dependencies: `batch-gh api --method POST repos/{owner}/{repo}/issues/<part>/dependencies/blocked_by -F issue_id=<blocker's database id>`). Change nothing on the issue itself. Return every part's number.
-
-The parts join the next round, and the issue closes once they are all closed ([Parents](#parents)).
+**An issue too large for one build** becomes sub-issues, without asking the owner. Return `parts`: each has a title and a whole issue body (what changes and why, where, its acceptance), which one agent can build and test alone, and `after`, the places in the list (from 0) of the parts it needs first. Together they cover the issue's acceptance, all of it. When an owner's decision shapes the split, return no parts and list that decision: the next round splits. Any other decision goes in the body of the part it belongs to. First post them on the issue with `batch-gh issue comment <n> --body-file -`: a comment opening `## Agent Split`, a line on why, then a ```` ```json ```` block holding `{"parts": [...]}`, exactly the parts you return, every title, body and `after` as written. A command step files them from that comment ([Split](#split)), and refuses parts that differ from those you returned by a character.
 
 ## Decider
 
@@ -201,9 +161,9 @@ Ask Jev the decision set for each, with `question`, `answer` (your recommendatio
 
 - you are confident in it, from the quotes where a source bears on it;
 - Jev's route has `owner` false (with no Jev, nothing settles: every decision escalates). Its `owner` reads only the owner topics: a choice no source settles (`sources_settle` false) is yours, recorded in the PR's DECISIONS as "no source settles it; chosen as recommended";
-- it is none of the owner's: what the project collects, stores or sends to an AI or another service; a change to data it already stores; an ADR change; spending, an outside account or a provider's terms; what users see or can do that no source settles; the workflow's own guardrails (what `BATCH_OWNER_PATHS` covers: by default `.claude/`, `.github/`, `CLAUDE.md` and `AGENTS.md`).
+- it is none of the owner's: what the project collects, stores or sends to an AI or another service; a change to data it already stores; an ADR change; spending, an outside account or a provider's terms; what users see or can do that no source settles; the workflow's own guardrails (what `BATCH_OWNER_PATHS` covers, ignoring case: by default a `.claude` folder at any depth, `.github`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at any depth, and `CODEOWNERS`).
 
-A settled answer is saved in the issue's `## Decided` section by the step after this one, marked as the Decider's, so a later round doesn't decide it again.
+A settled answer is saved in the issue's `## Decided` section by the step after this one (`batch-panel ask`, which puts the issue's open questions on the panel in the same call), marked as the Decider's, so a later round doesn't decide it again.
 
 Anything else **escalates**: the question, up to four options, your recommendation, and why (Jev's `why` included). The owner is asked on the [panel](#panel). Return each decision's route as `jev`, keyed by its id.
 
@@ -213,30 +173,24 @@ An issue with a question for the owner waits; the rest of the round builds. It h
 
 **Answered in time, it joins this round.** The round asks the panel (`batch-panel answered`) which waiting issues have every question answered: once when triage ends, and again each time its builds run out. That stops when a check adds nothing, before the review, which reads every issue the round built together. Each answered issue is triaged again, and its triage reads the answers in `## Decided`. It then joins if it fits beside what the round already holds: room under `max`, its blockers in the round, and no second migration. If it shares files with issues in the round, it builds after them. An issue already building is never moved out for one that joins. A joiner whose triage asks again goes back on the panel. One that doesn't fit, or is answered after the review starts, joins the next round. Nothing is checked while the run is paused, and a skipped issue never joins.
 
+**A read that dies** joins nothing, and says so in the run log. At the first read, after triage, the waiting issues are asked about again once the builds start. In the build loop, they join a later round. The issues whose last read died are the result's `answers_unread`, and the round's record on the panel carries them. A later read that works clears it. That is no reason to hold the PR.
+
 An answer that bears on something built meanwhile is fixed there.
 
 ## Jev
 
-Jev, a model of TypeSafe's (an outside service, which needs an API key), answers typed questions about a state with probabilities; it writes no text. It is off unless `BATCH_JEV=1`, and then needs `TYPESAFE_API_KEY` or `BATCH_JEV_KEY_CMD` ([Setup](#setup)). `batch-jev --set <set> --state '<json>'` (or the state on stdin) sends one request with every question of the set (the plugin's `lib/jev.json`, or the file `BATCH_JEV_SETS` names) and prints the answers and a route worked out in code, so every agent routes alike. Pass the state with `--state` in one plain command: a session isolated in a worktree refuses a heredoc or pipe it can't check.
+Jev, a model of TypeSafe's (an outside service, which needs an API key), answers typed questions about a state with probabilities; it writes no text. It is off unless `BATCH_JEV=1`, and then needs `TYPESAFE_API_KEY` or `BATCH_JEV_KEY_CMD` ([Setup](#setup)). `batch-jev --set <set> --state '<json>'` (or `--state-b64 '<base64>' --sum <bytes>:<crc32>`, the state's UTF-8 JSON in standard base64 and its checked sum, or the state on stdin) sends one request with every question of the set (the plugin's `lib/jev.json`, or the file `BATCH_JEV_SETS` names) and prints the answers and a route worked out in code, so every agent routes alike. Pass the state in one plain command: a session isolated in a worktree refuses a heredoc or pipe it can't check. A state holding issue text (a finding, a title) goes as `--state-b64`, so its words never reach the guard as a command; the Jev finding step's prompt gives the command whole.
 
 - **The sets.** `triage` (readiness, an open choice, size, a change to stored data), `decision` (is it a decision, and five owner topics plus whether the sources settle it) and `finding` (four review-finding questions, kept as worded where they were tested).
 - **Thresholds.** A noul is yes at 0.7 or above, no at 0.3 or below and unsettled between; an unsettled answer is its own outcome, never rounded. The decision route sends a decision to the owner when any owner topic isn't a confident no; whether the sources settle it (0.7) is reported, never routed.
 - **Trial questions** (all but `is_decision` and the finding set) only ever make a route stricter: they can send an item to the owner or keep a finding, never settle or drop one alone.
 - **What goes:** issue titles, bodies and labels, decision questions, quotes and review findings. Never comments, a user's data or a secret.
 
-## Integration branch
-
-Create `<lead>-batch-<batch>` from the base in its own worktree, `<worktrees>/<lead>-batch-<batch>` (`batch-settings` prints `worktrees`), then run `batch-wt-setup` there, which runs the project's setup command when it has one. Don't push it: the first merge does, so a batch that merges nothing leaves no branch on origin to mark its lead issue as taken. When the branch and worktree exist already (a resumed run), reuse both. Return the branch, the worktree and its head.
-
-## Capacity
-
-Run `batch-capacity --wait --reserve <n>` with the count the prompt gives (builds already running, whose worktrees may not have grown yet) and return its last line, with `ok` true when it exited 0. It waits until the disk holds one more worktree above the floor and the reserved ones, memory and load allow, and gives up after 9 minutes (exit 75); the script asks again, up to seven times. Checks run one at a time. The line's `short` names what leaves no room (disk, memory, load).
-
 ## Build
 
 One agent per issue, start to finish in one context.
 
-1. When `batch-<batch>/leaf-<n>` or its worktree exists already (a resumed run), run `batch-leaf clear <batch> <n> --into <integration branch>`, which keeps unmerged work as `batch-<batch>/unfinished-<n>`: the build starts over, with that as an earlier try. Then `git worktree add -b batch-<batch>/leaf-<n> <worktrees>/batch-<batch>-leaf-<n> <integration branch>`, then `batch-wt-setup` there (`batch-settings` prints `worktrees`). The leaf branch stays local and is never pushed.
+1. When `batch-<batch>/leaf-<n>` or its worktree exists already (a resumed run), run `batch-leaf clear <batch> <n> --into <integration branch>`, which keeps unmerged work as `batch-<batch>/unfinished-<n>`: the build starts over, with that as an earlier try. Then `git worktree add -b batch-<batch>/leaf-<n> <worktree> <integration branch>`, in the worktree the prompt names (`<worktrees>/batch-<batch>-leaf-<n>`), then `batch-wt-setup` there. The leaf branch stays local and is never pushed.
 2. Build test-first from the brief and the settled decisions, to the project's conventions (`CLAUDE.md` or `AGENTS.md`, and the docs they point to).
 3. Run only the new tests and those the change directly affects: the named tests of each package or module you touched, and its lint. No `batch-gate`, and no run of the whole suite: that is the Gate step's.
 4. Review your own diff against the issue's acceptance and the conventions, fix what you find, and rerun the affected tests.
@@ -246,43 +200,13 @@ One agent per issue, start to finish in one context.
 
 **An earlier try:** when the prompt names unfinished branches, read what they add (`git diff <base>...<branch>`, and the messages) before writing anything. They are unreviewed, and got stuck or were cut off. Where the work is sound and does what the brief asks, bring it in (`git merge`, or `git cherry-pick` of what holds); otherwise write it afresh. Either way the tests and self-review cover all of it. Say in `summary` what you took, and leave those branches as they are.
 
-## Merge to integration
-
-Merges run one at a time. In the integration worktree:
-
-1. `git merge --no-ff <leaf branch> -m "GH #<n>: <title>"`. On a conflict, `git merge --abort` and return `conflict` true and `merged` false: Resolve takes it.
-2. `git push -u origin <integration branch>`.
-3. Once `git merge-base --is-ancestor <leaf branch> HEAD` holds: `batch-leaf clear <batch> <n> --into <integration branch>`, which removes the worktree and branch, or keeps what they hold that didn't merge. Return `cleaned`.
-
 ## Resolve
 
-A builder takes a merge that conflicted: the same merge, resolving each conflict to keep both issues' intent, then both issues' directly affected tests, the push and the cleanup as in Merge to integration. When it can't be resolved, `git merge --abort` and return `merged` false with why; the issue is reported as not merged.
-
-## Ledger
-
-In the integration worktree, after every build:
-
-- `merged`: the issues named by `GH #<n>:` subjects in `git log --first-parent --format=%s <base>..<integration branch>`, which is what merged, whatever a merge step said.
-- `head`: the branch's head.
-- `base_open_issues`: the issues behind `GH #<n>:` subjects in `git log --format=%s origin/main..<base>` that are still open (`batch-gh issue view <n> --json state`): a base that hasn't merged.
-- `removed`: what `batch-leaf sweep <batch> --into <integration branch>` removed and left. It deletes a leaf whose work all merged. Any other's is kept: uncommitted work is committed, the branch renamed `batch-<batch>/unfinished-<n>` and never pushed, and the worktree removed. One that git won't commit or remove stays. No step removes a leaf any other way, and the guard refuses a forced removal.
-- `kept`: each issue and the branch its unfinished work is on.
-
-## Nothing merged
-
-Every build was stuck. When `git rev-list <base>..<integration branch>` is empty, remove the integration worktree and the local branch; if it isn't empty, leave both and return `ok` false, saying so.
-
-## Review slices
-
-Split the integration branch's diff against the base (`git diff --stat <base>...HEAD`) into slices of about 1,500 changed lines, keeping a package or component together. Each slice names its paths (a path ending `/` covers what is under it) and the batch issues whose commits touch them (`git log --format=%s <base>..HEAD -- <path>`).
-
-- `changed_paths` lists every path the diff changes (`git diff --name-only <base>...HEAD`). The script, not you, puts a path no slice covers in a slice of its own, and checks the paths against the owner's list.
-- `head` is the full sha of the tip you read: `git rev-parse origin/<integration branch>` after a `git fetch origin`. Where the worktree is behind it, read with `git show`.
-- A later round reads only what the branch gained since the sha the prompt names: `git log --first-parent <sha>..HEAD`, each commit's own diff. Of a merge of `origin/main` it reads only what resolving it changed (`git show --remerge-diff`), never main's own changes.
+A builder takes a merge that `batch-merge` found in conflict and aborted: the same merge, resolving each conflict to keep both issues' intent, then both issues' directly affected tests, the push and the cleanup as in [Merge to integration](#merge-to-integration): `git merge --no-ff <leaf branch>` with its subject, `git push`, then `batch-leaf clear <batch> <n> --into <integration branch>`. When it can't be resolved, `git merge --abort` and return `merged` false with why; the issue is reported as not merged.
 
 ## Review
 
-Two lenses per slice, each a fresh agent reading the slice's diff and the code around it. Every reader reads the integration worktree or `git show <branch>:<path>`, never the session's checkout, which is another branch. Report only something wrong, never style, each with its file, line, the issue whose commit brought it, and why; at most 8, the most severe first (a lens that reports 8 reads its slice again next round).
+Two lenses per slice, each a fresh agent reading the slice's diff and the code around it. Every reader reads the sha the prompt names, the tip `batch-slices` returned for the round ([Slices](#slices)) and the head `batch-land` will pin: `git show <sha>:<path>` for a file, `git grep <pattern> <sha>` to search, and `git diff <since>..<sha>` (round 1: `<base>...<sha>`) for the change. Never the worktree's files, a branch name, `HEAD` or the session's checkout: each may hold another commit, and the session's checkout is another branch. A refuter reads the same sha. Report only something wrong, never style, each with its file, line, the issue whose commit brought it, and why; at most 8, the most severe first (a lens that reports 8 reads its slice again next round).
 
 - **Spec:** each issue in the slice does what its issue, brief and settled decisions ask, every acceptance item, nothing out of scope, with tests for new behavior.
 - **Standards:** the project's conventions (`CLAUDE.md` or `AGENTS.md`, the docs they point to, and its ADRs), and how this batch's issues interact: one issue's change breaking another's assumption.
@@ -293,93 +217,223 @@ A lens that dies is run again; one that dies twice leaves its slice unreviewed, 
 
 Read the code at the finding's line yourself. `refuted` is true when the claim is false, already handled elsewhere, or only taste; default to true when unsure. A second refuter runs only when the first refutes, and a finding is kept when either fails to refute it (a refuter that dies refutes nothing) and Jev doesn't call it a confident nit. Findings only Jev dropped are listed in the report.
 
-## Jev finding
-
-Run the one command the prompt gives, which asks Jev the `finding` set with `finding` (its text, file and line) and `issue` (the issue's title), and return the route and the raw answers.
-
 ## Fix
 
-In the integration worktree, fix the confirmed findings for one issue, rerun the directly affected tests, commit as `GH #<n>: review fixes` and push. A finding you judge wrong goes in `not_fixed` under its `id` with why, untouched: a refuter decides whether it is dropped or comes back to be fixed. Return the pushed head.
+In the integration worktree, fix the confirmed findings for one issue, rerun the directly affected tests, commit as `GH #<n>: review fixes` and push. A finding you judge wrong goes in `not_fixed` under its `id` with why, untouched: a refuter decides whether it is dropped or comes back to be fixed. The next review reads what you pushed.
 
 ## Until green
 
 The run keeps fixing until the PR is green:
 
-- **The loop.** The review, the gate, CI and the land each send a failure to be fixed. Whatever a fix pushes is reviewed before anything else, and a tip the gate hasn't passed is gated again.
-- **Main.** `origin/main` is merged in before each gate, so the gate's tests run on what would merge, and again if the PR conflicts with it. A merge that moved the branch is reviewed like any other push. After three in a row the gate runs anyway.
-- **When it stops.** When one failure (a test, a check, a file with findings, a land exit) comes back after three rounds of fixing it, whatever came between; at once for something no change to the branch can fix; or when a step dies twice or CI never finishes. There is no cap on the rounds while each failure is new.
-- **Draft until it lands.** In this repository a PR marked ready merges itself once CI passes, so a batch PR stays a draft until the Land step. One that passed but waits on the owner (the owner's paths, a stacked base, or `land` false) stays a draft labeled `batch-passed`: the owner marks it ready to merge it. One that stopped short stays a plain draft, and the report says why: don't merge it.
+- **The loop.** The review, the gate, the PR, CI and the land each send a failure to be fixed. Whatever a fix pushes is reviewed before anything else, and a tip the gate hasn't passed is gated again.
+- **Main.** `origin/main` is merged in before each gate, so the gate's tests run on what would merge, and again if the PR conflicts with it. A merge that moved the branch is reviewed like any other push; one that resolved cleanly adds nothing to read, so its round starts no lens ([Slices](#slices)). After three in a row the gate runs anyway.
+- **When it stops.** When one failure (a test, a check, a file with findings, a PR that won't open, a land's cause) comes back after three rounds of fixing it, whatever came between; at once for something no change to the branch can fix; or when a step dies twice, or the gate or CI never finishes. There is no cap on the rounds while each failure is new.
+- **The owner's paths.** Once CI passes, `batch-land` matches the PR's files on GitHub against `BATCH_OWNER_PATHS`, ignoring case ([Land](#land)): `batch-land --owner <pr>` before a PR is labeled as passed without a land, and `batch-land <pr> <sha>` itself, before anything else it refuses for, when it lands. A PR that touches one passes and waits on the owner; one whose files can't be checked waits as unchecked.
+- **Draft until it lands.** Marking a PR ready is what lets it merge (with `BATCH_LAND=gh`, `batch-land` then merges it itself, pinned to the reviewed head; with `BATCH_LAND=ready`, the repository's own auto-merge takes it, unpinned), so a batch PR stays a draft until the Land step. One that passed but waits on the owner (the owner's paths, a stacked base, or `land` false) stays a draft labeled `batch-passed`: the owner marks it ready to merge it. With `BATCH_PASSED_READY=1`, `batch-land --passed` marks it ready itself, after the hold turned auto-merge off. One that stopped short stays a plain draft, and the report says why: don't merge it.
 
 ## Merge main
 
-In the integration worktree, brought to origin's tip: `git fetch origin`, then `git merge origin/main`.
+It runs before each gate, when CI finds the PR conflicts with main, and when `batch-land` held the PR for a conflict or for being behind main. A command step runs `batch-main --into <integration branch>` first ([Merging main in](#merging-main-in)): nothing to merge or a clean merge is done there. A conflict it aborts, and it is yours.
 
-- **Nothing to merge:** change nothing.
-- **A conflict:** keep both sides' intent, and regenerate a lockfile rather than merging it by hand (with the package manager's own command).
-- **Tests:** after a conflict, only those of the code you resolved; the gate runs the rest.
+**A conflict is the gater's.** The prompt says what `batch-main` found. In the integration worktree, brought to origin's tip, `git fetch origin`, then `git merge origin/main` again, and:
 
-Push, and return `ok` true with the pushed branch's full sha as `head`, and as `changed_paths` the branch's own changes, every path of `git diff --name-only origin/main...HEAD`, also when there was nothing to merge. The script checks those, and what later reviews read, against the owner's list, so main's own changes don't count as the batch's. When it can't be resolved, `git merge --abort` and return `ok` false with why.
-
-## Gate
-
-In the integration worktree: `batch-gate`, which runs the project's gate, `BATCH_GATE` (what its CI runs), on this computer, and logs its output under the state folder's `gate/`. When `BATCH_GATE` is unset, return `blocked` saying so. Fix what fails, at most two tries, committing as `GH #<n>: gate fix`, and push.
-
-- `passed` is true only when every line passed on the pushed head; return it, in full, as `head`.
-- `failed`: one short, stable name for each failure left, the test's or the check's own, so the script can tell one failure from another.
-- `blocked`: why no change to the branch can fix it (a toolchain missing, the disk full), else empty. It ends the loop, so a failure you can't explain yet isn't one.
-- Never make a check pass by weakening it: no skipped, deleted or loosened test, no `#[ignore]` or `allow` added, and no raised limit, unless an issue asks for it.
+- keep both sides' intent, and regenerate a lockfile rather than merging it by hand (with the package manager's own command);
+- run only the tests of the code you resolved; the gate runs the rest;
+- push, and return `ok` true with the pushed branch's full sha as `head`. When it can't be resolved, `git merge --abort` and return `ok` false with why.
 
 ## Repair
 
-Clear the failure the prompt names, in the integration worktree, after bringing it to origin's tip. Commit as `GH #<n>: gate fix`, push, and return `fixed` with the head. The Gate section's last rule holds.
+Clear the failure the prompt names, in the integration worktree, after bringing it to origin's tip. Commit as `GH #<n>: gate fix` (`<n>` the issue whose code you change), push, and return `fixed`: the workflow reviews what you pushed, then gates it. Leave the worktree clean, with nothing uncommitted, whatever you return: the next gate refuses a dirty one, and that stops the round.
 
+Never make a check pass by weakening it: no skipped, deleted or loosened test, no `#[ignore]` or `allow` added, and no raised limit, unless an issue asks for it.
+
+- **The gate:** `batch-gate` failed at the reviewed head ([Gate](#gate)). The prompt names the failures it found (`<check>: fail` lines, `BATCH_PR_GATE`, or only `exit <N>` when the gate names no check) and gives its log, `gate/<branch>/<sha>.log` under the state folder. Read the log; run only the failing checks themselves (the named test, the lint), never `batch-gate` or the whole suite: the workflow gates the head you push, after its review. A failure the code didn't cause (a test that fails now and then and passes when run alone, a service that was down) needs no commit: return `rerun`, and the gate runs again at the same head. Two names are the script's own. `the gate changed the worktree`: the gate committed or rewrote tracked files (a formatter, generated code), so the worktree is dirty or off the reviewed head; when the change is the fix, commit it and push (`fixed`), otherwise put the worktree back to origin's tip, clean, before you return. `the gate run died`: its process went with no result (killed, out of memory); read the log's end for why. Nothing on the branch can fix it (a toolchain missing, the disk full, a `BATCH_GATE` that can't run here): `blocked`, with why. Return `names`, one short, stable name for each failure the log shows, the test's or the check's own, reusing a name the prompt offers for a failure named before: when the gate names none, the script counts these to tell one failure from another.
 - **CI:** read the failed checks' logs (`batch-gh run view <run> --log-failed`). For a failure the code didn't cause, such as a lost runner, `batch-gh run rerun <run> --failed` and return `rerun`. A check for a platform this computer isn't fails only here: fix the code it names.
-- **A held land:** the exit is `batch-land`'s (never 10, which stops the run: a PR it couldn't hold). A conflict or being behind main (6, 7) is cleared as in [Merge main](#merge-main); a failed check (8) by fixing it; a moved head (4) needs nothing, since the new commits are reviewed next.
+- **A held land:** `batch-land` ([Land](#land)) held the PR because a check failed on its head (cause `check-failed`, exit 8): read the failed check's logs and fix it as for CI. The script handles every other cause itself: a moved head is reviewed, a conflict or being behind main goes to [Merge main](#merge-main), and the rest stop the run.
+- **A PR that didn't open:** the prompt gives the refusal, often a check of the project's own (its hooks may run checks before `gh pr create`), with the check, file and line it names. Fix what refused it in the code, commit and push, and return `fixed`. A wrong body needs no commit, so return `rerun`. Either way, `why` says what the next body should change: the next PR step is told it.
 - **`blocked`:** nothing here can clear it, with why.
 
 ## PR
 
 From the integration worktree, open one draft PR (`batch-gh pr create --draft`) to `main` (where the `mattpocock-skills:pr` skill is installed, it writes the body):
 
-- the title is the commit message on `main`: one imperative, specific sentence for the batch, with no prefix (`Add CSV export to the report page and fix two date-parsing errors`);
-- a `Closes #<n>` line for each merged issue;
+- the title is the one the prompt gives, exactly, when the project sets a template (`BATCH_PR_TITLE`); otherwise it is the commit message on `main`: one imperative, specific sentence for the batch, with no prefix (`Add CSV export to the report page and fix two date-parsing errors`);
+- the `Closes #<n>` lines the prompt's `batch-pr closes` prints, exactly, and no other issue's: a wrong one closes an unrelated issue when the PR merges;
 - `## Acceptance` with each issue's items, checked;
 - `## DECISIONS` with each settled decision and its sources (a Decider's answer cites its source, never the owner);
 - the batch id, and the issues left out of the batch, with why, and the local branch that keeps a stuck one's work.
 
-Never mark it ready: only the Land step does.
-
-## CI
-
-Once a minute for up to 9 minutes, read `batch-gh pr checks <pr> --json name,bucket` and `batch-gh pr view <pr> --json mergeable,headRefOid`. Return the PR's head and:
-
-- `conflict` as soon as `mergeable` is `CONFLICTING`, whatever the checks say: GitHub starts no CI on such a PR.
-- `fail`, with the failed checks' names, once any is `fail` or `cancel`.
-- `pass` once at least one check exists and none is `pending`.
-- `pending` otherwise. The script asks again, up to twelve times.
-
-## Land
-
-On by default (`land` true): a clean batch lands with no hand merge, and one with any reason to wait ends in Report for the owner. Only the `batch-runner` agent runs `batch-land`, and the guard refuses every agent `gh pr ready` and `gh pr merge`.
-
-With `land` true, only for a PR the script found clean, run `batch-land <pr> <reviewed sha>` with the reviewed head the prompt gives, never the live head, and return its exit and last line. It refuses a head that isn't the reviewed one and a PR touching the owner's paths (`BATCH_OWNER_PATHS`), then:
-
-- `BATCH_LAND=gh` (the default): marks it ready and runs `gh pr merge --squash --auto --match-head-commit <sha>` itself, as `batch-gh`'s identity;
-- `BATCH_LAND=ready`: only marks the PR ready, for a repository whose own workflow turns on auto-merge for a ready PR;
-
-and waits up to 9 minutes for GitHub to merge it. Anything short of a merge turns auto-merge off and the PR back into a draft before it exits, so nothing pushed later merges unreviewed. Its exits are in its header; the script fixes, retries or stops on each.
-
-**The merge check:** after any exit but 0 the script asks GitHub whether the PR merged: a merged PR is reported as merged.
-
-`batch-land --passed <pr>` labels a batch that passed but waits on the owner, and `--hold <pr>` makes sure one that didn't land is a draft with auto-merge off.
+Never mark it ready: only the Land step does. After the step, the script reads the PR back with `batch-pr check` (an open draft from the branch to the default branch, closing exactly the merged issues, by GitHub's `closingIssuesReferences`, and titled as the template says when one is set). When its closing issues or its title are off, the step is asked once more, to edit them with `batch-gh pr edit <pr>` (`--body-file -`, `--title`) and return the PR; a PR that opened ready is held at once and checked again; a PR from another branch isn't the batch's, so nothing is done to it and the round stops on opening it. Still wrong, or not checked, the round stops before CI, the PR a draft, the why among its reasons. Return `why` empty when it opened. When it was refused (the project's own hooks may check a PR before it opens), first fix what the body alone can fix and try again; when the prompt says an earlier try was refused, change what it says to. Still refused, return `pr` 0 and the refusal as `why`, with the check, file and line it names: the script has the branch repaired, reviewed and gated, then asks again.
 
 ## Report
 
-Comment on the PR the batch's verdict for the owner, on a merged PR too: merged or clean at its reviewed head, passed and waiting for the owner to mark it ready, or a draft not to merge, and each reason, one line a reason. Then the findings only Jev dropped, those dropped after a fixer disputed them, and the issues not merged with the branch that keeps each one's work; leave out an empty list. The owner's session tells the owner.
+The owner's reference: no agent writes the verdict. The round's last step, `batch-panel round` ([Panel](#panel)), records the round and, for a round with a PR, comments the batch's verdict on it, or updates the comment it made before, found by its first line, `<!-- batch-report <batch> -->`. The script sends the facts (`report`: the reviewed head, the head merged when it wasn't the reviewed one, whether the PR stays a draft, and the dropped findings) and `batch-panel` words the verdict, failing closed: merged or clean at its reviewed head only for a full sha with nothing merged unreviewed; merged at another head never "clean", naming both heads, for the owner to review; passed and waiting for the owner to mark it ready; otherwise a draft not to merge. Then each reason, one line a reason, the findings only Jev dropped, those dropped after a fixer disputed them (at most five of each are sent, their text cut, and the rest counted), and the issues not merged with the branch that keeps each one's work; an empty list is left out. Issue text is made inert: no mention, issue link or markup. A comment GitHub refuses still records the round; the round's `next` then tells the owner's session to give the owner the verdict itself. A round step that dies twice with findings is sent once more without them.
 
-## Parents
+## What each command does
 
-Run `batch-parents <merged issues>` and return its JSON. After a merge it closes each parent whose sub-issues are all closed, and then that parent's own; one labeled `needs-info`, `ready-for-human` or `wontfix`, or with a sub-issue still open, is left.
+The owner's reference to the command steps, in the order a round runs them: what each command does, which the script reads from its exit and last line. A command step reads none of it, nor [Command](#command), the owner's copy of the rules in its agent definition. Each script's header comment gives its usage, output and exits.
+
+### Settings
+
+The first step, the start: `batch-settings --start`, in the foreground with a Bash timeout of 600000 ms. It reads three parts, each whatever the others found, and the script decides on all of them: the settings, the [Jev check](#jev-check) and the [landing marker](#landing-marker), one JSON object. The settings are what plain `batch-settings` prints: the owner's paths (`BATCH_OWNER_PATHS`), whether Jev is on (`BATCH_JEV`), the worktree folder (`worktrees`, which the script passes to the Integration branch and Build steps) and setup command, the gate and the land mode, and `problems`: what `batch-settings --check` finds (no gate, an owner pattern `grep -E` refuses, a panel port that isn't one, land settings `batch-land` would refuse: a `BATCH_LAND` that is none of `gh`, `ready` and `command`, `command` with no `BATCH_LAND_CMD`, a `BATCH_LAND_EXITS` that isn't `N=next` words, a land wait, poll, settle or auto-merge time that isn't whole seconds above 0, a call limit (`BATCH_LAND_CALL_S`) outside 1 to 60, a settle not shorter than the wait, or a wait and settle over 540 s together; a gate wait or poll, `BATCH_GATE_WAIT_S` and `BATCH_GATE_POLL_S`, that isn't whole seconds above 0, or a gate wait over 540 s), but Jev, which the [Jev check](#jev-check) asks. To them `--start` adds `jev_ok` and `landing`, below, and `preflight_ok`: with `BATCH_PREFLIGHT` set, the project's own check that a run may start, run once from the project's root and cut off after `BATCH_PREFLIGHT_S` (120) seconds, `{ok, why}`, why its exit and last line; a failed one ends the run, saying why. The script takes the object only when they agree with the settings (`jev_ok` null exactly when Jev is off, `landing` a list of PR numbers or null, `preflight_ok` null exactly when no preflight is set). The workflow's script reads no file, so this step reads them for it, and any step that needs a setting runs plain `batch-settings` itself. A failure ends the run, and so does any problem, before an id is claimed and before any PR is held.
+
+### Jev check
+
+Part of the start, only when the settings turn Jev on (`BATCH_JEV=1`): `batch-settings --start` runs `batch-jev --probe` and gives `jev_ok`, true or false (null when Jev is off: nothing is asked). When it is false, the run goes on without Jev: each section's Jev step is skipped, and its no-Jev rule says what stands in.
+
+### Landing marker
+
+Before the run claims anything, the start lists the open PRs labeled `batch-landing` (`batch-scope --landing`), as `landing`, or null when they couldn't be listed. `batch-land` puts that label on a PR before it marks it ready, and takes it off on every exit but one where it couldn't hold the PR, or whose land command (`BATCH_LAND=command`) still runs. A PR still carrying it was left by a land that never finished, such as a session killed while it watched, and may be ready with auto-merge on. Each is held, `batch-land --hold <pr>`, a step each, and the run log says what each hold found (held, merged or closed; one open that it couldn't hold is asked once more). A listing or a hold that fails is logged, and the run goes on: look at that PR before it merges. A second run landing in the same repository at that moment has its PR held too; its land then retries or stops, and never merges unpinned.
+
+### Batch id
+
+After the start and the holds of the [landing marker](#landing-marker), and the last before the panel. `batch-id` claims the day's next `<date>-<k>`, past every batch branch, PR and earlier claim, under the state folder's `ids/`, so two runs never share one; `--claim <id>` records the id a run was given. It runs once, and a failure ends the run. The id is the first word of the step's last line: a note after it is dropped and logged. The board shows it, and the steps before it, under batch `unclaimed`.
+
+### Scope
+
+When the run names issues, only they and what they reach are in scope: their sub-issues at any depth and their blockers, transitively, and those issues' own sub-issues and blockers. `batch-scope --named <issues> [--exclude <issues>] --max 98`, with `--on <base>` for a round on a batch PR's branch, resolves the graph through GitHub so every run reads it alike:
+
+- **Only leaves build.** A parent is listed in `parents` and never built; a blocker that is a parent stands for its open leaves.
+- **Build order** is blockers first (a topological sort), ties by the order given, then number. A leaf waits on its own blockers and its ancestors'.
+- **Skips**, each with its reason (`why`, for people), its `kind` from a fixed list (`lib/common.py`'s `SKIP_KINDS`) and `final`, whether it stays out whatever the owner answers or merges this run: `batch-next` and the panel go by `kind`, never the words. The skips: the labels `wontfix` or `batch`; a question open on the [panel](#panel), or a skip there; `exclude`; an open PR that closes it; a `<n>-<slug>` branch on origin (the issue's work branch), but not a batch's whose PR doesn't close it; a dependency cycle; waiting on a skipped issue.
+- **`needs-info` and `ready-for-human`** issues are taken in, and triage asks the owner for what they lack.
+- A leaf builds only after each in-batch blocker merged to the integration branch, and stays out when a blocker left the batch; it may touch its blocker's files, since the two never build at once.
+
+### Selection
+
+With no named issues, `batch-scope --queue [--exclude <issues>] --max <max>` (with `--on <base>` for a round on a batch PR's branch) ranks the queue in code: the open issues labeled `ready-for-agent` or `needs-triage`, by a `P1` to `P3` label where there is one (none comes after `P3`), then how many of those issues wait on it, then age. It then skips as Scope does, and also skips one labeled `needs-info` or `ready-for-human`, or with open sub-issues or an open blocker outside the queue. `queue_empty` is true when nothing eligible is left past the order.
+
+### Leftovers
+
+`batch-leaf leftovers <batch>` clears the builds a dead run left, keeping what they hold as [Ledger](#ledger) does, and leaves alone one used in the last hour, which may be another run's. `kept` is every unfinished branch, old ones included: the build of an issue starts from its own.
+
+### Split
+
+`batch-split <n> --from-issue --sum <bytes>:<crc32>` files the parts triage returned ([Triage](#triage)). Whole issue bodies run to several KB, too long for a command agent to retype as base64, so triage posts them on the issue in an Agent Split comment, and the script reads the latest one posted by the repository's owner, or the batch App when one is set up, else the login `batch-gh` runs as (on an organization's repository the owner is the organization). Each part's body ends with `<!-- batch-split of #<n> -->`, so a rerun after a part was filed but not made a sub-issue links that one instead of filing it again. `--sum` is the UTF-8 length and CRC-32 of the parts triage returned, as compact JSON: parts on the issue that differ from them exit 65, and nothing is filed. (`--b64 '<base64>' --sum ...`, `--parts-file <file>` or stdin, for the owner's use.) It lists the issue's sub-issues first and reuses one with the same title. Each other part, in order, it files as a sub-issue of `<n>` with `needs-triage` and the issue's own other labels, its body on stdin, never on a command line; then it marks what each part's `after` names as blocking it (GitHub's issue dependencies), adding none twice. It changes nothing on the issue itself, and prints `{"created": [...]}`, every part's number.
+
+The parts join the next round, and the issue closes once they are all closed ([Parents](#parents)).
+
+### Integration branch
+
+`batch-branch setup <lead> <batch> <base> --worktrees <worktrees>` does it all. It creates the integration branch, named by `BATCH_BRANCH_FORMAT` (`<lead>-batch-<batch>` by default), from the base in its own worktree, `<worktrees>/<branch>` with each `/` a `-` (the settings' `worktrees`, which the script passes), and runs `batch-wt-setup` there, which runs the project's setup command when it has one. It never pushes: the first merge does, so a batch that merges nothing leaves no branch on origin to mark its lead issue as taken. When the branch and worktree exist already (a resumed run), it reuses both. It prints `{"branch", "worktree", "head"}`.
+
+### Capacity
+
+`batch-capacity --wait --reserve <n>`, with the count of builds already running (whose worktrees may not have grown yet), waits until the disk holds one more worktree above the floor and the reserved ones, memory and load allow, and gives up after 8 minutes (exit 75, `BATCH_WAIT_S`, 480 s); the script asks again, up to seven times. Checks run one at a time. Its last line's `short` names what leaves no room (disk, memory, load).
+
+### Merge to integration
+
+Merges run one at a time, each one command: `batch-merge <batch> <n> --into <integration branch> --b64 '<base64>' --sum <bytes>:<crc32>`, the issue's title as base64, and its sum. In the integration worktree it:
+
+1. runs `git merge --no-ff <leaf branch> -m "GH #<n>: <title>"`. On a conflict it runs `git merge --abort` and exits 3, `conflict` true and `merged` false: [Resolve](#resolve) takes it.
+2. pushes, `git push -u origin <integration branch>`.
+3. once `git merge-base --is-ancestor <leaf branch> HEAD` holds, runs `batch-leaf clear <batch> <n> --into <integration branch>`, which removes the worktree and branch, or keeps what they hold that didn't merge: `cleaned`.
+
+It prints `{"merged", "conflict", "cleaned", "why", "head"}`; a rerun after a merge (a resumed run) finds it merged.
+
+### Ledger
+
+After every build, one command, `batch-ledger <batch> --base <base> --into <integration branch>`. It reads the subjects as `batch-scope` does (one parser, `lib/common.py`), and prints:
+
+- `merged`: the issues named by `GH #<n>:` subjects in `git log --first-parent --format=%s <base>..<integration branch>`, which is what merged, whatever a merge step said.
+- `head`: the branch's head.
+- `base_open_issues`: the issues behind `GH #<n>:` subjects in `git log --format=%s origin/main..<base>` that are still open (`batch-gh issue view <n> --json state`): a base that hasn't merged.
+- `base_merged`: whether the base is already in `origin/main` (`git merge-base --is-ancestor <base> origin/main`). Only then does a round stacked on it land by itself: otherwise its PR passes and waits on the owner, whatever `base_open_issues` says, since merging it would merge the base's commits too. A base that was squash-merged never counts as in `origin/main` (main holds other commits for it), so a round stacked on one waits on the owner as well.
+- `removed`: what `batch-leaf sweep <batch> --into <integration branch>` removed and left (a sweep that failed, as `sweep: <why>`). It deletes a leaf whose work all merged. Any other's is kept: uncommitted work is committed, the branch renamed `batch-<batch>/unfinished-<n>` and never pushed, and the worktree removed. One that git won't commit or remove stays. No step removes a leaf any other way, and the guard refuses a forced removal.
+- `kept`: each issue and the branch its unfinished work is on.
+
+### Nothing merged
+
+Every build was stuck. `batch-branch remove <integration branch> <base>`: when `git rev-list <base>..<integration branch>` is empty, it removes the integration worktree (never forced) and the local branch; if it isn't, it leaves both. It prints `{"removed", "why"}`. After a merge it can't apply, because a squash leaves every commit past the base: see [Merged branch](#merged-branch).
+
+### Jev finding
+
+With Jev on, each finding a refuter reads is also put to Jev: `batch-jev --set finding --state-b64 '<base64>' --sum <bytes>:<crc32>`, the `finding` set with `finding` (its text, file and line) and `issue` (the issue's title). The script reads the route from its JSON ([Refute](#refute)).
+
+### Merging main in
+
+`batch-main --into <integration branch>`, in the integration worktree, brought to origin's tip, runs `git fetch origin`, then `git merge origin/main`, and pushes: nothing to merge or a clean merge is exit 0, `{"ok": true, "head": <the pushed sha>}`. A conflict it aborts, exit 3, naming the files, and the gater resolves it ([Merge main](#merge-main)); anything else that fails (a branch that has diverged from origin's, a push refused) is exit 1 with why, and the round stops with it.
+
+### Sync
+
+When origin's head moved past the reviewed one by a push no step of the run made (`batch-land` held the PR for `head-moved`, or CI ran at another head), the next review round starts with `batch-branch sync <integration branch>`. In the integration worktree it runs `git fetch origin` and fast-forwards the branch to `origin/<integration branch>`, then prints `{"ok", "head", "why"}`, `head` the full sha it is now at. It refuses anything that isn't a fast-forward, changing nothing (exit 1, `ok` false, with why): a merge in progress, uncommitted changes, a branch that diverged from origin's or has commits origin hasn't, or no worktree or origin branch. A refusal stops the round with its reason; a dead step is asked once more. The round's `batch-slices` then runs with `--at` that sha and must return exactly it as `head` ([Slices](#slices)), and every reader reads it.
+
+### Slices
+
+Each review round starts with `batch-slices <integration branch> --base <base>`, then ` --since <reviewed head>` in every round after the first, and ` --at <sha>` after a [Sync](#sync). It reads git in the repository the step starts in (every worktree shares its refs and objects), never a worktree's files, and changes nothing but `origin/<integration branch>`, which it fetches first (`git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`; a failed fetch is an error). Its relay is Sonnet's, not Haiku's: its last line names every path no directory prefix covers, tens of KB on a large branch.
+
+- **The tip.** With `--at`, that sha, which must be `origin/<integration branch>` after the fetch; otherwise origin's tip. Every diff and log names that full sha, never `HEAD` or a branch name, so the local branch, `HEAD` and the worktrees' files don't matter. It prints it as `head`: the sha every reader of the round reads, and the reviewed head `batch-land` pins.
+- **What it reads.** Round 1, the branch against the base (`git diff --numstat -M <base>...<tip>`). A later round, only what the branch gained since the head the last round reviewed, which must be an ancestor of the tip: `git log --first-parent <since>..<tip>`, each commit's own diff. A merge whose other parent is already in the base or `origin/main` (a merge of main) counts only what resolving it changed (`--remerge-diff`: a resolved conflict counts its markers' lines too), never main's own changes; any other merge (a leaf's) counts its whole diff against its first parent. A path changed by several commits counts once, its lines summed. A rename is its new path, a binary file 1 line.
+- **Slicing.** Deterministic, in path order: a folder whose changes come to `--lines` (1,500) or fewer is never split, so a package or component stays together; a bigger one is split by subfolder, then by file; neighbouring pieces are merged while they stay within the limit; a single file over it is a slice of its own. Ids `s1` to `sK`. A path ending `/` names a folder when every changed path under it is in that slice and, in a later round, when `git diff <since>..<tip>` changes nothing else under it (so a reader's diff of it brings in none of main's files); otherwise the slice names files. Every changed path is in exactly one slice. A slice's `issues` are those the `GH #<n>:` subjects name, of the commits that touch its paths, from the tip back to `--since` (round 1: the base), leaving out the base and `origin/main` (main's own commits); a merge touches what its first-parent diff does.
+- **Output.** Its last line, compact: `{"head", "slices": [{"id", "paths", "issues", "lines"}], "changed", "crc"}`, `changed` the number of changed paths and `crc` the `<bytes>:<crc32>` of `{"head", "slices"}` exactly as printed (the bytes `JSON.stringify` gives for them), in the form `--sum` gives a payload's, so a miscopied character of the head or of a path is caught. The workflow takes it only when `head` is a full sha (the synced one after a sync), the head and slices match `crc` as relayed, and there are no slices exactly when `changed` is 0. Anything else, exit 1 (with `{"error"}`: a failed fetch or git command, an unknown `--since` or one that isn't an ancestor of the tip, `--at` not origin's tip, a path that isn't UTF-8) or exit 2 (usage: bad arguments, a branch that isn't a batch's, a sha that isn't full) is a dead step, asked once more; a second stops the round, a draft that "could not slice the diff".
+- **Nothing to read.** No slices (nothing changed: a merge of main that resolved cleanly adds nothing) starts no lens. The round is clean at `head`, which becomes the reviewed head. A slice whose lens reported its limit last round is still read again in full ([Review](#review)).
+
+### Gate
+
+Once the reviewed head holds `origin/main` ([Merging main in](#merging-main-in)), `batch-gate --into <integration branch> --at <reviewed head>` gates it. The command step only relays; no agent runs the gate, and the gater starts only to repair a failure. With no arguments, `batch-gate` runs the gate in the checkout it is run in, as before: for the owner by hand.
+
+- **The run.** It finds the branch's worktree from `git worktree list` (as `batch-main` does). Runs are keyed by branch and sha, their record and log in the state folder's `gate/<branch>/` (`/` as `_`), `<sha>.json` and `<sha>.log`, the 5 newest kept. The first call for a sha checks, or refuses, `why` naming the cause: the worktree exists (else `no-worktree`), `git status --porcelain` there is empty, ignored files allowed (else `dirty`), its HEAD is the sha, and, after a fetch, so is `origin/<branch>` (else `head-moved`). It then stops any run still going for another sha of the branch, and starts the gate detached in the worktree, in a process group of its own that outlives the call: `BATCH_PR_GATE` first when set (a failure there fails the gate, as `BATCH_PR_GATE`), then `BATCH_GATE`, both into the one log. It never pushes, commits or edits. Before a pass is recorded, the worktree's HEAD must still be the sha and its tree clean: a gate that committed or rewrote a tracked file fails, as `the gate changed the worktree`. A run whose process is gone with no result fails, as `the gate run died`.
+- **The wait.** Each call waits on the run, reading its record every `BATCH_GATE_POLL_S` (15 s) for up to `BATCH_GATE_WAIT_S` (480 s, at most 540), and prints where it stands: `pending` while it runs. It runs in the foreground with a Bash timeout of 600000 ms. A call for a sha whose run finished prints the recorded result at once, and never runs it again; `--again` discards it first and runs the gate again (refused while a run goes on).
+- **Output.** Its last line, compact: `{"state", "head", "failed", "why", "log", "crc"}`. `state` is `pass`, `fail`, `pending` or `refused`; `head` the sha it was given; `failed` lists, in order and each once, `BATCH_PR_GATE` when that failed, the names of the log's `<check>: fail` lines (a project's gate script can print one `<check>: pass|fail` line per check; control characters out, at most 120 characters and 20 names), and `exit <N>` when `BATCH_GATE` failed naming no check, then `the gate changed the worktree` or `the gate run died` when so; `why` is empty unless refused; `log` the run's log, empty for a refusal with no run; `crc` the `<bytes>:<crc32>` of `{"state", "head", "failed"}` exactly as printed, as [Slices](#slices) gives its own. The workflow takes it only when `head` is the reviewed head and the relayed state, head and failed match `crc`: a relay can't compute a CRC-32, so a pass it made up, a character it miscopied, or another head's line is a dead step, asked again. Exit 1 (`{"error"}`: git or the state folder unreadable, a run that couldn't start) or 2 (usage: bad arguments, a branch that isn't a branch name, a sha that isn't full, `BATCH_GATE` unset, or a gate wait or poll the settings check refuses) is a dead step too.
+
+What the workflow does with it, asking up to eight times while it is pending (each ask waits on the same run):
+
+- `pass`: the gate passed at the reviewed head, and the PR and CI come next. A land is pinned to that head.
+- `fail`: a [Repair](#repair) by the gater, told the names and the log. `fixed`: the pushed head is reviewed, then gated, with no gate run between the push and the review. `rerun`: the same head is gated again with `--again`, and nothing is reviewed. `blocked`: the round stops with why. One failure that comes back after three rounds stops the round, counted by the gate's names, or, when the gate named none (only `exit <N>`), by the names the repair read in the log; a rerun counts as well, under one name, so a flake that keeps failing stops too.
+- `pending` after eight asks: the round stops; the gate had not finished. Its run goes on, writing its log.
+- `refused`: `why` starts with its cause. `head-moved` (the worktree's HEAD or `origin/<branch>` isn't the sha) is handled like CI at another head: [Sync](#sync), then the review, then the gate at the new head; refused so a fourth time, the round stops. Any other (`no-worktree`, `dirty`, `running`: `--again` while the run goes on, `superseded`: a run for another sha replaced it) stops the round with its `why`.
+- No answer the workflow takes in eight asks: the round stops; the gate step died.
+
+### CI
+
+`batch-ci <pr> --wait` waits on the PR's checks. It reads `batch-gh pr view <pr> --json mergeable,headRefOid,statusCheckRollup` once a minute for up to 8 minutes, classing the checks by the rule `batch-land` uses (`lib/common.sh`), and prints `{"state", "failed", "head"}`, the head as a full sha:
+
+- `conflict` as soon as `mergeable` is `CONFLICTING`, whatever the checks say: GitHub starts no CI on such a PR.
+- `fail`, with the failed checks' names, once any failed, errored, timed out, was cancelled, failed to start or needs an action (`STARTUP_FAILURE`, `ACTION_REQUIRED`).
+- `pass` once at least one check passed (`SUCCESS`) and none is pending. A skipped or neutral check is no pass on its own: CI that skips a draft's real checks stays `pending`.
+- `no-checks` when the wait ends with the checks settled, none passed and none failed: each one skipped or neutral, as on a draft PR whose CI skips drafts. Waiting again changes nothing, so the round stops at once and says so (a single read without `--wait` calls it `pending`).
+- `pending` otherwise. The script asks again, up to twelve times. A head that isn't the reviewed one sends the branch back through [Sync](#sync) and the review, whatever the state.
+
+Of checks that share a name (a check run's workflow and name, a status's context), only the latest counts, so a run cancelled and run again on the same head counts as its rerun; one still running makes them pending.
+
+### Land
+
+On by default (`land` true): a clean batch lands with no hand merge, and one with any reason to wait ends in Report for the owner. Only the command role runs `batch-land`, and the guard refuses every agent `gh pr ready` and `gh pr merge`.
+
+**The owner check** comes first when the PR passes without a land (`land` false, or something already waits on the owner): `batch-land --owner <pr>`, whose output the step returns whole. It changes nothing: it reads the PR's files from GitHub and prints each that `BATCH_OWNER_PATHS` matches (with `grep -Ei`, ignoring case, against each file's name and a renamed file's old name), one a line. Exit 0 with nothing printed is none (exit 0 with files printed is a relay to distrust: unchecked), 5 some: the PR passes and waits on the owner. Exit 1 (GitHub unreadable) or 9 (a pattern `grep -E` refuses, or 3,000 files or more, the most GitHub lists) is asked again once, then leaves the PR a draft, unchecked.
+
+With `land` true, only for a PR the script found clean, `batch-land <pr> <reviewed sha>` lands it, pinned to the reviewed head, never the live one; it runs in the foreground with a Bash timeout of 600000 ms. A PR already merged is done (exit 0 at the reviewed head). First, the gate, which reads and writes nothing: it refuses a PR that is closed, whose base isn't the repository's default branch, whose head isn't the reviewed one, or touching the owner's paths, with a pattern `grep -E` refuses, or listing 3,000 files or more (checked in that order, before the rest, so a PR on the owner's paths waits on the owner without a round of merging main or retrying first; then it reads the head once more, so the file list belongs to the reviewed sha), and one that conflicts with main or is behind it, whose checks failed or are still running, or on which no check passed (a skipped check is never a pass). A refused PR that the gate's read showed a draft with auto-merge off is left as it is, nothing written; one that wasn't is held. A read GitHub can't answer before anything is written is `pending` (retry), not a stop. With `BATCH_LAND=gh`, auto-merge already on is turned off before the ready (or the land stops). Then it labels the PR `batch-landing` (it creates the label when the repository hasn't one), marks it ready, waits `BATCH_LAND_SETTLE_S` (20 s) for checks that start only on a ready PR, and watches it every `BATCH_LAND_POLL_S`:
+
+- `BATCH_LAND=gh` (the default): once its checks at the reviewed head are settled (none pending, none failed, at least one passed, those that started on the ready too) and GitHub calls it mergeable (`CLEAN` or `HAS_HOOKS`), it merges it itself: `gh pr merge --squash --match-head-commit <sha>`, no `--auto`, as `batch-gh`'s identity. The pin holds at the merge: GitHub refuses any other head. A refused merge is read again: a moved head is `head-moved`, a merge `merged`; a second refusal with nothing to show why stops with gh's error. It counts as merged only once GitHub says `MERGED`, so on a merge-queue branch, where the call only queues it, it waits like any other. Auto-merge the repository turns on is turned off, and coming on again stops the land: that merge wouldn't be pinned.
+- `BATCH_LAND=command`: marks the PR ready and starts the project's own merge, `BATCH_LAND_CMD`, in the background (`bash -c` from the project's root, with `BATCH_LAND_PR`, `BATCH_LAND_SHA`, the reviewed head, and `BATCH_LAND_BRANCH` in its environment), for a project whose merges go through a script of its own. It watches the run until it finishes or the wait ends; GitHub's word after it says what merged: at the reviewed head, `merged`; at another (the project's merge may push a merge of main first), `merged-unreviewed`. A run still going when the wait ends is `running` (exit 12, next `wait`): not held, its label left on, and the script asks again, which skips the gate and watches the same run, up to 12 asks; still running then, the PR is held, so it can't merge. A run that finished unmerged is exit 13, held, its `next` what `BATCH_LAND_EXITS` maps its exit to (`retry`, `fix`, `merge-main`, `review` or `owner`), else `stop` (`command-failed`); its record is set aside, so the next land runs the command again. A `batch-land` stopped while it watches holds the PR and leaves the run going: the draft keeps it from merging.
+- `BATCH_LAND=ready`: only marks the PR ready, for a repository whose own workflow turns on auto-merge for a ready PR. **Not pinned:** that workflow merges whatever head the PR has then; `batch-land` only watches, holds the PR when its head moves, and reports a merge at another head as `merged-unreviewed`. Auto-merge not on `BATCH_LAND_AUTO_S` (90 s) after the ready is `pending`.
+
+It waits up to 8 minutes (`BATCH_LAND_WAIT_S`, 480 s, counted from its start), counting time GitHub can't be read; each GitHub call is cut off after `BATCH_LAND_CALL_S` (30 s). Anything short of a merge holds the PR: back into a draft, auto-merge off, read back from GitHub (auto-merge turned off once more if it is still on), so nothing pushed later merges unreviewed; so does `batch-land` being stopped (TERM, INT or HUP) once it has written anything. The hold has 50 s of its own past the wait. It reads the PR's state: one that merged meanwhile is a merge, one that was closed is `closed`. The `batch-landing` label comes off on every exit but `unheld` (exit 10): a PR still carrying it was left by a land that never finished, or that couldn't hold it.
+
+Its last line, after anything it says (its stderr goes to stdout), is `{"merged", "next", "cause", "exit", "held", "reason", "pr", "reviewed", "head", "base"}`: `pr` and `reviewed` echo the PR and sha it was given, `head` is the last head it read, `base` the PR's base branch (each null when there is none). `merged` is true only when GitHub said `MERGED`, and null only when the PR may have been made ready and GitHub couldn't be read after. Its header lists each exit with its cause. The script takes it only when `pr` is the PR it asked about and `reviewed` the sha it gave (a relay that mistyped either, or handed back a stale line, is a dead step, never a merge), its `exit` is the exit the step relayed, and it agrees with itself: `merged` is exit 0 at the reviewed head, `merged-unreviewed` exit 11 at another full sha, both `done` with `merged` true, and any other cause neither. A verdict that disagrees (exit 8 claiming a merge) is no answer. Then it acts on `next`:
+
+- `done`: merged. A PR merged at a head that isn't the reviewed one (cause `merged-unreviewed`, exit 11, "merged at <sha>, not the reviewed <sha>") counts as merged, but never as clean: the report's verdict names the head that merged and tells the owner to review it, and the round's record carries the warning.
+- `retry`: not merged yet, or GitHub unreadable at the gate (nothing changed); asked again.
+- `review`: the head moved; the worktree is brought to origin's tip ([Sync](#sync)), and what it gained is reviewed at that sha, gated and through CI before the next land.
+- `merge-main`: a conflict with main, or behind it: [Merge main](#merge-main), then on.
+- `fix`: a check failed (the reason names it): a [Repair](#repair), told the cause and the exit.
+- `owner`: the owner's paths: the PR passes and waits on the owner.
+- `wait`: `BATCH_LAND=command` only: the project's land command is still running (exit 12): asked again, which watches the same run, up to `BATCH_LAND_ASKS` (12) times; a land step that dies between two of these is asked once more before the PR is held, since a hold stops the merge under way.
+- `stop`: the round stops with the reason, exit 9 unless said: closed (nothing to hold), a base that isn't the default branch (`wrong-base`), a branch that isn't a batch's integration branch (`not-batch`: `batch-land` lands only a batch's own PR, whichever PR it is named), no check that passed (`no-checks`), `blocked` (its checks passed, but GitHub calls it `BLOCKED` on two reads after the settle: likely a required review, a ruleset, or a required check that never reported), not marked ready or auto-merge that won't stay off (`not-ready`), a merge GitHub refused (`merge-refused`), a bad pattern, too many files, stopped (`killed`), a land setting it refuses (`usage`, exit 2), or a PR it couldn't hold (exit 10: don't push to it). For `wrong-base`, `no-checks`, `blocked` and `merge-refused` the reason also says what the owner can do: retarget it; have CI run on it; give GitHub what it requires (an approving review, resolved conversations, signed commits, a required check) and mark it ready; or look at the merge settings.
+
+Each cause counts its own rounds: one that comes back after three stops the round. `merged` null (GitHub couldn't be read to say) stops it, through the merge check below.
+
+**The merge check:** when the Land step gives no verdict the script takes (it died, or its answer isn't batch-land's line for this PR and sha), or one with `merged` null, the PR is held, `batch-land --hold <pr> <reviewed sha>`, and the hold's last line is GitHub's word on it, read after the hold: `{"pr", "held", "state", "head", "base", "reviewed"}` (a read before the hold could find it open moments before it merges). The script takes it only for this PR and sha, at the exit relayed, and agreeing with itself: held is an open draft at exit 0; `MERGED` or `CLOSED`, nothing to hold, exit 0; anything else exit 1, not held, open or unread (`state` null); a head a full sha. An answer that holds nothing, open or unread, is asked once more. A merge at the reviewed head is reported as merged, with the dead step among the reasons; a merge at any other head as merged but not at the reviewed head, never clean, and one into a base that isn't `main` says so. Open or closed, it did not land; open and not held, don't merge it. With no word the script takes, or `state` null, it is unknown and unheld: look at the PR before merging.
+
+`batch-land --passed <pr>` labels a batch that passed but waits on the owner, and `--hold <pr> [<reviewed sha>]` makes sure one that didn't land is a draft with auto-merge off, and takes the `batch-landing` label off: it runs, given the reviewed sha, once after every land that didn't merge, whatever the land said. A PR that is no longer open has nothing to hold: `--hold` says it is merged or closed and exits 0, and given the reviewed sha, says when it merged at another head. Neither prints JSON: the script takes the PR number in their last line as the one it asked about, or the step is dead. A hold that finds the PR merged goes through the merge check's read, and a merge after a stop counts as one.
+
+### Parents
+
+After a merge, `batch-parents <merged issues>` closes each parent whose sub-issues are all closed, and then that parent's own; one labeled `needs-info`, `ready-for-human` or `wontfix`, or with a sub-issue still open, is left.
+
+### Merged branch
+
+After a merge at the reviewed head (never one at a head that wasn't reviewed), `batch-branch remove <integration branch> --merged <pr>` runs once, in the foreground with a Bash timeout of 600000 ms, since removing a large build can take minutes. It reads the PR through `batch-gh` and removes the integration worktree and the local branch only when the PR is `MERGED`, its head branch is the integration branch, and its head sha is the local branch's tip: a squash puts none of the branch's commits on main, so that is the check, and it reads nothing from origin. It never touches the branch on origin, and refuses a worktree outside the settings' `worktrees` folder or the main checkout. `git worktree remove` is never forced: ignored files (build output, an `.env` the setup copied in) go with the worktree; untracked files that aren't ignored, uncommitted changes, or a lock keep it, and that is a refusal. It prints `{"removed", "why"}` and exits 0 either way, a failed GitHub read included; a branch and worktree already gone print `{"removed": true, "why": "already removed"}`, so it is safe to run again. A refusal, or a dead step, goes into the result's `cleanup` and the round's record.
 
 ## Telemetry
 
@@ -404,9 +458,11 @@ With telemetry on, the Grafana dashboard `lib/dashboard.json` (uid `batch-board`
 
 To stop after the round, use the panel's Pause. To stop at once, stop it from `/workflows`. Relaunch the same script with `resumeFromRunId` and the same `args` in the same session: finished agents return their saved results, so merged issues aren't built again. A step that reruns finds its state on disk: the integration branch is reused, a leftover leaf branch is removed and rebuilt, and the Ledger reads what merged from the branch. In another session, start the run again with the same issues: the panel keeps its answers.
 
+A run begun before a plugin update that changes prompts can't be resumed: its steps no longer replay. Finish or close its PR and start again. Whether a fresh run given the old round's id (`{"batch": "<id>"}`) carries on a round that already opened its PR is untested.
+
 ## After the run
 
 - **A PR the owner merged:** `batch-parents <merged issues>` ([Parents](#parents)), which a run that landed has already done.
-- **Any merged PR:** from the main checkout, `git worktree remove <worktrees>/<lead>-batch-<batch>` (`batch-settings` prints `worktrees`) and `git branch -D <lead>-batch-<batch>`; GitHub deleted the branch on origin.
+- **Any merged PR:** a run that landed it at the reviewed head removed the integration worktree and local branch already ([Merged branch](#merged-branch)). When the round's `cleanup` says they stay, or the owner merged the PR, run `batch-branch remove <integration branch> --merged <pr>` from the main checkout. If it refuses, deal with what it names (untracked files, a lock), or remove them by hand: `git worktree remove <worktrees>/<its worktree>` (`batch-settings` prints `worktrees`) and `git branch -D <integration branch>`. GitHub deletes the branch on origin only when the repository has *Automatically delete head branches* on (off by default); otherwise it stays, which is harmless (a batch branch with a PR doesn't mark its lead issue as taken), and the owner may delete it.
 - **A PR the owner closes instead:** remove the worktree and branch the same way, and delete the branch on origin: while it's there, later runs skip the lead issue as taken.
 - **Unfinished work:** a `batch-<batch>/unfinished-<n>` branch stays until the owner deletes it. The next build of its issue starts from it; once the issue is closed, the panel offers to delete it.

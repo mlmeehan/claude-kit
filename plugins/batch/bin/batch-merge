@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Merges one issue's leaf into the batch's integration branch (the runbook, Merge to integration).
+
+  batch-merge BATCH N --into BRANCH [--b64 B64 --sum SUM]
+
+B64 is the base64 of {"title": "<the issue's title>"}, UTF-8, and SUM, required with it, that JSON's UTF-8 length and
+CRC-32, <bytes>:<crc32> (lib/common.py, payload), checked before anything is merged; with no --b64 the JSON is read from
+stdin. The issue's text never goes on the command line.
+
+In the worktree that has BRANCH checked out: `git merge --no-ff batch-<BATCH>/leaf-<N> -m "GH #<N>: <title>"`, then
+`git push -u origin BRANCH`, then, once the leaf is in BRANCH, `batch-leaf clear BATCH N --into BRANCH`, which removes
+the leaf's worktree and branch, or keeps what they hold that didn't merge.
+
+A resumed run is fine: a leaf already in BRANCH isn't merged again, and a leaf that is gone, whose "GH #<N>:" subject
+is on BRANCH's first-parent line since origin/main, merged earlier: it pushes, and says merged.
+
+A merge left in progress in the worktree (a step cut off) is aborted first. A conflict is aborted, and left for the
+builder's Resolve step: the files are named in `why`.
+
+Prints, as its last line, {"merged": bool, "conflict": bool, "cleaned": bool, "why": "...", "head": "<BRANCH tip>"};
+cleaned is whether batch-leaf removed or kept the leaf (false when it left it, and why says so).
+Exits 0 merged; 3 a conflict, aborted; 1 any other failure (no worktree for BRANCH, no leaf that merged, the merge,
+the push: merged says whether the merge is in BRANCH); 2 usage, bad JSON, or no settings; 65 when B64 doesn't match
+its --sum or has none (nothing is merged).
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+
+ID = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d*")
+REF = re.compile(r"[\w./-]+")
+BIN = Path(__file__).resolve().parent
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*args, at):
+    return subprocess.run(["git", "-C", str(at), *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def git(*args, at):
+    out = run(*args, at=at)
+    if out.returncode != 0:
+        raise Failed(f"git {' '.join(args[:3])}: {(out.stderr.strip() or out.stdout.strip())[:300]}")
+    return out.stdout
+
+
+def ok(*args, at):
+    return run(*args, at=at).returncode == 0
+
+
+def worktree(root, branch):
+    at = None
+    for line in git("worktree", "list", "--porcelain", at=root).splitlines():
+        if line.startswith("worktree "):
+            at = line[9:]
+        elif line == f"branch refs/heads/{branch}":
+            return at
+    return None
+
+
+def title_in(b64, total):
+    """The issue's title: from --b64, checked against its --sum (BadSum), else from stdin."""
+    from common import payload
+
+    try:
+        j = json.loads(payload(b64, total) if b64 is not None else sys.stdin.buffer.read().decode("utf-8"))
+    except ValueError:
+        raise ValueError("no JSON: pass {\"title\": ...} as --b64 (UTF-8, standard base64) or on stdin") from None
+    if not isinstance(j, dict) or not isinstance(j.get("title", ""), str):
+        raise ValueError("the JSON isn't an object with a string title")
+    return j.get("title", "")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="batch-merge")
+    ap.add_argument("batch")
+    ap.add_argument("n", type=int)
+    ap.add_argument("--into", required=True)
+    ap.add_argument("--b64", default=None)
+    ap.add_argument("--sum", default=None)
+    a = ap.parse_args()
+    if not ID.fullmatch(a.batch):
+        ap.error(f"{a.batch} isn't a batch id")
+    if a.n < 1:
+        ap.error(f"{a.n} isn't an issue number")
+    if not REF.fullmatch(a.into) or a.into.startswith("-"):
+        ap.error(f"{a.into} isn't a branch name")
+    from common import ROOT, issues_logged, BadSum, SUM_EXIT
+
+    try:
+        title = title_in(a.b64, a.sum)
+    except BadSum as e:
+        sys.stderr.write(f"merge: {e}\n")
+        sys.exit(SUM_EXIT)
+    except ValueError as e:
+        ap.error(str(e))
+
+    n, branch, leaf = a.n, a.into, f"batch-{a.batch}/leaf-{a.n}"
+    lines = title.strip().splitlines()
+    first = lines[0].strip() if lines else ""
+    subject = f"GH #{n}: {first or f'issue {n}'}"
+    state = {"merged": False, "conflict": False, "cleaned": False, "why": "", "head": ""}
+
+    def out(code, **kw):
+        state.update(kw)
+        if state["why"]:
+            sys.stderr.write(f"merge: {state['why']}\n")
+        print(json.dumps(state, ensure_ascii=False))
+        sys.exit(code)
+
+    try:
+        at = worktree(ROOT, branch)
+        if not at:
+            raise Failed(f"no worktree has {branch} checked out")
+        tip = lambda: git("rev-parse", "HEAD", at=at).strip()  # noqa: E731
+        # A merge a dead step left in progress (a Resolve cut off) is aborted first: it isn't this one's.
+        if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
+            git("merge", "--abort", at=at)
+        state["head"] = tip()
+        if not ok("rev-parse", "-q", "--verify", f"refs/heads/{leaf}", at=at):
+            logged = issues_logged("--first-parent", f"origin/main..{branch}", at=at)
+            if logged is None or n not in logged:
+                raise Failed(f"{leaf} doesn't exist, and no GH #{n} merge is on {branch}")
+            # It merged earlier, and its leaf was cleared: a resumed run.
+            state["merged"] = True
+            git("push", "-q", "-u", "origin", branch, at=at)
+            out(0, cleaned=True)
+        if not ok("merge-base", "--is-ancestor", f"refs/heads/{leaf}", "HEAD", at=at):
+            merge = run("merge", "--no-ff", f"refs/heads/{leaf}", "-m", subject, at=at)
+            if merge.returncode != 0:
+                if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
+                    files = [f for f in git("diff", "--name-only", "--diff-filter=U", at=at).split("\n") if f]
+                    git("merge", "--abort", at=at)
+                    out(3, conflict=True, head=tip(), why=f"conflicts with {branch} in: {', '.join(files)}")
+                raise Failed(f"git merge {leaf}: {(merge.stderr.strip() or merge.stdout.strip())[:300]}")
+        state["merged"] = True
+        state["head"] = tip()
+        push = run("push", "-q", "-u", "origin", branch, at=at)
+        if push.returncode != 0:
+            raise Failed(f"merged, but the push failed: {(push.stderr.strip() or push.stdout.strip())[:300]}")
+        if not ok("merge-base", "--is-ancestor", f"refs/heads/{leaf}", f"refs/heads/{branch}", at=at):
+            out(0, why=f"{leaf} isn't in {branch}, so it was left")
+        out(0, **clear(a.batch, n, branch, leaf, ROOT))
+    except Failed as e:
+        out(1, why=str(e))
+
+
+def clear(batch, n, branch, leaf, root):
+    """batch-leaf clear, read: cleaned true when it removed or kept the leaf."""
+    r = subprocess.run([sys.executable, "-I", str(BIN / "batch-leaf"), "clear", batch, str(n), "--into", branch],
+                       cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    try:
+        j = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"cleaned": False, "why": f"merged, but batch-leaf clear failed: {(r.stderr.strip() or r.stdout.strip())[:300]}"}
+    if leaf in j.get("removed", []) or any(k.get("issue") == n for k in j.get("kept", [])):
+        return {"cleaned": True}
+    left = [x for x in j.get("left", []) if x.startswith(f"{leaf}: ")]
+    if left:
+        return {"cleaned": False, "why": f"merged, but batch-leaf left the leaf: {left[0]}"}
+    return {"cleaned": False, "why": f"merged, but batch-leaf didn't clear {leaf}"}
+
+
+if __name__ == "__main__":
+    main()

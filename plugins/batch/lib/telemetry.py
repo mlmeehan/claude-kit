@@ -60,8 +60,7 @@ def spool_dir():
 
 
 def collector_url():
-    if "BATCH_OTLP_URL" in os.environ:
-        return os.environ["BATCH_OTLP_URL"].strip() or None
+    # Set and empty in the environment, it is off (lib/common.py).
     return setting("BATCH_OTLP_URL").strip() or None
 
 

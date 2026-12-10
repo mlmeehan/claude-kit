@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Tests the batch settings: lib/common.sh and lib/common.py read .claude/batch.env alike (one rule: the environment when
+# set and non-empty, else the file's first line for the key when non-empty, else the default), and batch-settings
+# --check. Run: tests/batch/settings.sh
+# shellcheck disable=SC2031 # common.sh, sourced in a subshell, sets BATCH_ROOT there only, as meant
+set -uo pipefail
+tmp=$(mktemp -d)
+# shellcheck source=env.sh
+. "$(dirname "$0")/env.sh"
+trap 'rm -rf "$tmp"' EXIT
+unset TYPESAFE_API_KEY
+git -C "$BATCH_ROOT" init -q
+file=$BATCH_ROOT/.claude/batch.env
+checks=0 failures=0
+check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1"; fi; }
+
+# value ENV FILE KEY DEFAULT: what each loader gives KEY, as "shell|python". ENV is "-" for unset; FILE is the file.
+value() {
+    local env=$1 k=$3 d=$4 sh py
+    printf '%b' "$2" >"$file"
+    # shellcheck source=../../plugins/batch/lib/common.sh
+    sh=$(cd "$BATCH_ROOT" && if [[ $env == - ]]; then unset "$k"; else export "$k=$env"; fi &&
+        . "$plugin/lib/common.sh" && eval 'printf %s "${'"$k"':-'"$d"'}"')
+    py=$(cd "$BATCH_ROOT" && if [[ $env == - ]]; then unset "$k"; else export "$k=$env"; fi &&
+        python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from common import setting; print(setting(sys.argv[2], sys.argv[3]), end="")' "$plugin/lib" "$k" "$d")
+    echo "$sh|$py"
+}
+same() { # name env file want
+    local got
+    got=$(value "$2" "$3" BATCH_T def)
+    check "$1: both loaders give $4" test "$got" = "$4|$4" || echo "  got $got"
+}
+for env in e '' -; do
+    for f in 'BATCH_T=f\n' 'BATCH_T=\n' ''; do
+        if [[ $env != - && -n $env ]]; then want=$env
+        elif [[ $f == 'BATCH_T=f\n' ]]; then want=f
+        else want=def; fi
+        same "environment '${env}', file '${f}'" "$env" "$f" "$want"
+    done
+done
+same "a duplicate key: the first line counts" - 'BATCH_T=one\nBATCH_T=two\n' one
+same "a duplicate key whose first line is empty means the default" - 'BATCH_T=\nBATCH_T=two\n' def
+same "a CRLF line" - 'BATCH_T=f\r\nX=1\r\n' f
+same "an empty CRLF line means the default" - 'BATCH_T=\r\n' def
+same "a last line with no newline" - 'X=1\nBATCH_T=f' f
+same "~ is the home folder" - 'BATCH_T=~/x\n' "$HOME/x"
+# The one exception: an empty BATCH_OTLP_URL in the environment turns telemetry off, whatever the file says.
+got=$(value '' 'BATCH_OTLP_URL=http://x\n' BATCH_OTLP_URL def)
+check "an empty BATCH_OTLP_URL in the environment wins over the file" test "$got" = "def|"
+got=$(value - 'BATCH_OTLP_URL=http://x\n' BATCH_OTLP_URL def)
+check "unset, the file's BATCH_OTLP_URL counts" test "$got" = "http://x|http://x"
+
+# batch-settings --check, and the problems in its JSON.
+settings() { (cd "$BATCH_ROOT" && "$root/batch-settings" "$@") >"$tmp/out" 2>&1; rc=$?; }
+printf 'BATCH_GATE=make check\n' >"$file"
+settings --check
+check "--check passes good settings, quietly" bash -c "[[ $rc == 0 && ! -s '$tmp/out' ]]"
+settings
+check "and the JSON lists no problem" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .gate == \"make check\"' '$tmp/out' >/dev/null"
+printf 'BATCH_OWNER_PATHS=^(\\.github\nBATCH_PANEL_PORT=web\n' >"$file"
+settings --check
+check "--check names each problem, a line each, and exits 1" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 3 ]] && grep -q BATCH_GATE '$tmp/out' && grep -qF '^(\\.github' '$tmp/out' && grep -q BATCH_PANEL_PORT '$tmp/out'"
+settings
+check "the JSON carries the same problems, and exits 0" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 3' '$tmp/out' >/dev/null"
+# shellcheck disable=SC2016 # some bad values hold a literal $ or backquote
+for bad in 'BATCH_LAND=GH' 'BATCH_LAND=auto' 'BATCH_LAND_WAIT_S=0' 'BATCH_LAND_WAIT_S=08' 'BATCH_LAND_WAIT_S=8m' 'BATCH_LAND_POLL_S=-1' \
+    'BATCH_LAND_SETTLE_S=1.5' 'BATCH_LAND_AUTO_S=x' 'BATCH_LAND_WAIT_S=521' 'BATCH_LAND_WAIT_S=20' 'BATCH_LAND_CALL_S=61' \
+    'BATCH_BRANCH_FORMAT={lead}-x' 'BATCH_BRANCH_FORMAT={lead}/{batch}/' 'BATCH_BRANCH_FORMAT={lead} {batch}' \
+    'BATCH_BRANCH_FORMAT=../{lead}-{batch}' 'BATCH_BRANCH_FORMAT=batch-{batch}-{lead}' 'BATCH_BRANCH_FORMAT={lead}-{batch}-{x}' \
+    'BATCH_ISSUE_BRANCH={n}' 'BATCH_ISSUE_BRANCH=x-{m}/' 'BATCH_PR_TITLE=Batch {id}' "BATCH_PR_TITLE=it's {batch}" \
+    'BATCH_PR_TITLE=cost $5' 'BATCH_PR_TITLE=a`b`' 'BATCH_PR_TITLE=Batch {batch} & fixes' 'BATCH_PR_TITLE=a;b' 'BATCH_PR_TITLE=a|b' 'BATCH_PR_TITLE=a<b>' 'BATCH_PR_TITLE=say "hi"' 'BATCH_LAND=command' 'BATCH_LAND_EXITS=7=merge' 'BATCH_LAND_EXITS=256=fix' 'BATCH_LAND_ASKS=0' 'BATCH_LAND_ASKS=100' 'BATCH_PASSED_READY=yes'; do
+    printf 'BATCH_GATE=make check\n%s\n' "$bad" >"$file"
+    settings --check
+    check "--check refuses $bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '${bad%%=*}' '$tmp/out'"
+done
+printf 'BATCH_GATE=make check\nBATCH_LAND=ready\nBATCH_PASSED_READY=1\n' >"$file"
+settings --check
+check "--check refuses BATCH_PASSED_READY=1 with BATCH_LAND=ready" bash -c "[[ $rc == 1 ]] && grep -q 'auto-merge would merge' '$tmp/out'"
+for good in 'BATCH_LAND=ready' 'BATCH_LAND_WAIT_S=520' 'BATCH_LAND_WAIT_S=21' 'BATCH_LAND_WAIT_S=539\nBATCH_LAND_SETTLE_S=1' 'BATCH_LAND_WAIT_S=' 'BATCH_LAND_CALL_S=60' \
+    'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\nBATCH_ISSUE_BRANCH=issue-{n}/' 'BATCH_BRANCH_FORMAT=' 'BATCH_BRANCH_FORMAT=b{batch}.{lead}' 'BATCH_PR_TITLE=Batch {batch}: GH {issues}' 'BATCH_LAND=command\nBATCH_LAND_CMD=ci/merge.sh' 'BATCH_LAND_EXITS=6=merge-main 8=fix 15=retry' 'BATCH_LAND_ASKS=30' 'BATCH_PASSED_READY=1'; do
+    printf 'BATCH_GATE=make check\n%b\n' "$good" >"$file"
+    settings --check
+    check "--check passes $good" test "$rc" = 0
+done
+# The gate's waits (batch-gate --into): whole seconds above 0, the wait at most 540; lib/common.py's rule the same.
+pyproblems() { (cd "$BATCH_ROOT" && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from common import gate_problems; print(len(gate_problems()))' "$plugin/lib"); }
+for bad in 'BATCH_GATE_WAIT_S=541' 'BATCH_GATE_WAIT_S=0' 'BATCH_GATE_WAIT_S=8m' 'BATCH_GATE_POLL_S=0' 'BATCH_GATE_POLL_S=1.5' 'BATCH_GATE_POLL_S=015'; do
+    printf 'BATCH_GATE=make check\n%s\n' "$bad" >"$file"
+    settings --check
+    check "--check refuses $bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '${bad%%=*}' '$tmp/out'"
+    check "  and common.py's gate_problems too" test "$(pyproblems)" = 1
+done
+for good in 'BATCH_GATE_WAIT_S=540' 'BATCH_GATE_WAIT_S=1\nBATCH_GATE_POLL_S=1' 'BATCH_GATE_POLL_S=600' 'BATCH_GATE_WAIT_S='; do
+    printf 'BATCH_GATE=make check\n%b\n' "$good" >"$file"
+    settings --check
+    check "--check passes $good" test "$rc" = 0
+    check "  and common.py's gate_problems too" test "$(pyproblems)" = 0
+done
+got=$(value - 'BATCH_GATE=x\n' BATCH_GATE_WAIT_S none)
+check "the gate's wait defaults to 480 in common.sh" test "${got%%|*}" = 480
+printf 'BATCH_GATE=make check\nBATCH_LAND=GH\n' >"$file"
+settings
+check "the JSON carries a land problem too" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 1' '$tmp/out' >/dev/null"
+printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
+settings --check
+check "--check asks Jev when it is on" bash -c "[[ $rc == 1 ]] && grep -q 'Jev' '$tmp/out'"
+settings
+check "the JSON doesn't: --start does" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .jev' '$tmp/out' >/dev/null"
+printf 'BATCH_GATE=make check\n' >"$file"
+BATCH_GATE='' settings --check
+check "an empty BATCH_GATE in the environment means the file's" test "$rc" = 0
+
+# --start: the settings, plus a result for each other part of the start, each read whatever the others found. A fake
+# curl answers the Jev probe ($tmp/jevcode, 200 by default) and a fake gh lists the PRs labeled batch-landing
+# ($tmp/landing, or a failed call when there is none).
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '{}\n%s' "$(cat "$FIX/jevcode" 2>/dev/null || echo 200)"
+CURL
+cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "$*" >>"$FIX/ghcalls"
+[[ -e $FIX/failonce ]] && { rm "$FIX/failonce"; exit 1; }
+[[ $1 == pr && -e $FIX/landing ]] || exit 1
+cat "$FIX/landing"
+GH
+chmod +x "$tmp/bin/curl" "$tmp/bin/gh"
+start() { (cd "$BATCH_ROOT" && FIX=$tmp PATH=$tmp/bin:$PATH BATCH_GH=$tmp/bin/gh TYPESAFE_API_KEY=k "$root/batch-settings" --start) >"$tmp/out" 2>&1; rc=$?; }
+sj() { [[ $rc == 0 ]] && tail -1 "$tmp/out" | jq -e "$1" >/dev/null; }
+printf 'BATCH_GATE=make check\n' >"$file"
+echo '[{"number": 42}, {"number": 7}]' >"$tmp/landing"
+start
+check "--start: the settings' JSON, Jev off (null, not asked), the PRs left landing, sorted" sj '.gate == "make check" and .problems == [] and .jev == false and .jev_ok == null and .landing == [7, 42]'
+check "  and one line only" test "$(wc -l <"$tmp/out")" -eq 1
+printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
+start
+check "--start with Jev on and answering: jev_ok true" sj '.jev == true and .jev_ok == true'
+echo 500 >"$tmp/jevcode"
+start
+check "--start with Jev on and down: jev_ok false, and the rest still read" sj '.jev_ok == false and .landing == [7, 42] and .problems == []'
+rm "$tmp/landing" "$tmp/jevcode"
+start
+check "--start that can't list the PRs: landing null, exit 0" sj '.landing == null and .jev_ok == true'
+echo '[]' >"$tmp/landing"
+start
+check "--start with none left landing: an empty list" sj '.landing == []'
+: >"$tmp/ghcalls"; touch "$tmp/failonce"
+start
+check "--start whose listing fails once asks again: listed" bash -c "jq -e '.landing == []' <(tail -1 '$tmp/out') >/dev/null && [[ \$(wc -l <'$tmp/ghcalls') -eq 2 ]]"
+echo '[{"number": "x"}]' >"$tmp/landing"
+start
+check "--start with a listing that isn't PR numbers: null" sj '.landing == null'
+check "  no preflight set: preflight_ok null" sj '.preflight == "" and .preflight_ok == null'
+check "  BATCH_LAND_ASKS unset: land_asks 12" sj '.land_asks == 12'
+# BATCH_PREFLIGHT: run from the project's root, its exit and last line the result.
+# shellcheck disable=SC2016 # the preflight itself expands $FIX
+printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT=pwd >"$FIX/ran"; exit 0\n' >"$file"
+start
+check "a preflight that exits 0: ok, run from the project's root" bash -c "jq -e '.preflight_ok == {ok: true, why: \"\"}' <(tail -1 '$tmp/out') >/dev/null && [[ \$(cat '$tmp/ran') == \$(cd '$BATCH_ROOT' && pwd -P) || \$(cat '$tmp/ran') == '$BATCH_ROOT' ]]"
+printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT=echo checking; echo the other system is running; exit 3\n' >"$file"
+start
+check "one that fails: not ok, its exit and last line the why" sj '.preflight_ok == {ok: false, why: "exit 3: the other system is running"}'
+printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT=sleep 30\nBATCH_PREFLIGHT_S=1\n' >"$file"
+SECONDS=0
+start
+check "one that hangs is cut off at BATCH_PREFLIGHT_S" bash -c "(( $SECONDS < 10 )) && jq -e '.preflight_ok == {ok: false, why: \"cut off after 1 s\"}' <(tail -1 '$tmp/out') >/dev/null"
+printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT_S=0\n' >"$file"
+start
+check "a BATCH_PREFLIGHT_S out of range is a problem" sj '.problems | any(test("BATCH_PREFLIGHT_S"))'
+printf 'BATCH_OWNER_PATHS=^(oops\n' >"$file"
+echo '[{"number": 42}]' >"$tmp/landing"
+start
+check "--start with problems still reads each part: the script decides" sj '(.problems | length) == 2 and .landing == [42]'
+(cd "$BATCH_ROOT" && "$root/batch-settings" --start extra) >"$tmp/out" 2>&1; rc=$?
+check "--start with an extra argument is usage" test "$rc" = 2
+
+rm "$file"
+settings --check
+check "no settings file is a problem too" test "$rc" = 2
+
+echo "test settings: $checks checks, $failures failures"
+[[ $failures == 0 ]]

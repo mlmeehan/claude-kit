@@ -6,10 +6,15 @@
 #       stdin is the state; the set's questions come from lib/jev.json; prints the routed verdict (below)
 #   batch-jev --set triage|decision|finding --state '<json>'
 #       the same, with the state as one argument: a plain command, no heredoc, pipe or file
+#   batch-jev --set triage|decision|finding --state-b64 '<base64>' --sum <bytes>:<crc32>
+#       the same, the state's UTF-8 JSON in standard base64: how the workflow passes issue text (a finding, a title),
+#       so its words never reach the role agents' guard as a command. --sum, the JSON's UTF-8 length and CRC-32, is
+#       required with it and checked before anything is sent (lib/common.py, payload)
 #   batch-jev < request.json
 #       stdin is {"state": {...}, "questions": {...}}; prints Jev's raw answer
 #   batch-jev --probe
-#       one fixed question with no issue text; prints {"ok":true} and exits 0 when Jev answers, the run's Jev check
+#       one fixed question with no issue text; prints {"ok":true} and exits 0 when Jev answers: the run's Jev check
+#       (batch-settings --start)
 #
 # The triage set's state is cut to {"issue": {"title", "body", "labels"}} here, whatever else the caller sent: never
 # comments.
@@ -24,24 +29,32 @@
 # The key comes from TYPESAFE_API_KEY, or else from what BATCH_JEV_KEY_CMD (.claude/batch.env: a command such as a
 # secret manager's read) prints, and never reaches argv, a
 # file or the output. Never send a user's data or a secret. Exits 0 on an answer, 1 when TypeSafe refused or failed, 2
-# on usage.
+# on usage, 65 when --state-b64 doesn't match its --sum or has none (nothing is sent).
 set -euo pipefail
 here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=../lib/common.sh
 . "$here/../lib/common.sh"
 set_name=""
 probe=0
-usage() { echo "usage: batch-jev [--set triage|decision|finding [--state '<json>'] | --probe] < json" >&2; exit 2; }
-state_arg="" has_state=0
+usage() { echo "usage: batch-jev [--set triage|decision|finding [--state '<json>' | --state-b64 '<base64>' --sum <bytes>:<crc32>] | --probe] < json" >&2; exit 2; }
+state_arg="" has_state=0 state_b64="" has_b64=0 sum=""
 while (($#)); do
     case $1 in
     --set) set_name=${2:-}; shift 2 || usage ;;
     --state) state_arg=${2:-}; has_state=1; shift 2 || usage ;;
+    --state-b64)
+        [[ ${2:-} =~ ^[A-Za-z0-9+/]*={0,2}$ ]] || usage
+        state_b64=$2; has_state=1; has_b64=1; shift 2 ;;
+    --sum) sum=${2:-}; shift 2 || usage ;;
     --probe) probe=1; shift ;;
     *) usage ;;
     esac
 done
 ((has_state)) && [[ -z $set_name ]] && usage
+if ((has_b64)); then
+    # Checked before the key is read or anything sent: a mistyped character would change what Jev judges.
+    state_arg=$(batch_payload "$state_b64" "$sum") || exit $?
+fi
 if [[ -z ${TYPESAFE_API_KEY:-} && -n ${BATCH_JEV_KEY_CMD:-} ]]; then
     TYPESAFE_API_KEY=$(bash -c "$BATCH_JEV_KEY_CMD" 2>/dev/null) || TYPESAFE_API_KEY=
 fi

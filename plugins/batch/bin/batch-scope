@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""The batch workflow's scope and build order (the runbook, Scope and Selection).
+"""The batch workflow's scope and build order (the runbook, Scope and Selection, under What each command does).
 
   batch-scope --named N [N ...]  [--exclude N ...] [--max 10]
   batch-scope --ranked N [N ...] [--exclude N ...] [--max 10]
+  batch-scope --queue [--exclude N ...] [--max 10]
   either with [--on BRANCH] [--status]
+  batch-scope --landing
 
 --named: the scope is the named issues and everything they reach, transitively: each issue's sub-issues (children,
 grandchildren and on down) and its blockers (`blocked_by`), and theirs. Nothing outside that graph is in scope.
---ranked: the scope is the given issues alone, in the order given (the queue's ranking);
+--ranked: the scope is the given issues alone, in the order given (the owner's own ranking: the workflow and
+batch-next use --queue);
 an open blocker outside them, or open sub-issues, skips an issue.
+--queue: the Selection step's ranking, in code: the open issues labeled ready-for-agent or needs-triage, ranked by a P1
+to P3 label (none comes after P3), then how many of them wait on it (name it in blocked_by), then age; then as --ranked.
 
 Only an open leaf (an issue with no open sub-issue) is built; a parent never is, and with --named one whose sub-issues
 are all closed is listed in `finished` with one of them, for batch-parents. A leaf waits on each open blocker of
@@ -27,7 +32,14 @@ origin/main) count as closed, and only the leaves that wait on one of them, or o
 `order` holds at most --max + 2 leaves, a prefix of the build order, so it never holds a leaf without what it waits on;
 `queue_empty` is true when nothing eligible is left past it.
 
-Prints one JSON object: {"order": [{"number", "title", "blocked_by"}], "parents": [n], "skipped": [{"number", "why"}],
+Each skipped issue has a `kind` from a fixed list (lib/common.py's SKIP_KINDS) and `final`, whether it stays out whatever
+the owner answers or merges in this run, beside `why`, the words for people: a reader switches on kind, never on why.
+
+--landing: the open PRs labeled batch-landing, which batch-land puts on a PR before it marks it ready and takes off
+on every exit but one it couldn't hold (or one whose land command still runs): one still labeled was left by a land that never finished (a killed session) and
+may be ready, auto-merge on. The workflow holds each (batch-land --hold) before it starts. Prints {"landing": [n]}.
+
+Otherwise prints one JSON object: {"order": [{"number", "title", "blocked_by"}], "parents": [n], "skipped": [{"number", "kind", "final", "why"}],
 "finished": [{"number", "child"}], "queue_empty": bool}. Exits 0, 2 on usage, 1 when GitHub can't be read. Reads GitHub
 through batch-gh (BATCH_GH overrides it, for tests) and branches through `git ls-remote origin`. The issues come through
 GraphQL, CHUNK to a call: REST took three calls an issue.
@@ -41,9 +53,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import GH, STATE  # noqa: E402
+from common import BATCH_BRANCH, GH, ISSUE_BRANCH, SKIP_KINDS, STATE, issues_logged  # noqa: E402
 
 SKIP_LABELS = ("wontfix", "batch")
+LANDING = "batch-landing"  # batch-land's marker
 ASK_LABELS = ("needs-info", "ready-for-human")
 PANEL = STATE / "panel.json"
 CHUNK = 20
@@ -74,7 +87,7 @@ def gh(*args):
 
 
 def on_panel():
-    """What the panel keeps out: an issue -> why."""
+    """What the panel keeps out: an issue -> (kind, why)."""
     try:
         issues = json.loads(PANEL.read_text()).get("issues", {})
     except FileNotFoundError:
@@ -82,29 +95,31 @@ def on_panel():
     out = {}
     for n, it in issues.items():
         if it.get("skipped"):
-            out[int(n)] = "skipped by the owner"
+            out[int(n)] = ("owner-skipped", "skipped by the owner")
         elif any(not q.get("answer") for q in it.get("questions", [])):
-            out[int(n)] = "waits on the owner's answer"
+            out[int(n)] = ("owner-question", "waits on the owner's answer")
     return out
 
 
 def carried_by(branch):
-    out = subprocess.run(["git", "log", "--format=%s", f"origin/main..{branch}"], capture_output=True, text=True)
-    if out.returncode != 0:
-        sys.stderr.write(f"scope: git log {branch}: {out.stderr.strip()}\n")
+    found = issues_logged(f"origin/main..{branch}")
+    if found is None:
+        sys.stderr.write(f"scope: git log origin/main..{branch} failed\n")
         sys.exit(1)
-    return {int(m.group(1)) for m in re.finditer(r"^GH #(\d+):", out.stdout, re.M)}
+    return set(found)
 
 
 class Graph:
     def __init__(self, carried=()):
         self.issue, self.children, self.blockers, self.subs = {}, {}, {}, {}
-        self.carried, self.needs_carried = carried, set()
+        self.carried, self.needs_carried, self.loaded = carried, set(), set()
 
     def is_open(self, x):
         return x.get("state") == "open" and x["number"] not in self.carried
 
     def load(self, numbers):
+        numbers = [n for n in numbers if n not in self.loaded]
+        self.loaded.update(numbers)
         for i in range(0, len(numbers), CHUNK):
             part = numbers[i:i + CHUNK]
             each = " ".join(f"i{n}: issue(number: {n}) {{ ...f }}" for n in part)
@@ -135,11 +150,30 @@ class Graph:
             self.needs_carried.add(n)
 
 
+def queue(g):
+    """The queue in the Selection step's order: a P1 to P3 label, then how many queued issues wait on it, then age."""
+    rows = gh("issue", "list", "--state", "open", "--limit", "500", "--search", "label:ready-for-agent,needs-triage", "--json", "number,labels,createdAt")
+    g.load([r["number"] for r in rows])
+    waiting = {}
+    for r in rows:
+        for b in g.blockers.get(r["number"], []):
+            waiting[b] = waiting.get(b, 0) + 1
+
+    def priority(r):
+        found = [int(m.group(1)) for l in r.get("labels") or [] if (m := re.match(r"[Pp]([1-3])\b", l.get("name", "")))]
+        return min(found, default=4)
+
+    rows.sort(key=lambda r: (priority(r), -waiting.get(r["number"], 0), r.get("createdAt") or "", r["number"]))
+    return [r["number"] for r in rows]
+
+
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--named", nargs="+", type=int)
     mode.add_argument("--ranked", nargs="+", type=int)
+    mode.add_argument("--queue", action="store_true")
+    mode.add_argument("--landing", action="store_true")
     ap.add_argument("--exclude", nargs="*", type=int, default=[])
     ap.add_argument("--max", type=int, default=10)
     ap.add_argument("--on")
@@ -149,7 +183,16 @@ def main():
     except SystemExit as e:
         sys.exit(2 if e.code else 0)
 
+    if a.landing:
+        prs = gh("pr", "list", "--state", "open", "--label", LANDING, "--limit", "500", "--json", "number")
+        print(json.dumps({"landing": sorted(p["number"] for p in prs)}))
+        return
     g = Graph(carried_by(a.on) if a.on else ())
+    if a.queue:
+        a.ranked = queue(g)
+        if not a.ranked:
+            print(json.dumps({"order": [], "parents": [], "skipped": [], "finished": [], "queue_empty": True}))
+            return
     given = a.named or a.ranked
     rank = {n: i for i, n in enumerate(given)}
     scope, level = [], list(dict.fromkeys(given))
@@ -183,11 +226,11 @@ def main():
     finished = [n for n in scope if a.named and g.subs[n] and not g.children[n]]
     leaves = [n for n in scope if not g.children[n] and n not in finished]
     for n in finished:
-        skipped[n] = "every sub-issue is closed"
+        skipped[n] = ("finished", "every sub-issue is closed")
     parents = sorted(n for n in scope if g.children[n])
     for n in parents:
         if a.ranked:
-            skipped[n] = "has open sub-issues"
+            skipped[n] = ("parent", "has open sub-issues")
 
     def ancestors(n):
         out, p = [], parent_of.get(n)
@@ -208,7 +251,7 @@ def main():
                 elif b in in_scope:
                     w |= leaves_under(b) - set(finished)
                 elif a.ranked:
-                    skipped.setdefault(n, f"open blocker #{b} outside the batch")
+                    skipped.setdefault(n, ("blocker-outside", f"open blocker #{b} outside the batch"))
         w.discard(n)
         waits[n] = w
 
@@ -220,26 +263,29 @@ def main():
     branched = set()
     for line in branches.splitlines():
         name = line.split("\t")[-1].removeprefix("refs/heads/")
-        m = re.match(r"(\d+)-", name)
-        # A batch's branch is named for its first issue, which its PR leaves out when that issue got stuck.
-        if m and int(m.group(1)) in leaves and int(m.group(1)) not in branched:
-            if not (re.match(r"\d+-batch-", name) and gh("pr", "list", "--state", "all", "--head", name, "--limit", "1", "--json", "number")):
-                branched.add(int(m.group(1)))
+        # An issue's own branch (BATCH_ISSUE_BRANCH) marks it taken. A batch's branch is named for its first issue,
+        # which its PR leaves out when that issue got stuck: one with a PR marks nothing.
+        m = ISSUE_BRANCH.match(name)
+        b = BATCH_BRANCH.match(name)
+        n = int(m.group("n")) if m else int(b.group("lead")) if b else None
+        if n in leaves and n not in branched:
+            if not (b and gh("pr", "list", "--state", "all", "--head", name, "--limit", "1", "--json", "number")):
+                branched.add(n)
     for n in leaves:
         labels = {(l.get("name") if isinstance(l, dict) else l) for l in g.issue[n].get("labels", [])}
         hit = next((l for l in SKIP_LABELS + (ASK_LABELS if a.ranked else ()) if l in labels), None)
         if n in skipped:
             continue
         if hit:
-            skipped[n] = f"labeled {hit}"
+            skipped[n] = ("label", f"labeled {hit}")
         elif n in a.exclude:
-            skipped[n] = "excluded"
+            skipped[n] = ("excluded", "excluded")
         elif n in panel:
             skipped[n] = panel[n]
         elif n in closing:
-            skipped[n] = f"open PR #{closing[n]} closes it"
+            skipped[n] = ("open-pr", f"open PR #{closing[n]} closes it")
         elif n in branched:
-            skipped[n] = f"a {n}- branch is on origin"
+            skipped[n] = ("branch", f"a branch of #{n}'s is on origin")
 
     # Build order: Kahn's algorithm over the leaves not yet skipped; what's left is a cycle.
     key = lambda n: (min([rank.get(n, 10**9)] + [rank.get(x, 10**9) for x in ancestors(n)]), n)
@@ -249,7 +295,7 @@ def main():
         pending = [n for n in todo if n not in placed and n not in skipped]
         blocked = [n for n in pending if waits[n] & set(skipped)]
         for n in blocked:
-            skipped[n] = "waits on " + ", ".join(f"#{b}" for b in sorted(waits[n] & set(skipped))) + " (skipped)"
+            skipped[n] = ("waits-skipped", "waits on " + ", ".join(f"#{b}" for b in sorted(waits[n] & set(skipped))) + " (skipped)")
         if blocked:
             continue
         ready = sorted((n for n in pending if waits[n] <= placed), key=key)
@@ -259,7 +305,7 @@ def main():
         placed.add(ready[0])
     for n in todo:
         if n not in placed and n not in skipped:
-            skipped[n] = "in a dependency cycle"
+            skipped[n] = ("cycle", "in a dependency cycle")
 
     if a.on:
         # Only what needs the branch: the rest builds from main.
@@ -269,14 +315,14 @@ def main():
             if needs and waits[n] <= set(kept):
                 kept.append(n)
             else:
-                skipped[n] = "builds from main" if not needs else "waits on an issue that builds from main"
+                skipped[n] = ("builds-from-main", "builds from main") if not needs else ("waits-from-main", "waits on an issue that builds from main")
         order = kept
 
     cap = a.max + 2
     out = {
         "order": [{"number": n, "title": g.issue[n].get("title", ""), "blocked_by": sorted(waits[n] & placed)} for n in order[:cap]],
         "parents": parents,
-        "skipped": [{"number": n, "why": w} for n, w in sorted(skipped.items())],
+        "skipped": [{"number": n, "kind": k, "final": SKIP_KINDS[k], "why": w} for n, (k, w) in sorted(skipped.items())],
         "finished": [{"number": n, "child": g.subs[n][0]} for n in finished if not any(c in g.carried for c in g.subs[n])],
         "queue_empty": len(order) <= cap,
     }

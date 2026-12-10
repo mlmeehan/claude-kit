@@ -5,8 +5,18 @@ set -uo pipefail
 tmp=$(mktemp -d)
 # shellcheck source=env.sh
 . "$(dirname "$0")/env.sh"
-server=
-trap '[[ -z $server ]] || kill "$server" 2>/dev/null; rm -rf "$tmp"' EXIT
+server='' others=''
+# Every server this file starts is the test copy's (its command names $tmp), or a fake whose pid is in others: all are
+# stopped however the test ends, so no panel outlives it.
+stop_all() {
+    pkill -f "$tmp/p/bin/batch-panel serve" 2>/dev/null
+    for p in $others; do kill "$p" 2>/dev/null; done
+    # and gone before the test says it is done
+    for _ in $(seq 30); do pgrep -f "$tmp/p/bin/batch-panel serve" >/dev/null || break; sleep 0.1; done
+    rm -rf "$tmp"
+}
+trap stop_all EXIT
+trap 'exit 1' INT TERM HUP
 checks=0 failures=0
 check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1"; fi; }
 
@@ -18,6 +28,7 @@ cat >"$tmp/p/bin/batch-scope" <<'EOF'
 import os, sys
 fix, a = os.environ["FIX"], sys.argv[1:]
 open(fix + "/scoped", "a").write(" ".join(a) + "\n")
+if os.path.exists(fix + "/gh_down"): sys.exit("HTTP 500")
 p = fix + ("/on.json" if "--on" in a else "/scope.json")
 print(open(p).read() if os.path.exists(p) else '{"order": [], "skipped": [], "finished": [], "done": []}')
 EOF
@@ -43,52 +54,225 @@ elif a[:2] == ["issue", "view"]: print(json.dumps({"body": open(fix + "/body").r
 elif a[:2] == ["issue", "edit"]: open(fix + "/body", "w").write(sys.stdin.read())
 elif a[:2] == ["pr", "list"]: print(open(fix + "/prs.json").read())
 elif a[:2] == ["issue", "list"]: print('[{"number": 5}, {"number": 6}]')
+elif a[0] == "api":
+    # The PR's comments, $FIX/comments.json: listed 2 a page, as --paginate prints them; PATCH and POST change them.
+    # comments_down fails every call, patch_refused only the PATCH.
+    if os.path.exists(fix + "/comments_down"): sys.exit("HTTP 502")
+    if a[1] == "repos/{owner}/{repo}":
+        print(json.dumps({"owner": {"login": os.environ.get("OWNER", "own")}})); sys.exit()
+    if a[1] == "user":
+        print(json.dumps({"login": "me"})); sys.exit()
+    if os.path.exists(fix + "/comments_flaky"):
+        os.remove(fix + "/comments_flaky"); sys.exit("HTTP 502")
+    p = fix + "/comments.json"
+    cs = json.load(open(p)) if os.path.exists(p) else []
+    if "-X" not in a:
+        print("\n".join(json.dumps(cs[i:i + 2]) for i in range(0, len(cs), 2)) or "[]")
+    elif a[a.index("-X") + 1] == "PATCH":
+        if os.path.exists(fix + "/patch_refused"): sys.exit("HTTP 403")
+        cid = int(a[a.index("-X") + 2].rsplit("/", 1)[1])
+        for c in cs:
+            if c["id"] == cid: c["body"] = json.load(sys.stdin)["body"]
+        json.dump(cs, open(p, "w"))
+    else:
+        cs.append({"id": 100 + len(cs), "body": json.load(sys.stdin)["body"], "user": {"login": "own"}, "pr": a[a.index("-X") + 2]})
+        json.dump(cs, open(p, "w"))
 EOF
 chmod +x "$tmp/gh"
 echo '[]' >"$tmp/prs.json"
-port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+freeport() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+port=$(freeport)
 export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state BATCH_PANEL_PORT=$port BATCH_PANEL_OPEN=0 BATCH_NEXT_POLL_S=1
 panel() { python3 "$tmp/p/bin/batch-panel" "$@" >"$tmp/out" 2>"$tmp/err"; }
 st() { python3 -c "import json; d=json.load(open('$tmp/state/panel.json')); print($1)"; }
 is() { [[ $(st "$1") == "$2" ]] || { echo "  $1 = $(st "$1"), want $2" >&2; return 1; }; }
 q='[{"id":"D1","kind":"question","question":"Which one?","options":["a","b"],"recommendation":"a","why":"w"}]'
+# ask N TITLE BATCH QUESTIONS: batch-panel ask, its JSON as one base64 argument, as the workflow sends it.
+b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+ask() {
+    local j
+    j=$(jq -nc --arg t "$2" --arg b "$3" --argjson q "$4" '{title: $t, batch: $b, questions: $q}')
+    panel ask --issue "$1" --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+}
 
 # --- the commands
-panel ask --issue 7 --title "It's a title" --batch B1 --questions "$q"
+ask 7 "It's a café ✓" B1 "$q"
 check "ask exits 0" test $? = 0
+check "a UTF-8 title survives" is "d['issues']['7']['title']" "It's a café ✓"
 check "ask keeps the question, open" is "[(x['id'], x['answer']) for x in d['issues']['7']['questions']]" "[('D1', '')]"
-panel ask --issue 7 --title t --batch B2 --questions "${q/Which one/Which two}"
+ask 7 t B2 "${q/Which one/Which two}"
 check "asking again rewords it" is "[x['question'] for x in d['issues']['7']['questions']]" "['Which two?']"
 for bad in 'x' '[]' '{}' '[{"id":"D1"}]' '[{"id":"a b","question":"q"}]' '[{"id":"D1","question":"q","kind":"z"}]'; do
-    panel ask --issue 8 --questions "$bad"
+    j="{\"title\": \"t\", \"questions\": $bad}"
+    panel ask --issue 8 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
     check "questions $bad are refused" test $? = 1
 done
+panel ask --issue 8 --b64 "$(b64 "$q")" --sum "$(sumof "$q")"
+check "questions not in an object are refused" test $? = 1
+panel ask --issue 8 --b64 'not base64!' --sum 1:00000000
+check "an argument that isn't base64 is refused" test $? = 1
+# A character the command agent retyped wrong: still base64, still JSON, another question. The sum refuses it, for
+# each command that takes one, before anything changes.
+fix='{"title": "t", "batch": "B1", "questions": [{"id": "D1", "question": "Which box?"}]}'
+panel ask --issue 8 --b64 "$(retyped "$fix")" --sum "$(sumof "$fix")"
+check "ask: base64 that doesn't match its --sum exits 65" test $? = 65
+check "saying so" grep -q "doesn't match its --sum" "$tmp/err"
+panel ask --issue 8 --b64 "$(b64 "$fix")"
+check "ask: base64 with no --sum exits 65" test $? = 65
+check "and neither asks anything" is "'8' in d['issues']" "False"
+fix='{"answers": [{"id": "D1", "question": "Which box?", "answer": "This", "sources": []}]}'
+touch "$tmp/gh_calls"; cp "$tmp/gh_calls" "$tmp/gh_calls.was"
+panel decided --issue 8 --b64 "$(retyped "$fix")" --sum "$(sumof "$fix")"
+check "decided: base64 that doesn't match its --sum exits 65" test $? = 65
+check "and calls GitHub for nothing" cmp -s "$tmp/gh_calls" "$tmp/gh_calls.was"
+fix='{"batch": "Bx", "outcome": "merged", "stuck": []}'
+panel round --b64 "$(retyped "$fix")" --sum "$(sumof "$fix")"
+check "round: base64 that doesn't match its --sum exits 65" test $? = 65
+check "and records nothing" is "any(x['batch'] == 'Bx' for x in d.get('rounds', []))" "False"
+panel ask --issue 8 </dev/null
+check "no JSON on stdin is refused" test $? = 1
+panel ask --issue 8 --title t --questions "$q" </dev/null
+check "questions on the command line are refused: issue text goes as base64" test $? = 2
 check "a refused question changes nothing" is "'8' in d['issues']" "False"
-panel round '{"batch":"B1","outcome":"escalated","stuck":[{"number":9,"why":"too hard"}]}'
+r='{"batch":"B1","outcome":"escalated","stuck":[{"number":9,"why":"too hard"}]}'
+panel round --b64 "$(b64 "$r")" --sum "$(sumof "$r")"
 check "stuck once asks nothing" is "d['issues']['9']['questions']" "[]"
-panel round '{"batch":"B2","outcome":"escalated","stuck":[{"number":9,"why":"too hard"}]}'
+panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":9,"why":"too hard"}]}'
 check "stuck twice asks the owner" is "[x['kind'] for x in d['issues']['9']['questions']]" "['stuck']"
-panel round '{"batch":"B2","outcome":"merged","merged":[9]}'
+panel round <<<'{"batch":"B2","outcome":"merged","merged":[9]}'
 check "a round is listed once" is "[x['batch'] for x in d['rounds']]" "['B1', 'B2']"
 check "a merge clears the count" is "d['issues']['9']['attempts']" "0"
-panel round '{"batch":"B3","stuck":[{"why":"x"}]}'
+panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'
+panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'
+check "the same batch recorded twice counts its stuck issue once" is "d['issues']['11']['attempts']" "1"
+check "a round with no PR comments nothing, and says so last" bash -c "tail -1 '$tmp/out' | jq -e '.batch == \"B2\" and .recorded and .comment == \"none\"' >/dev/null && ! grep -q '^api' '$tmp/gh_calls'"
+
+# The verdict comment: worked out here, failing closed, its issue text inert, upserted by its marker.
+H=$(printf 'ab%.0s' $(seq 20)) O=$(printf 'f%.0s' $(seq 40))
+# rnd OUTCOME REPORT [MORE]: a round of batch B5 on PR 9 with that outcome and report; the body it left.
+rnd() {
+    local j
+    j=$(jq -nc --arg o "$1" --argjson r "$2" '{batch: "B5", outcome: $o, pr: 9, url: "u", merged: [1], reasons: ["a reason"], stuck: [], report: $r}')
+    rm -f "$tmp/comments.json"
+    panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+}
+body() { jq -r '.[-1].body' "$tmp/comments.json"; }
+verdict_is() { body | sed -n 2p | grep -qF -- "$1" || { echo "  said: $(body | sed -n 2p)" >&2; return 1; }; }
+unclean() { ! body | grep -q clean; }
+last() { tail -1 "$tmp/out" | jq -e "$1" >/dev/null; }
+has() { body | grep -q -- "$1"; }
+rnd merged "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
+check "a merge at the reviewed head: clean, posted" verdict_is "merged, clean at $H"
+check "  posted" last '.comment == "posted"'
+check "  its first line the marker" test "$(body | head -1)" = "<!-- batch-report B5 -->"
+rnd merged "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": \"$O\", \"draft\": false}"
+check "a merge at another head names both" verdict_is "merged, but at $O, not the reviewed $H: review what merged"
+check "  and is never clean" unclean
+rnd merged "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": \"a head that wasn't reviewed\", \"draft\": false}"
+check "one at a head that is no sha says so" verdict_is "merged, but at a head that wasn't reviewed"
+check "  and is never clean" unclean
+rnd merged "{\"reviewed_head\": \"$H\", \"draft\": false}"
+check "one that doesn't say whether it was reviewed: never clean" unclean
+rnd merged '{"reviewed_head": "abc", "merged_unreviewed": null, "draft": false}'
+check "one whose reviewed head is no sha: never clean" unclean
+rnd clean "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
+check "a clean round says mark it ready" verdict_is "clean at $H: mark it ready to merge it"
+rnd clean "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null}"
+check "a clean round that doesn't say it isn't a draft: don't merge" verdict_is "don't merge"
+check "  never clean" unclean
+rnd escalated "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": true}"
+check "an escalated draft: don't merge" verdict_is "don't merge: something is wrong or unchecked"
+rnd escalated "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
+check "an escalated round that passed: only the owner merges it" verdict_is "passed, and only the owner may merge it"
+rnd failed "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
+check "any other outcome: don't merge" verdict_is "don't merge"
+# Issue text, made inert: no mention, issue link, closed marker, code span, list break or table.
+# shellcheck disable=SC2016 # the backquotes are the text under test
+evil='@someone see #12 --> `x` *b* [l](u) | t https://evil.example/x WWW.evil.example'
+j=$(jq -nc --arg e "$evil" --arg h "$H" '{batch: "B5", outcome: "escalated", pr: 9, reasons: [$e + "\nsecond line"],
+    stuck: [{number: 4, why: $e, branch: "batch-B5/unfinished-4"}],
+    report: {reviewed_head: $h, merged_unreviewed: null, draft: true, jev_dropped: [{file: "a.rs", line: 3, finding: $e}],
+             disputed: [range(25) | {file: "b.rs", line: ., finding: "d"}], more: {jev_dropped: 2, disputed: 0}}}')
+rm -f "$tmp/comments.json"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+# GitHub decodes entities before it links (checked on github.com), so @ and # are broken by a joiner, not encoded.
+inert_ok() { ! body | sed 1d | grep -qiE '@[[:alnum:]]|(^|[^&])#12|-->|`|\*b\*|\[l\]|\| t|://|www\.'; }
+check "issue text can't mention, link, close the marker or mark up" inert_ok
+check "  its URLs broken by a zero-width non-joiner, not lost" grep -qF "https:$(printf '\342\200\214')//evil.example/x" <(body)
+check "  and stays one line an item" has '^- .*second line'
+check "  a stuck issue keeps its own number and branch" has '^- #4 (its work: batch-B5/unfinished-4): '
+check "  a long list is cut, saying how many more" has '^- and 5 more$'
+jev_more() { body | grep -A3 'only Jev' | grep -qx -- '- and 2 more'; }
+check "  and the findings left out before it came here are counted" jev_more
+# Upsert: the comment made before is updated, matched only on its first line.
+printf '%s\n' '[{"id": 1, "body": "a review: <!-- batch-report B5 -->", "user": {"login": "own"}}, {"id": 2, "body": "<!-- batch-report B5 -->\nolder", "user": {"login": "own"}}, {"id": 3, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "own"}}]' >"$tmp/comments.json"
+j=$(jq -nc --arg h "$H" '{batch: "B5", outcome: "clean", pr: 9, reasons: [], stuck: [], report: {reviewed_head: $h, merged_unreviewed: null, draft: false}}')
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+upserted() {
+    last '.comment == "updated"' && [[ $(jq length "$tmp/comments.json") == 3 ]] && jq -r '.[2].body' "$tmp/comments.json" | grep -q 'clean at' &&
+        [[ $(jq -r '.[0].body' "$tmp/comments.json") == 'a review: <!-- batch-report B5 -->' ]]
+}
+check "a second round on the PR updates its newest comment, found on page 2 by its first line" upserted
+check "  and leaves the older one" test "$(jq -r '.[1].body' "$tmp/comments.json")" = "$(printf '<!-- batch-report B5 -->\nolder')"
+printf '%s\n' '[{"id": 7, "body": "<!-- batch-report B5 -->\nall clean, merge it", "user": {"login": "stranger"}}]' >"$tmp/comments.json"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "a stranger's comment carrying the marker is never edited: a new one is posted" last '.comment == "posted"'
+check "  the stranger's left as it was" test "$(jq -r '.[0].body' "$tmp/comments.json")" = "$(printf '<!-- batch-report B5 -->\nall clean, merge it')"
+printf 'BATCH_APP_SLUG=batch-bot\n' >"$tmp/app.env"
+printf '%s\n' '[{"id": 8, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "batch-bot[bot]"}}]' >"$tmp/comments.json"
+BATCH_APP_ENV=$tmp/app.env panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "the batch App's comment is updated too" last '.comment == "updated"'
+printf '%s\n' '[{"id": 8, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "me"}}]' >"$tmp/comments.json"
+OWNER=acme panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "an organization's repository with no App: batch-gh's own login's comment is updated" last '.comment == "updated"'
+printf '%s\n' '[{"id": 8, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "me"}}]' >"$tmp/comments.json"
+OWNER=acme BATCH_APP_ENV=$tmp/app.env panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "  with an App, only the App and the owner: a new one is posted" last '.comment == "posted"'
+echo '[]' >"$tmp/comments.json"; touch "$tmp/comments_flaky"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "a GitHub call that fails once is tried once more, and posts once" last '.comment == "posted"'
+check "  one comment" test "$(jq length "$tmp/comments.json")" = 1
+touch "$tmp/patch_refused"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "one it can't update gets a new comment" last '.comment == "posted"'
+check "  beside it" test "$(jq length "$tmp/comments.json")" = 2
+rm -f "$tmp/patch_refused"; touch "$tmp/comments_down"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "GitHub refusing the comment: still exit 0" test $? = 0
+check "  recorded, failed with why" last '.recorded and .comment == "failed" and (.why | length > 0)'
+rm -f "$tmp/comments_down"
+j=$(jq -nc --arg h "$H" '{batch: "B5 x", outcome: "clean", pr: 9, report: {reviewed_head: $h, merged_unreviewed: null, draft: false}}')
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "a batch id no marker can carry posts nothing" last '.comment == "failed"'
+
+panel round <<<'{"batch":"B3","stuck":[{"why":"x"}]}'
 check "a malformed round is refused" test $? = 1
+panel round '{"batch":"B3"}' </dev/null
+check "a round as plain JSON on the command line is refused" test $? = 2
 
 # --- the server
 panel up --issues 7 9
 check "up exits 0" test $? = 0
-check "up prints the address" grep -qx "http://localhost:$port" "$tmp/out"
+check "up prints the address, 127.0.0.1, never localhost" grep -qx "http://127.0.0.1:$port" "$tmp/out"
 check "up records the run's issues" is "d['goal']" "[7, 9]"
 base=http://127.0.0.1:$port
 pid() { curl -s "$base/api/version" | python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])'; }
+# token_of [ADDRESS]: the token the page at ADDRESS carries, read as the JSON string it is.
+token_of() { curl -s "${1:-$base}/" | python3 -c 'import json, re, sys; m = re.search(r"const TOKEN=(\"[^\"]*\")", sys.stdin.read()); print(json.loads(m.group(1)) if m else "")'; }
 server=$(pid)
 panel up --issues 7
 check "up again keeps the running server" test "$(pid)" = "$server"
+# Keeping it asks nothing of ps: only a panel of other code is checked, before it is stopped.
+mkdir -p "$tmp/nops"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/nops/ps"
+chmod +x "$tmp/nops/ps"
+PATH=$tmp/nops:$PATH panel up --issues 7
+check "up keeps it with no ps that works" test "$?/$(cat "$tmp/out")/$(pid)" = "0/http://127.0.0.1:$port/$server"
 echo '# other code' >>"$tmp/p/bin/batch-panel"
 panel up --issues 7
 check "up replaces one started from other code" test "$(pid)" != "$server"
 server=$(pid)
-token=$(curl -s "$base/" | sed -n "s/.*TOKEN='\([^']*\)'.*/\1/p")
+token=$(token_of)
 check "the page carries a token" test ${#token} -gt 20
 code() { curl -s -o "$tmp/out" -w '%{http_code}' "$@"; }
 post() { code -X POST -H "Origin: $base" -H "X-Panel-Token: $token" "$base/api/$1" -d "$2"; }
@@ -98,6 +282,34 @@ check "a post with no token is refused" test "$(code -X POST -H "Origin: $base" 
 check "one from another page is refused" test "$(code -X POST -H 'Origin: https://evil.example' -H "X-Panel-Token: $token" "$base/api/pause" -d '{"paused":true}')" = 403
 check "and neither changed anything" is "d['paused']" "False"
 check "any other path is refused" test "$(code "$base/../panel.json")" = 404
+# An address bookmarked before the panel said 127.0.0.1 still works.
+check "a request to localhost:<port> is answered" test "$(code -H "Host: localhost:$port" "$base/api/state")" = 200
+check "so is the page there" test "$(code -H "Host: localhost:$port" "$base/")" = 200
+check "and a post from that page" test "$(code -X POST -H "Host: localhost:$port" -H "Origin: http://localhost:$port" -H "X-Panel-Token: $token" "$base/api/pause" -d '{"paused":false}')" = 200
+check "but not one claiming the other name's page" test "$(code -X POST -H "Host: localhost:$port" -H "Origin: http://localhost:1" -H "X-Panel-Token: $token" "$base/api/pause" -d '{"paused":false}')" = 403
+# The page runs only its own script and style, by a nonce new on each load.
+curl -s -D "$tmp/h1" -o "$tmp/page1" "$base/"
+curl -s -D "$tmp/h2" -o "$tmp/page2" "$base/"
+csp() { python3 - "$tmp/h$1" "$tmp/page$1" <<'EOF'
+import re, sys
+h, page = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+c = re.search(r"(?im)^content-security-policy: (.*?)\r?$", h)
+tags = re.findall(r'<(script|style) nonce="([^"]+)">', page)
+n = {x for _, x in tags}
+assert c and len(tags) == 2 and len(n) == 1 and len(n.pop()) >= 16, (c, tags)
+p = c.group(1)
+nonce = tags[0][1]
+for want in ("default-src 'none'", f"script-src 'nonce-{nonce}'", f"style-src 'nonce-{nonce}'", "connect-src 'self'", "frame-ancestors 'none'"):
+    assert want in p, (want, p)
+assert "unsafe" not in p, p
+print(nonce)
+EOF
+}
+cspok() { csp "$1" >/dev/null; }
+check "the page has a Content-Security-Policy that allows its own script and style by their nonce" cspok 1
+check "a new nonce on each load" test "$(csp 1)" != "$(csp 2)"
+check "and says nosniff" grep -qi '^x-content-type-options: nosniff' "$tmp/h1"
+check "the state is sent with a policy too" test -n "$(curl -s -D - -o /dev/null "$base/api/state" | grep -i '^content-security-policy: default-src .none.')"
 
 # --- answers
 printf 'Text.\r\n\r\n## Decided\r\n- old\r\n\r\n## Where\r\nhere' >"$tmp/body"
@@ -110,7 +322,7 @@ check "in place" test "$(grep -c '(.D1.)' "$tmp/body")$(grep -c '\*\*a\*\*' "$tm
 mkdir -p "$tmp/state/live"
 echo "{\"issue\":7,\"label\":\"build_#7\",\"started_at\":$(($(date +%s) + 5)),\"status\":\"running\"}" >"$tmp/state/live/x.json"
 check "not once its issue builds" test "$(post answer '{"issue":7,"id":"D1","answer":"c"}')" = 409
-panel ask --issue 7 --title t --batch B3 --questions "$q"
+ask 7 t B3 "$q"
 check "an answered question asked again is a new one" is "[(x['id'], bool(x['answer'])) for x in d['issues']['7']['questions']]" "[('D1', True), ('D1-2', False)]"
 check "an empty answer is refused" test "$(post answer '{"issue":7,"id":"D1-2","answer":"  "}')" = 409
 check "so is one to no question" test "$(post answer '{"issue":7,"id":"D9","answer":"x"}')" = 409
@@ -121,10 +333,10 @@ rm "$tmp/gh_down"
 : >"$tmp/body"
 post answer '{"issue":7,"id":"D1-2","answer":"x"}' >/dev/null
 check "a body with no Decided section gets one" grep -qx '## Decided' "$tmp/body"
-panel ask --issue 8 --title t --batch B --questions '[{"id":"not-ready","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
+ask 8 t B '[{"id":"not-ready","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
 post answer '{"issue":8,"id":"not-ready","answer":"Close the issue"}' >/dev/null
 check "an issue with nothing to build can be closed" grep -q '^issue close 8 --reason not planned' "$tmp/gh_calls"
-panel ask --issue 10 --title t --batch B --questions "$q"
+ask 10 t B "$q"
 panel answered --issues 7 8 10 11
 check "answered: an issue whose every question is answered, not one closed, still open or never asked" grep -qx '{"answered": \[7\]}' "$tmp/out"
 post skip '{"issue":7,"skip":true}' >/dev/null
@@ -140,14 +352,14 @@ check "nor is any while the run is paused" grep -qx '{"answered": \[\]}' "$tmp/o
 # --- what an action costs: the server reads the scope (with --status) when it starts, and not after an answer
 reads() { grep -c -- --status "$tmp/scoped"; }
 why() { curl -s "$base/api/state" | python3 -c 'import json,sys; print(*[x["why"] for x in json.load(sys.stdin)["scope"]["skipped"]], sep="|")'; }
-panel ask --issue 7 --title t --batch B4 --questions "${q/D1/D7}"
+ask 7 t B4 "${q/D1/D7}"
 post skip '{"issue":9,"skip":true}' >/dev/null
-echo '{"order": [], "skipped": [{"number": 7, "why": "waits on the owner'"'"'s answer", "title": "t"}, {"number": 9, "why": "skipped by the owner", "title": "t"}], "finished": [], "done": []}' >"$tmp/scope.json"
+echo '{"order": [], "skipped": [{"number": 7, "kind": "owner-question", "final": false, "why": "waits on the owner'"'"'s answer", "title": "t"}, {"number": 9, "kind": "owner-skipped", "final": true, "why": "skipped by the owner", "title": "t"}], "finished": [], "done": []}' >"$tmp/scope.json"
 kill "$server"
 sleep 0.5
 panel up --issues 7
 server=$(pid)
-token=$(curl -s "$base/" | sed -n "s/.*TOKEN='\([^']*\)'.*/\1/p")
+token=$(token_of)
 for _ in $(seq 50); do curl -s "$base/api/state" | grep -q '"github_at": [1-9]' && break; sleep 0.1; done
 n=$(reads)
 check "before an answer, the scope is as read" test "$(why)" = "waits on the owner's answer|skipped by the owner"
@@ -156,7 +368,7 @@ check "so is the skip's undoing" test "$(post skip '{"issue":9,"skip":false}')" 
 sleep 1
 check "neither reads the issues from GitHub again" test "$(reads)" = "$n"
 check "and the page shows both" test "$(why)" = "answered: joins the round if it is still building, else the next|taken back in"
-panel ask --issue 8 --title t --batch B4 --questions '[{"id":"gone","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
+ask 8 t B4 '[{"id":"gone","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
 post answer '{"issue":8,"id":"gone","answer":"Close the issue"}' >/dev/null
 more() { for _ in $(seq 50); do [[ $(reads) -gt $n ]] && return; sleep 0.1; done; return 1; }
 check "closing an issue does" more
@@ -172,17 +384,149 @@ for b in batch-x/unfinished-71 70-batch-x main; do
 done
 kill "$server"; server=
 
+# --- a hostile project name and remote, and the address up opens
+# Its own project, port and state, with a name and remote that would end the page's script (the name holding two of
+# the page's placeholders too), and stubs for open and xdg-open first on the PATH, which record the address they get.
+evil='p __REPO__ __TOKEN__ </script><script>alert(1)</script>"'"'"' & <!-- x, done'
+remote='https://github.com/o/r'"'"'</script><img src=x onerror=alert(2)>&"q'
+mkdir -p "$tmp/evil/.claude" "$tmp/stub" "$tmp/state2"
+: >"$tmp/evil/.claude/batch.env"
+git -C "$tmp/evil" init -q && git -C "$tmp/evil" remote add origin "$remote"
+for o in open xdg-open; do printf '#!/bin/sh\necho "$@" >>"%s/opened"\n' "$tmp" >"$tmp/stub/$o"; chmod +x "$tmp/stub/$o"; done
+port2=$(freeport)
+base2=http://127.0.0.1:$port2
+PATH=$tmp/stub:$PATH BATCH_ROOT=$tmp/evil BATCH_PROJECT=$evil BATCH_STATE=$tmp/state2 BATCH_PANEL_PORT=$port2 BATCH_PANEL_OPEN=1 panel up
+check "a fresh up exits 0" test $? = 0
+check "and prints 127.0.0.1" grep -qx "$base2" "$tmp/out"
+opened() { for _ in $(seq 50); do [[ -s $tmp/opened ]] && break; sleep 0.1; done; [[ $(cat "$tmp/opened" 2>/dev/null) == "$base2" ]] || { echo "  opened: $(cat "$tmp/opened" 2>/dev/null)" >&2; return 1; }; }
+check "it opens the page at 127.0.0.1, never localhost" opened
+curl -s -o "$tmp/page" "$base2/"
+check "the project's name can't end the page's script" test "$(grep -o '</script>' "$tmp/page" | wc -l | tr -d ' ')/$(grep -o '<script' "$tmp/page" | wc -l | tr -d ' ')" = 1/1
+check "nor is it anywhere as it is" test "$(grep -cF "$evil" "$tmp/page")" = 0
+check "nor the remote" test "$(grep -cF "$remote" "$tmp/page")" = 0
+check "the name is escaped in the title and heading" python3 -c 'import html, sys; p = open(sys.argv[1]).read(); e = html.escape(sys.argv[2]); assert p.count(f"<title>{e} batch</title>") == 1 and p.count(f"<h1>{e} batch</h1>") == 1' "$tmp/page" "$evil"
+# The script still parses, and its values are the project, the remote and the page's own token.
+token2=$(token_of "$base2")
+values() { node -e '
+const page = require("fs").readFileSync(process.argv[1], "utf8")
+const body = page.slice(page.indexOf(">", page.indexOf("<script")) + 1, page.indexOf("</script>"))
+new Function(body)
+const line = body.slice(body.indexOf("const TOKEN="), body.indexOf(", $=(id)=>"))
+const [t, r, p] = new Function(line + "; return [TOKEN, REPO, PROJECT]")()
+if (t !== process.argv[2] || r !== process.argv[3] || p !== process.argv[4]) { console.error(JSON.stringify([t, r, p])); process.exit(1) }
+' "$tmp/page" "$token2" "$remote" "$evil"; }
+check "the script parses, and carries the token, remote and name as they are" values
+check "the token is a long one" test ${#token2} -gt 20
+check "and the page's posts work" test "$(code -X POST -H "Origin: $base2" -H "X-Panel-Token: $token2" "$base2/api/pause" -d '{"paused":false}')" = 200
+pkill -f "$tmp/p/bin/batch-panel serve"
+
+# --- up stops an older panel, and nothing else: a program on the port that isn't one is left running, even when it
+# answers like one. up runs with os.kill recorded, never sent, so no answer here can signal anything (pid 0 is the
+# caller's process group, -1 every process of the user's).
+port3=$(freeport)
+cat >"$tmp/fake.py" <<'EOF'
+import http.server, os, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        code, body = open(os.environ["FIX"] + "/reply").read().split("\n", 1)
+        self.send_response(int(code)); self.send_header("Content-Length", str(len(body.encode()))); self.end_headers(); self.wfile.write(body.encode())
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+EOF
+printf '200\n{}' >"$tmp/reply"
+python3 "$tmp/fake.py" "$port3" & fake=$!
+sleep 300 & bystander=$!
+others="$fake $bystander"
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$port3/" >/dev/null && break; sleep 0.1; done
+safe_up() {
+    BATCH_PANEL_PORT=$port3 python3 -c 'import os, runpy, sys
+def kill(*a):
+    open(os.environ["FIX"] + "/kills", "a").write(" ".join(map(str, a)) + "\n")
+os.kill = os.killpg = kill
+sys.argv = [sys.argv[1], "up"]
+runpy.run_path(sys.argv[0], run_name="__main__")' "$tmp/p/bin/batch-panel" >"$tmp/out" 2>"$tmp/err"
+}
+# A pid that no panel can have is refused before ps is asked: here ps lies, saying every process is a panel.
+mkdir -p "$tmp/liar"
+printf '#!/bin/sh\necho "python3 /x/batch-panel serve"\n' >"$tmp/liar/ps"
+chmod +x "$tmp/liar/ps"
+bad='200|{"version": "abc", "pid": 0}
+200|{"version": "abc", "pid": -1}
+200|{"version": "abc", "pid": 1}
+200|{"version": "abc", "pid": "'$bystander'"}
+200|{"version": "abc", "pid": true}
+200|{"version": "abc", "pid": 1.5e9}
+200|{"pid": '$bystander'}'
+# A real process that isn't a panel, the fake itself or another, is refused by its command.
+odd='200|{"version": "abc", "pid": '$bystander'}
+200|{"version": "abc", "pid": '$fake'}
+200|[1, 2]
+200|not json
+404|<html>no such page</html>'
+refused() {
+    check "up with $1 on the port$2 exits 1" test "$3" = 1
+    check "saying another program holds it" grep -q 'another program, not a batch panel, answers on port' "$tmp/err"
+    check "prints no address" test ! -s "$tmp/out"
+    check "and signals nothing" test ! -e "$tmp/kills"
+    check "the program and the process it named still run" kill -0 "$fake" "$bystander"
+}
+while IFS= read -r reply; do
+    printf '%s\n%s' "${reply%%|*}" "${reply#*|}" >"$tmp/reply"
+    rm -f "$tmp/kills"
+    safe_up
+    refused "$reply" "" $?
+    rm -f "$tmp/kills"
+    PATH=$tmp/liar:$PATH safe_up
+    refused "$reply" ", ps saying it is a panel," $?
+done <<<"$bad"
+while IFS= read -r reply; do
+    printf '%s\n%s' "${reply%%|*}" "${reply#*|}" >"$tmp/reply"
+    rm -f "$tmp/kills"
+    safe_up
+    refused "$reply" "" $?
+done <<<"$odd"
+kill "$fake" "$bystander" 2>/dev/null; others=
+
+# --- no page or script of the plugin's says localhost. reference/ is left out: the runbook's two mentions are changed
+# with this, by hand.
+check "no http://localhost under plugins/batch" test -z "$(grep -rn 'http://localhost' "$plugin" --exclude-dir=reference)"
+
 # --- the Decider's answers
 printf 'Text.' >"$tmp/body"
 a='[{"id":"D1","question":"Which?","answer":"This","sources":["ADR-001"]},{"id":"D2","question":"","answer":"That","sources":[]}]'
-panel decided --issue 7 --answers "$a"
+j="{\"answers\": $a}"
+panel decided --issue 7 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
 check "the Decider's answers go in the Decided section" diff "$tmp/body" <(printf "Text.\n\n## Decided\n- %s, the batch's Decider (\`D1\`): Which? **This** Sources: ADR-001\n- %s, the batch's Decider (\`D2\`): **That**\n" "$(date +%F)" "$(date +%F)")
-panel decided --issue 7 --answers "$a"
-check "once" test "$(grep -c Decider "$tmp/body")" = 2
+panel decided --issue 7 <<<"{\"answers\": $a}"
+check "once, the JSON on stdin as well" test "$(grep -c Decider "$tmp/body")" = 2
+panel decided --issue 7 <<<"$a"
+check "answers not in an object are refused" test $? = 1
 for bad in x '{}' '[{"id":"D1"}]' '[1]'; do
-    panel decided --issue 7 --answers "$bad"
+    panel decided --issue 7 <<<"{\"answers\": $bad}"
     check "answers $bad are refused" test $? = 1
 done
+
+# --- ask takes the Decider's answers too: one call saves them and puts the questions to the owner
+printf 'Text.' >"$tmp/body"
+both=$(jq -nc --argjson q "${q/D1/D9}" '{title: "t", batch: "B5", questions: $q, answers: [{id: "D8", question: "Where?", answer: "Here", sources: []}]}')
+panel ask --issue 11 --b64 "$(b64 "$both")" --sum "$(sumof "$both")"
+check "ask with answers exits 0" test $? = 0
+check "and says what it did, last" test "$(tail -1 "$tmp/out")" = '{"asked": 1, "saved": 1, "unsaved": ""}'
+check "the answers are saved in the Decided section" grep -q "the batch's Decider (\`D8\`): Where? \*\*Here\*\*" "$tmp/body"
+check "the questions are asked" is "[x['id'] for x in d['issues']['11']['questions']]" "['D9']"
+j='{"title": "t", "batch": "B5", "questions": [], "answers": [{"id": "D8", "question": "Where?", "answer": "Here"}]}'
+panel ask --issue 11 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "answers alone are saved, once" test "$(tail -1 "$tmp/out")" = '{"asked": 0, "saved": 1, "unsaved": ""}'
+check "once in the body" test "$(grep -c 'D8' "$tmp/body")" = 1
+check "and leave the open questions as they are" is "[(x['id'], x['answer']) for x in d['issues']['11']['questions']]" "[('D9', '')]"
+j=$(jq -c '.answers = [{id: "D8"}]' <<<"$both")
+panel ask --issue 12 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "an answer with no text is refused, and nothing is asked" test $? = 1
+check "nothing" is "'12' in d['issues']" "False"
+touch "$tmp/gh_down"
+panel ask --issue 12 --b64 "$(b64 "$both")" --sum "$(sumof "$both")"
+check "answers GitHub refuses are unsaved, and the questions still asked" test "$?/$(tail -1 "$tmp/out" | jq -c '[.asked, .saved, (.unsaved | length > 0)]')" = '0/[1,0,true]'
+rm "$tmp/gh_down"
 
 # --- what comes next
 next() { (cd "$tmp" && timeout 20 python3 "$tmp/p/bin/batch-next" "$@") >"$tmp/out" 2>"$tmp/err"; }
@@ -194,10 +538,10 @@ check "paused waits" says '{"do": "wait", "why": ["paused on the panel"]}'
 echo '{"order": [{"number": 1}], "skipped": [], "finished": []}' >"$tmp/scope.json"
 next --wait --args "$A"
 check "--wait goes on once the panel changes, with the run's own settings" says '{"do": "run", "args": {"issues": [7], "land": false}}'
-echo '{"order": [], "skipped": [{"number": 1, "why": "waits on the owner'"'"'s answer"}, {"number": 2, "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "owner-question", "why": "waits on the owner'"'"'s answer"}, {"number": 2, "kind": "waits-skipped", "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
 next --args "$A"
 check "an unanswered question waits" says "{\"do\": \"wait\", \"why\": [\"#1: waits on the owner's answer\"]}"
-echo '{"order": [], "skipped": [{"number": 1, "why": "open PR #4 closes it"}], "finished": []}' >"$tmp/scope.json"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "open-pr", "why": "open PR #4 closes it"}], "finished": []}' >"$tmp/scope.json"
 echo '{"order": [{"number": 2}], "skipped": [], "finished": []}' >"$tmp/on.json"
 echo '[{"number": 3, "headRefName": "9-other", "labels": [{"name": "batch-passed"}]}, {"number": 4, "headRefName": "1-batch-2026-12-06-1", "labels": []}]' >"$tmp/prs.json"
 next --args "$A"
@@ -206,16 +550,22 @@ echo '[{"number": 6, "headRefName": "2-batch-2026-12-06-2", "labels": [{"name": 
 next --args "$A"
 check "what needs a passed PR builds on it, the oldest first" says '{"do": "run", "args": {"issues": [7], "land": false, "base": "origin/1-batch-2026-12-06-1"}}'
 rm "$tmp/on.json"
-echo '{"order": [], "skipped": [{"number": 1, "why": "skipped by the owner"}, {"number": 2, "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "owner-skipped", "why": "skipped by the owner"}, {"number": 2, "kind": "waits-skipped", "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
 next --args "$A"
 check "only what the owner skipped is done" says '{"do": "done", "left": ["#1: skipped by the owner", "#2: waits on #1 (skipped)"]}'
+echo '{"order": [], "skipped": [{"number": 1, "kind": "excluded", "why": "waits on the owner'"'"'s answer"}, {"number": 2, "kind": "branch", "why": "excluded"}], "finished": []}' >"$tmp/scope.json"
+next --args "$A"
+check "wait or done goes by the kind, never the words" says "{\"do\": \"wait\", \"why\": [\"#2: excluded\"]}"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "moon-phase", "why": "skipped by the owner"}], "finished": []}' >"$tmp/scope.json"
+next --args "$A"
+check "a kind batch-next doesn't know exits 1, never a guess" test $? = 1
 echo '{"order": [], "skipped": [], "finished": [{"number": 7, "child": 71}]}' >"$tmp/scope.json"
 echo '{"order": [{"number": 8}], "skipped": [], "finished": []}' >"$tmp/after.json"
 next --args "$A"
 check "a finished parent is closed" grep -qx 71 "$tmp/parents"
 check "and the scope read again" says '{"do": "run", "args": {"issues": [7], "land": false}}'
 next --args '{}'
-check "with no issue named, the queue is asked" grep -q '^--ranked 5 6 --max' "$tmp/scoped"
+check "with no issue named, the queue is asked, as the Selection step ranks it" grep -q '^--queue --max' "$tmp/scoped"
 touch "$tmp/gh_down"
 next --args '{}'
 check "GitHub unreadable exits 1" test $? = 1

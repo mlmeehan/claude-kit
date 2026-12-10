@@ -1,6 +1,6 @@
 ---
 name: batch-reader
-description: The batch workflow's read-only steps (the runbook: Selection, Triage, Decider, Review slices, Review, Refute). Reads code and runs read-only commands, batch-gh and Jev; never edits a file.
+description: The batch workflow's read-only role. Reads code and runs read-only commands, batch-gh and Jev, and judges; never edits a file.
 tools: Bash, Read, Glob, Grep, ToolSearch, LSP, Skill, WebFetch, WebSearch
 disallowedTools: Edit, Write, NotebookEdit
 model: opus

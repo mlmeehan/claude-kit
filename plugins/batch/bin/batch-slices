@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Splits what the integration branch changed into the review's slices (the runbook, What each command does: Slices).
+
+  batch-slices BRANCH --base BASE [--since SHA] [--at SHA] [--lines N]
+
+Reads git only, from the repository the current folder is in: refs and objects are shared by every worktree, so no
+checkout is read and none is needed. It changes nothing but origin/BRANCH, which it fetches first
+(`git fetch origin +refs/heads/BRANCH:refs/remotes/origin/BRANCH`; a failed fetch is an error).
+
+The tip is origin/BRANCH's full sha after the fetch; with --at, SHA, which must be exactly that tip. Every diff and log
+names the tip, never HEAD or a branch name, so the local branch, HEAD and the worktrees' files don't matter.
+
+What changed:
+  round 1 (no --since)  `git diff --numstat -M BASE...<tip>`.
+  --since SHA           what the branch gained since SHA, an ancestor of the tip: each commit of
+                        `git log --first-parent SHA..<tip>`, its own diff. A merge whose other parents are all in BASE
+                        or origin/main (a merge of origin/main) counts only what resolving it changed (its
+                        --remerge-diff), never main's own changes; any other merge (a leaf's) its whole diff against its
+                        first parent. Per path, the lines are summed.
+A renamed file is its new path, a binary file 1 line.
+
+Slicing, about N changed lines a slice (default 1500), the same on every run: in path order, a directory whose changes
+come to N or less is never split (so a package, top-level or with its own manifest, stays together); a bigger one is
+split by subdirectory, then by file; neighbouring pieces are merged while they come to N or less; a file over N is a
+slice alone. Ids are s1..sK in path order. A slice names a directory as "<dir>/" when every changed path under it is in
+that slice (and, with --since, every path `git diff SHA..<tip>` changes under it, so a reader's diff of it brings in
+none of main's); otherwise it names the files. Every changed path is in exactly one slice.
+
+A slice's issues are those the "GH #<n>:" subjects name of the commits in range that touch its paths (a merge touches
+what its first-parent diff does), the range being <tip> minus SHA (round 1: BASE), BASE and origin/main; sorted.
+
+Prints, as its last line, one compact JSON object:
+  {"head":"<tip>","slices":[{"id":"s1","paths":[...],"issues":[n],"lines":n},...],"changed":<changed paths>,
+   "crc":"<bytes>:<crc32>"}
+crc is the UTF-8 length and CRC-32 (lib/common.py, payload_sum) of {"head","slices"} exactly as printed, the bytes
+JSON.stringify gives for {head, slices} once parsed, so a miscopied head is caught as well as a miscopied path.
+Nothing changed: "slices":[], "changed":0, and crc covers {"head":"<tip>","slices":[]}.
+
+Exits 0 with it; 1 with {"error": why} on a failed fetch or git command, an unknown or non-ancestor --since, an --at
+that isn't origin/BRANCH's tip, or a path that isn't UTF-8; 2 on usage (bad arguments, BRANCH not a batch's branch, a
+SHA that isn't a full sha).
+"""
+import argparse
+import bisect
+import json
+import re
+import secrets
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from common import BATCH_BRANCH, ROOT, payload_sum  # noqa: E402
+
+REF = re.compile(r"[\w./-]+")
+SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+ISSUE = re.compile(r"GH #(\d+):")
+# Flags every diff and log takes, so a user's config (color, signatures, an external diff) can't change the output.
+PLAIN = ["--no-color", "--no-ext-diff", "--no-textconv"]
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*args):
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def git(*args):
+    out = run(*args)
+    if out.returncode != 0:
+        why = (out.stderr.strip() or out.stdout.strip()).decode("utf-8", "replace")
+        raise Failed(f"git {' '.join(args[:3])}: {why[:300]}")
+    return out.stdout
+
+
+def ok(*args):
+    return run(*args).returncode == 0
+
+
+def commit(ref):
+    """The full sha ref names, a commit, or None."""
+    out = run("rev-parse", "-q", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    return out.stdout.decode().strip() if out.returncode == 0 else None
+
+
+def path(raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Failed(f"a changed path isn't UTF-8: {raw!r}") from None
+
+
+def numstat(tokens):
+    """(path, lines) of each -z --numstat entry in tokens: a rename is its new path, a binary file 1 line."""
+    it = iter(tokens)
+    for t in it:
+        added, deleted, name = t.split(b"\t", 2)
+        if not name:  # a rename or copy: the old path, then the new
+            next(it)
+            name = next(it)
+        yield path(name), 1 if added == b"-" else int(added) + int(deleted)
+
+
+def changes(*args):
+    """{path: lines} of `git diff --numstat -z -M args`."""
+    out = {}
+    for p, n in numstat([t for t in git("diff", *PLAIN, "--numstat", "-z", "-M", *args).split(b"\0") if t]):
+        out[p] = out.get(p, 0) + n
+    return out
+
+
+def log(*args):
+    """[(sha, parents, subject, [entry token])] of `git log -z args`, an entry token being one NUL-separated field of
+    the commit's diff. Each commit's header carries a token no path can hold, so a file name never reads as a commit."""
+    mark = "\x01" + secrets.token_hex(8)
+    out, cur = [], None
+    for t in git("log", "-z", *PLAIN, "--no-show-signature", f"--format={mark}%H %P%x02%s", *args).split(b"\0"):
+        if t.startswith(mark.encode()):
+            head, subject = t[len(mark):].split(b"\x02", 1)
+            shas = head.decode().split()
+            cur = (shas[0], shas[1:], subject.decode("utf-8", "replace"), [])
+            out.append(cur)
+        elif cur is not None and t:
+            if not cur[3] and t.startswith(b"\n"):  # git starts a commit's diff with a newline
+                t = t[1:]
+            if t:
+                cur[3].append(t)
+    return out
+
+
+def gained(since, tip, mains):
+    """{path: lines} the branch gained since `since`: each first-parent commit's own diff, a merge of main only what
+    resolving it changed."""
+    out = {}
+
+    def add(entries):
+        for p, n in numstat(entries):
+            out[p] = out.get(p, 0) + n
+
+    merges, others = [], []
+    for sha, parents, _, entries in log("--first-parent", "--diff-merges=off", "--numstat", "-M", f"{since}..{tip}"):
+        if len(parents) < 2:
+            add(entries)
+        elif len(parents) == 2 and any(ok("merge-base", "--is-ancestor", parents[1], m) for m in mains):
+            merges.append(sha)
+        else:
+            others.append(sha)
+    for shas, how in ((merges, "--diff-merges=remerge"), (others, "--diff-merges=first-parent")):
+        if shas:
+            got = log("--no-walk=unsorted", how, "--numstat", "-M", *shas)
+            if sorted(c[0] for c in got) != sorted(shas):
+                raise Failed(f"git log {how} didn't read every merge")
+            for c in got:
+                add(c[3])
+    return out
+
+
+def touched(tip, exclude):
+    """{path: {issue}}: the issues "GH #<n>:" subjects name, of the commits in tip minus exclude, by path each touches
+    (a merge: its first-parent diff; a rename: both paths)."""
+    out = {}
+    for _, _, subject, entries in log("--name-only", "--no-renames", "--diff-merges=first-parent", tip, *(f"^{x}" for x in exclude)):
+        m = ISSUE.match(subject)
+        if m:
+            for t in entries:
+                out.setdefault(path(t), set()).add(int(m.group(1)))
+    return out
+
+
+def under(paths, d):
+    """The [lo, hi) range of the sorted paths under directory d ("<dir>/")."""
+    return bisect.bisect_left(paths, d), bisect.bisect_left(paths, d[:-1] + "0")  # "0" sorts right after "/"
+
+
+def units(paths, lines, limit):
+    """Contiguous [lo, hi) ranges of the sorted paths, in order: a directory whose changes come to limit or less is one
+    range; a bigger one is split by subdirectory, then file. The repository's root is always split."""
+    total = [0]
+    for p in paths:
+        total.append(total[-1] + lines[p])
+    out = []
+
+    def split(prefix, lo, hi):
+        if prefix and total[hi] - total[lo] <= limit:
+            out.append((lo, hi))
+            return
+        i = lo
+        while i < hi:
+            rest = paths[i][len(prefix):]
+            if "/" in rest:
+                d = prefix + rest.split("/", 1)[0] + "/"
+                j = under(paths, d)[1]
+                split(d, i, min(j, hi))
+                i = min(j, hi)
+            else:
+                out.append((i, i + 1))
+                i += 1
+
+    split("", 0, len(paths))
+    return out, total
+
+
+def pack(ranges, total, limit):
+    """Neighbouring ranges merged while they come to limit or less: [(lo, hi)] of each slice."""
+    out, cur = [], None
+    for lo, hi in ranges:
+        if cur and total[hi] - total[cur[0]] > limit:
+            out.append(cur)
+            cur = None
+        cur = (cur[0] if cur else lo, hi)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def named(paths, lo, hi, reach):
+    """The names of slice [lo, hi): "<dir>/" for the highest directory all of whose paths in reach (the sorted paths a
+    reader's diff shows, a superset of the changed ones) are changed paths of this slice; else the file."""
+    out, i = [], lo
+    while i < hi:
+        p = paths[i]
+        parts = p.split("/")[:-1]
+        name, end = p, i + 1
+        for k in range(1, len(parts) + 1):
+            d = "/".join(parts[:k]) + "/"
+            a, b = under(paths, d)
+            if a >= lo and b <= hi:
+                ra, rb = under(reach, d)
+                if rb - ra == b - a:  # reach holds every changed path: no more under d means none outside the slice
+                    name, end = d, b
+                    break
+        out.append(name)
+        i = end
+    return out
+
+
+def slices(lines, issues, limit, reach):
+    paths = sorted(lines)
+    ranges, total = units(paths, lines, limit)
+    out = []
+    for k, (lo, hi) in enumerate(pack(ranges, total, limit), 1):
+        found = set()
+        for p in paths[lo:hi]:
+            found |= issues.get(p, set())
+        out.append({"id": f"s{k}", "paths": named(paths, lo, hi, reach), "issues": sorted(found), "lines": total[hi] - total[lo]})
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="batch-slices")
+    ap.add_argument("branch")
+    ap.add_argument("--base", required=True)
+    ap.add_argument("--since")
+    ap.add_argument("--at")
+    ap.add_argument("--lines", type=int, default=1500)
+    a = ap.parse_args()
+    if not BATCH_BRANCH.match(a.branch):
+        ap.error(f"{a.branch} isn't a batch's branch")
+    if not REF.fullmatch(a.base) or a.base.startswith("-"):
+        ap.error(f"{a.base} isn't a ref")
+    for k in ("since", "at"):
+        v = getattr(a, k)
+        if v is not None and not SHA.fullmatch(v):
+            ap.error(f"--{k} {v} isn't a full sha")
+    if a.lines < 1:
+        ap.error("--lines must be 1 or more")
+    try:
+        git("fetch", "-q", "--no-tags", "origin", f"+refs/heads/{a.branch}:refs/remotes/origin/{a.branch}")
+        tip = commit(f"refs/remotes/origin/{a.branch}")
+        if not tip:
+            raise Failed(f"origin has no {a.branch}")
+        if a.at and a.at != tip:
+            raise Failed(f"--at {a.at} isn't origin/{a.branch}'s tip, {tip}")
+        base = commit(a.base)
+        if not base:
+            raise Failed(f"{a.base} isn't a commit")
+        mains = [base] + [m for m in [commit("refs/remotes/origin/main")] if m]
+        if a.since:
+            if commit(a.since) != a.since:
+                raise Failed(f"--since {a.since} isn't a commit here")
+            if not ok("merge-base", "--is-ancestor", a.since, tip):
+                raise Failed(f"--since {a.since} isn't an ancestor of origin/{a.branch}'s tip, {tip}")
+            lines = gained(a.since, tip, mains)
+            reach = sorted(set(lines) | {path(t) for t in git("diff", *PLAIN, "--name-only", "-z", "--no-renames", a.since, tip).split(b"\0") if t})
+        else:
+            lines = changes(f"{base}...{tip}")
+            reach = sorted(lines)
+        issues = touched(tip, [a.since or base, *mains]) if lines else {}
+        out = slices(lines, issues, a.lines, reach)
+    except (Failed, ValueError, RuntimeError) as e:  # ValueError, RuntimeError: git output it couldn't parse
+        sys.stderr.write(f"slices: {e}\n")
+        print(json.dumps({"error": str(e)}))
+        sys.exit(1)
+    text = json.dumps({"head": tip, "slices": out}, separators=(",", ":"), ensure_ascii=False)
+    line = json.dumps({"head": tip, "slices": out, "changed": len(lines), "crc": payload_sum(text.encode("utf-8"))},
+                      separators=(",", ":"), ensure_ascii=False)
+    sys.stdout.flush()
+    sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
+
+
+if __name__ == "__main__":
+    main()

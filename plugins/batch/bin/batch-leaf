@@ -24,16 +24,27 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
-ID = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d*")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from common import BATCH_BRANCH, BATCH_ID  # noqa: E402
+
+ID = re.compile(BATCH_ID)
 LEAF = re.compile(rf"batch-({ID.pattern})/leaf-(\d+)")
 KEPT = re.compile(rf"batch-({ID.pattern})/unfinished-(\d+)(-\d+)?")
-OWN = re.compile(rf"(\d+)-batch-({ID.pattern})")
 IDLE_S = float(os.environ.get("BATCH_IDLE_S", "3600"))
 
 
 class Failed(Exception):
     pass
+
+
+def short(ref):
+    """A local or origin branch's name, from its ref."""
+    for p in ("refs/heads/", "refs/remotes/origin/"):
+        if ref.startswith(p):
+            return ref[len(p):]
+    return ref
 
 
 def git(*args, at=None):
@@ -131,7 +142,7 @@ def main():
             out["removed"].append(a.branch)
         elif a.cmd == "list":
             out["kept"] = kept()
-            out["stray"] = [{"issue": int(m.group(1)), "branch": b} for b in branches() if (m := OWN.fullmatch(b)) and not git("for-each-ref", "--contains", b, "refs/remotes/origin").strip()]
+            out["stray"] = [{"issue": int(m.group("lead")), "branch": b} for b in branches() if (m := BATCH_BRANCH.match(b)) and not git("for-each-ref", "--contains", b, "refs/remotes/origin").strip()]
         elif a.cmd == "leftovers":
             for b in branches():
                 m = LEAF.fullmatch(b)
@@ -147,7 +158,7 @@ def main():
                     out["left"].append(f"{b}: used in the last hour")
                     continue
                 refs = git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin").split()
-                clear(b, [r for r in refs if r == "refs/remotes/origin/main" or ((o := OWN.search(r)) and o.group(2) == m.group(1))], out)
+                clear(b, [r for r in refs if r == "refs/remotes/origin/main" or ((o := BATCH_BRANCH.match(short(r))) and o.group("batch") == m.group(1))], out)
             out["kept"] = kept()
         else:
             git("rev-parse", "-q", "--verify", f"{a.into}^{{commit}}")

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
-# The batch GitHub App's token (the runbook, The batch App): batch-app --check names the App and its calls left this
-# hour. batch-gh calls lib/app_token.py itself.
-exec python3 "$(dirname "$(realpath "$0")")/../lib/app_token.py" "$@"
+# The batch GitHub App (the runbook, The batch App): batch-app --check names the App and its calls left this hour. It
+# never prints the token: batch-gh runs lib/app_token.py itself and hands the token only to gh, so no agent's
+# transcript holds one.
+[[ $# == 1 && $1 == --check ]] || { echo "usage: batch-app --check" >&2; exit 2; }
+exec python3 "$(dirname "$(realpath "$0")")/../lib/app_token.py" --check

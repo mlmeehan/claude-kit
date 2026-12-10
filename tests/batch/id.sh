@@ -49,9 +49,21 @@ printf '9-batch-%s-12\n9-batch-fix\n1-batch-%s-99x\n' "$day" "$day" >"$tmp/prs"
 fresh d; id; check "past a merged PR's head, and only a whole id counts" gives "$day-13"
 
 fresh e
-for i in 1 2 3 4 5 6; do (cd "$tmp/repo" && "$root/batch-id") >"$tmp/many.$i" 2>/dev/null & done
+for i in 1 2 3 4 5 6; do (cd "$tmp/repo" && "$root/batch-id"; echo "exit $?" >"$tmp/many.$i.rc") >"$tmp/many.$i" 2>"$tmp/many.$i.err" & done
 wait
-check "six runs at once get six ids" test "$(cat "$tmp"/many.* | sort -u | wc -l | tr -d " ")" = 6
+manyok() { [[ $(cat "$tmp"/many.? | sort -u | wc -l | tr -d " ") == 6 ]] || { head "$tmp"/many.* >&2; return 1; }; }
+check "six runs at once get six ids" manyok
+
+# A claim is mkdir(2), not the mkdir command: uutils' (Ubuntu 26.04's) tells more than one of several racing runs it
+# made the folder. A mkdir first on PATH that always says so stands in for it.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/mkdir"; chmod +x "$tmp/bin/mkdir"; /bin/mkdir "$tmp/taken"
+# shellcheck disable=SC1091 # common.sh is the plugin's, found at run time
+claimed() { (. "$root/../lib/common.sh" && batch_claim "$1"); }
+taken() { claimed "$1"; [[ $? == 1 ]]; }
+check "a folder that exists isn't claimed again, whatever mkdir says" taken "$tmp/taken"
+check "  a new one is" claimed "$tmp/new"
+rm "$tmp/bin/mkdir"
+check "no claim or lock in the batch plugin uses the mkdir command" bash -c 'grep -d skip -nE "(^|[;&|({!]|then|if|until)[[:space:]]*mkdir [^-]" "$@"; [[ $? == 1 ]]' _ "$root"/* "$root/../hooks"/*.sh "$root/../lib"/*.sh
 
 fresh f
 GH_FAILS=1 id; check "an unreadable PR list fails" fails 1 "PR heads"
