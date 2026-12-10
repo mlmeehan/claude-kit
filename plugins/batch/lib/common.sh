@@ -88,6 +88,10 @@ batch_gate_problems() {
         echo "BATCH_GATE_WAIT_S ($BATCH_GATE_WAIT_S) is over 540: one batch-gate call has to end inside the workflow's 600 s Bash call"
     return 0
 }
+# batch_claim DIR: make DIR, failing when it exists, even when another process makes it at the same moment: the
+# mkdir(2) call itself. A claim or a lock never uses the mkdir command for this: uutils' (Ubuntu 26.04's coreutils)
+# reports success to more than one of several processes making the same folder at once.
+batch_claim() { python3 -I -c 'import os, sys; os.mkdir(sys.argv[1])' "$1" 2>/dev/null; }
 batch_payload() { python3 -I "$BATCH_LIB/common.py" payload "$1" "${2-}"; }
 BATCH_LIB=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export BATCH_LIB

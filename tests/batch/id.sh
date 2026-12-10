@@ -54,6 +54,17 @@ wait
 manyok() { [[ $(cat "$tmp"/many.? | sort -u | wc -l | tr -d " ") == 6 ]] || { head "$tmp"/many.* >&2; return 1; }; }
 check "six runs at once get six ids" manyok
 
+# A claim is mkdir(2), not the mkdir command: uutils' (Ubuntu 26.04's) tells more than one of several racing runs it
+# made the folder. A mkdir first on PATH that always says so stands in for it.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/bin/mkdir"; chmod +x "$tmp/bin/mkdir"; /bin/mkdir "$tmp/taken"
+# shellcheck disable=SC1091 # common.sh is the plugin's, found at run time
+claimed() { (. "$root/../lib/common.sh" && batch_claim "$1"); }
+taken() { claimed "$1"; [[ $? == 1 ]]; }
+check "a folder that exists isn't claimed again, whatever mkdir says" taken "$tmp/taken"
+check "  a new one is" claimed "$tmp/new"
+rm "$tmp/bin/mkdir"
+check "no claim or lock in the batch plugin uses the mkdir command" bash -c 'grep -d skip -nE "(^|[;&|({!]|then|if|until)[[:space:]]*mkdir [^-]" "$@"; [[ $? == 1 ]]' _ "$root"/* "$root/../hooks"/*.sh "$root/../lib"/*.sh
+
 fresh f
 GH_FAILS=1 id; check "an unreadable PR list fails" fails 1 "PR heads"
 git -C "$tmp/repo" remote set-url origin "$tmp/none.git"

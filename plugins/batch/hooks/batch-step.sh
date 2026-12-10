@@ -111,12 +111,12 @@ capacity() {
     local batch parallel running line last=0 attrs
     read -r batch parallel < <(jq -r '"\(.batch) \(.parallel)"' <<<"$1")
     ((parallel > 0)) || return 0
-    # One reader at a time across every agent: mkdir is atomic, and macOS has no flock. A lock older than a minute
+    # One reader at a time across every agent: batch_claim is atomic, and macOS has no flock. A lock older than a minute
     # is a dead hook's.
     local lock=$state/../capacity.lock
-    if ! mkdir "$lock" 2>/dev/null; then
+    if ! batch_claim "$lock"; then
         [[ -n $(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null) ]] || return 0
-        rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null || return 0
+        rmdir "$lock" 2>/dev/null; batch_claim "$lock" || return 0
     fi
     read -r last <"$state/../capacity" 2>/dev/null
     if ((now - ${last:-0} < ${BATCH_TICK_S:-30})); then rmdir "$lock"; return 0; fi
