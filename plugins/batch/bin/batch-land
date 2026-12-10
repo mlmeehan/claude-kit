@@ -1,98 +1,463 @@
 #!/usr/bin/env bash
-# The batch workflow's Land step (the runbook, Land): merges a batch PR the workflow found clean, at
-# the head it reviewed, or holds it.
+# The batch workflow's Land steps (the runbook, Land, under What each command does): merges a batch PR the workflow
+# found clean, at the head it reviewed, or holds it; and tells the workflow what to do next. The workflow runs each
+# mode as a command step (the command role, which alone may run it).
 #
-#   batch-land <pr> <reviewed sha>   lands it: marks it ready and turns on squash auto-merge itself, pinned to the
-#                                    reviewed head (BATCH_LAND=gh, the default), or only marks it ready, for a
-#                                    repository whose own workflow turns auto-merge on for a ready PR
-#                                    (BATCH_LAND=ready); then waits up to BATCH_LAND_WAIT_S (540) for GitHub to merge it
-#   batch-land --hold <pr>           holds it: turns auto-merge off and the PR back into a draft
+#   batch-land <pr> <reviewed sha>   lands it. First the gate, which changes nothing: the PR is open, on the
+#                                    repository's default branch, at the reviewed head, not in conflict or behind, its
+#                                    checks settled with at least one passed and none failed, and none of its files
+#                                    the owner's. Then it labels it batch-landing, marks it ready, waits
+#                                    BATCH_LAND_SETTLE_S (20) for checks that start on a ready PR, and watches it:
+#                                    BATCH_LAND=gh (the default) merges it itself once its checks at the reviewed head
+#                                    are settled and passed and GitHub calls it mergeable, with
+#                                    `gh pr merge --squash --match-head-commit <sha>`, so GitHub refuses any other head
+#                                    at the merge itself; BATCH_LAND=ready leaves the merge to the repository's own
+#                                    workflow, which turns auto-merge on for a ready PR: NOT pinned, since that
+#                                    workflow merges whatever head the PR has then (this only watches it, every
+#                                    BATCH_LAND_POLL_S). All within BATCH_LAND_WAIT_S (480) of its start.
+#   batch-land --hold <pr> [<sha>]   holds it: the PR back into a draft, auto-merge off, the batch-landing label off.
+#                                    Prints a line or two; exits 0 when it is an open draft with auto-merge off, or isn't
+#                                    open (merged or closed: nothing to hold; given the reviewed sha, a merge at
+#                                    another head says so), 1 when it couldn't be held
 #   batch-land --passed <pr>         marks it as passed and waiting on the owner: a draft, labeled
-#                                          BATCH_PASSED_LABEL, which the owner marks ready to merge
+#                                    BATCH_PASSED_LABEL, which the owner marks ready to merge. Prints one line; exits
+#                                    0, or 1 when it couldn't be made a draft (or isn't open) or labeled
+#   batch-land --owner <pr>          changes nothing: prints the PR's files (a file's name, or a renamed file's old
+#                                    name) that BATCH_OWNER_PATHS matches, one a line. Exits 0 none, 5 some, 1 GitHub
+#                                    couldn't be read, 9 the pattern isn't one grep -E accepts or the PR lists 3,000
+#                                    files or more (the list may be cut short); the reason for 1 and 9 on stderr
+# --hold, --passed and --owner print no JSON, and exit 2 on usage. The owner's paths are matched with grep -Ei, as
+# the README's BATCH_OWNER_PATHS row says: POSIX ERE, ignoring case (a case-folding filesystem checks .Claude/ out as
+# .claude/), one path a line.
 #
-# A PR that hasn't merged when the wait ends, or that GitHub can't merge, is held again before this exits, so nothing
-# pushed later merges unreviewed. Exits:
-#   0  merged
-#   3  not merged yet (CI still running on the head): held; the workflow asks again
-#   4  the head isn't the reviewed one: held; review what it gained
-#   5  it touches the owner's paths (BATCH_OWNER_PATHS): held; only the owner merges it
-#   6  a conflict with main: held; merge origin/main into the branch
-#   7  behind main, which the ruleset requires it to be level with: held; merge origin/main into the branch
-#   8  a check failed on the head: held
-#   9  closed, or it couldn't be marked ready: held
-#   10 it couldn't be held (auto-merge off, back to a draft): don't push to it, and look at it before anything else
-#   2  usage; 1 GitHub couldn't be read
-# A wait for auto-merge to come on (the repository's workflow) that runs out is 3: the workflow asks again, and stops
-# after three.
+# Held means an open draft with auto-merge off, read back from GitHub after turning it so (and auto-merge turned off
+# once more if it was still on). A PR the gate refuses is held already when its read showed a draft with auto-merge
+# off, and then nothing is written to it; otherwise it is held before this exits. From the batch-landing label on,
+# every exit holds a PR that hasn't merged, so nothing pushed later merges unreviewed; so does being stopped (TERM, INT
+# or HUP). The hold reads the PR's state: one that merged meanwhile is 0 or 11, one that was closed 9 closed. The label
+# (created when the repository hasn't one) marks a PR this may have made ready: it comes off on every exit but 10, so
+# a PR still carrying it was left by a run that never finished, and a later run holds it.
+#
+# Every exit of `batch-land <pr> <sha>` prints, as its last line (stderr goes to stdout, before it), one JSON object,
+# which the workflow acts on:
+#   {"merged": true|false|null, "next": ..., "cause": ..., "exit": N, "held": bool, "reason": "...",
+#    "pr": N|null, "reviewed": "<sha>"|null, "head": "<sha>"|null, "base": "<branch>"|null}
+# merged is true only when GitHub said MERGED, and null only when the PR may have been made ready and GitHub couldn't
+# be read after to say; held is whether it is held (above) as this exits. pr and reviewed echo the arguments (null
+# when they aren't a PR number and a full sha), head is the last head read and base the PR's base branch (null before
+# a read): the workflow checks them against what it asked.
+# Exits, with their cause and next (what the workflow does):
+#   0  merged           done        merged, at the reviewed head (already merged when it starts, too)
+#   11 merged-unreviewed done       merged, but at a head that isn't the reviewed one: the reason says "merged at <sha>,
+#                                   not the reviewed <sha>"; look at what merged
+#   3  pending          retry       not merged yet: checks still running (at the gate, or when the wait ended), GitHub
+#                                   not yet calling it mergeable, auto-merge not on BATCH_LAND_AUTO_S (90) after ready
+#                                   (BATCH_LAND=ready), GitHub unreadable at the gate (nothing changed; merged false) or
+#                                   until the wait ended, or too little of the wait left after the gate: held; the
+#                                   workflow asks again
+#   4  head-moved       review      the head isn't the reviewed one, at the gate, after the file list, or when the merge
+#                                   or the ready failed: held; review what it gained
+#   5  owner-paths      owner       it touches the owner's paths (BATCH_OWNER_PATHS, matched against each file's name
+#                                   and, for a rename, its old name): held; only the owner merges it
+#   6  conflict         merge-main  a conflict with main: held; merge origin/main into the branch
+#   7  behind           merge-main  behind main, which the ruleset requires it to be level with: held; the same
+#   8  check-failed     fix         a check failed on the head (the reason names it): held; repair it
+#   9  closed           stop        closed, unmerged: nothing to hold
+#      wrong-base       stop        its base isn't the repository's default branch: held
+#      no-checks        stop        every check settled, none failed, and none passed (none at all, or only skipped
+#                                   or neutral ones): held; a skipped check is never a pass
+#      blocked          stop        GitHub calls it BLOCKED on two reads after the settle, its checks passed: likely a
+#                                   required review, a ruleset (signed commits, resolved threads) or a required check
+#                                   that never reported: held; the owner looks
+#      not-ready        stop        it couldn't be labeled or marked ready, or auto-merge was on and couldn't be turned
+#                                   off (BATCH_LAND=gh: the repository's own auto-merge would merge it unpinned): held
+#      merge-refused    stop        GitHub refused the merge twice, for no reason the PR's state shows (gh's error in the
+#                                   reason): held
+#      bad-pattern      stop        BATCH_OWNER_PATHS isn't a pattern grep -E accepts: held
+#      too-many-files   stop        the PR lists 3,000 files or more (GitHub's limit: the list may be cut short): held
+#      killed           stop        batch-land was stopped: held (merged null and nothing changed when it was stopped
+#                                   before the gate's first read)
+#   10 unheld           stop        it couldn't be held (back to a draft, auto-merge off), or GitHub couldn't be read
+#                                   to say: don't push to it, and look at it before anything else. The batch-landing
+#                                   label stays on
+#   2  usage            stop        usage, no settings to read, or a land setting batch-settings --check refuses
+#                                   (merged null; nothing read or changed)
+# Merge queues aren't supported: with BATCH_LAND=gh the merge call would only queue it.
+#
+# Time: BATCH_LAND_WAIT_S counts from the start, the gate and the settle in it. Each GitHub call is cut off after
+# BATCH_LAND_CALL_S (30; the file list three times that), and none runs past the wait by more than 5 s; the hold and
+# the label at the end have 50 s more between them. batch-settings refuses a settle plus a wait over 540 s, so the
+# whole stays inside the 600000 ms Bash timeout the workflow runs it with.
 # Every gh call goes through batch-gh.
 set -uo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
-# shellcheck source=../lib/common.sh
-. "$here/../lib/common.sh"
-gh=$BATCH_GH
-usage() { echo "usage: batch-land <pr> <sha> | --hold <pr> | --passed <pr>" >&2; exit 2; }
 say() { echo "land: $*"; }
+LANDING=batch-landing
 
-hold() {
-    "$gh" pr merge "$1" --disable-auto >/dev/null 2>&1 || true
-    "$gh" pr ready "$1" --undo >/dev/null 2>&1 || true
-    [[ $("$gh" pr view "$1" --json isDraft --jq .isDraft 2>/dev/null) == true ]]
+# next CAUSE: what the workflow does after it.
+next_of() {
+    case $1 in
+    merged | merged-unreviewed) echo "done" ;;
+    pending) echo retry ;;
+    head-moved) echo review ;;
+    owner-paths) echo owner ;;
+    conflict | behind) echo merge-main ;;
+    check-failed) echo fix ;;
+    *) echo stop ;;
+    esac
+}
+lands=0
+[[ ${1:-} == --* ]] || lands=1
+pr='' sha='' head='' base='' landing=0 tail_end='' deadline='' cur='' curdog='' slp='' tmpd='' n_call=0
+if ((lands)); then
+    exec 2>&1
+    [[ ${1:-} =~ ^[1-9][0-9]{0,9}$ ]] && pr=$1
+    [[ ${2:-} =~ ^[0-9a-f]{40}$ ]] && sha=$2
+fi
+# out EXIT CAUSE MERGED HELD REASON: takes the batch-landing label off (but for 10), says the reason, prints the JSON
+# line, and exits.
+out() {
+    # A handler, not '' (ignored): the calls it makes next must still be killable.
+    trap : TERM INT HUP
+    local r=$5
+    if ((landing)) && [[ $1 != 10 ]]; then
+        [[ -n $tail_end ]] || tail_end=$((SECONDS + 50))
+        ghc "$call_s" pr edit "$pr" --remove-label "$LANDING" || r+="; and the $LANDING label couldn't be taken off #$pr"
+    fi
+    say "$r"
+    jq -nc --argjson m "$3" --arg n "$(next_of "$2")" --arg c "$2" --argjson e "$1" --argjson h "$4" --arg r "$r" \
+        --arg p "$pr" --arg s "$sha" --arg d "$head" --arg b "$base" \
+        'def opt: if . == "" then null else . end;
+        {merged: $m, next: $n, cause: $c, exit: $e, held: $h, reason: $r,
+         pr: ($p | opt | if . then tonumber else . end), reviewed: ($s | opt), head: ($d | opt), base: ($b | opt)}'
+    exit "$1"
+}
+usage() {
+    ((lands)) && out 2 usage null false "usage: batch-land <pr> <sha> | --hold <pr> [<sha>] | --passed <pr> | --owner <pr>"
+    echo "usage: batch-land <pr> <sha> | --hold <pr> [<sha>] | --passed <pr> | --owner <pr>" >&2
+    exit 2
+}
+# Stopped before the gate's first read: nothing changed, and whether it merged isn't known.
+((lands)) && trap 'out 9 killed null false "batch-land was stopped before it read or changed anything"' TERM INT HUP
+# shellcheck source=../lib/common.sh
+. "$here/../lib/common.sh" || {
+    ((lands)) && out 2 usage null false "no batch settings to read (the batch plugin's README, Settings)"
+    exit 2
+}
+gh=$BATCH_GH
+call_s=$BATCH_LAND_CALL_S
+# Land mode refuses a bad one below; the others, which take no settings to heart, use the default.
+[[ $call_s =~ ^[1-9][0-9]?$ ]] || call_s=30
+tmpd=$(mktemp -d 2>/dev/null) || {
+    ((lands)) && out 2 usage null false "no temporary folder to work in"
+    echo "land: no temporary folder to work in" >&2
+    exit 2
+}
+trap 'rm -rf "$tmpd"' EXIT
+
+# ghc SECS ARGS...: batch-gh ARGS, cut off (TERM) after SECS, never past the wait by more than 5 s, nor past the end's
+# budget once that has begun; in the background, so a signal is handled at once. Its output in $got, its error's first
+# line in $gerr; returns its exit (124 when the budget had run out, 143 when cut off).
+ghc() {
+    local s=$1 rem rc f
+    shift
+    got='' gerr=''
+    if [[ -n $tail_end ]]; then
+        rem=$((tail_end - SECONDS))
+        ((rem >= 1)) || { gerr="no time left"; return 124; }
+        ((s <= rem)) || s=$rem
+    elif [[ -n $deadline ]]; then
+        rem=$((deadline - SECONDS))
+        ((rem >= 5)) || rem=5
+        ((s <= rem)) || s=$rem
+    fi
+    n_call=$((n_call + 1)) f=$tmpd/$n_call
+    "$gh" "$@" >"$f.o" 2>"$f.e" </dev/null &
+    cur=$!
+    (sleep "$s" & z=$!; trap 'kill "$z"; exit 0' TERM; wait "$z" && kill -TERM "$cur") >/dev/null 2>&1 &
+    curdog=$!
+    # A signal handled while it waits (after stop has begun) ends the wait, not the call: wait again until it ends.
+    while :; do
+        wait "$cur"
+        rc=$?
+        kill -0 "$cur" 2>/dev/null || break
+    done
+    kill "$curdog" 2>/dev/null
+    wait "$curdog" 2>/dev/null
+    cur='' curdog=''
+    got=$(cat "$f.o" 2>/dev/null)
+    gerr=$(head -1 "$f.e" 2>/dev/null)
+    rm -f "$f.o" "$f.e"
+    return "$rc"
+}
+# nap SECS: sleeps, in the background, so a signal is handled at once.
+nap() {
+    sleep "$1" >/dev/null 2>&1 &
+    slp=$!
+    wait "$slp"
+    slp=''
+}
+# quiet: ends whatever ghc or nap was running when a signal came.
+quiet() {
+    local p
+    for p in $cur $curdog $slp; do kill "$p" 2>/dev/null; done
+    cur='' curdog='' slp=''
 }
 
-# stop CODE WHY: holds the PR and exits CODE, or 10 when it can't be held, so nothing is pushed to a PR still ready.
-stop() {
-    if hold "$pr"; then say "$2"; exit "$1"; fi
-    say "$2; and #$pr couldn't be turned back into a draft: don't push to it or merge it"
-    exit 10
+# hold PR: turns the PR back into a draft and auto-merge off, then reads it back, once more if it isn't held yet.
+# Returns 0 held (an open draft, auto-merge off), 2 when it isn't open ($hstate MERGED or CLOSED, $hhead its head), 1
+# when it couldn't be held or read ($hstate empty when it couldn't be read).
+hold() {
+    local r d a
+    for _ in 1 2; do
+        hstate='' hhead=''
+        ghc "$call_s" pr ready "$1" --undo
+        ghc "$call_s" pr merge "$1" --disable-auto
+        ghc "$call_s" pr view "$1" --json state,headRefOid,isDraft,autoMergeRequest || continue
+        r=$(jq -er 'select((.state | IN("OPEN", "MERGED", "CLOSED")) and (.headRefOid | type == "string"))
+            | "\(.state) \(.headRefOid) \(.isDraft == true) \(.autoMergeRequest != null)"' <<<"$got" 2>/dev/null) || continue
+        read -r hstate hhead d a <<<"$r"
+        [[ $hstate == OPEN ]] || return 2
+        [[ $d == true && $a == false ]] && return 0
+    done
+    return 1
+}
+
+# owned PR: the PR's files that BATCH_OWNER_PATHS matches, in $owner, and its file count in $count. Returns 0, or 1 when
+# GitHub couldn't be read, 2 when grep refuses the pattern, 3 when the list may be cut short (3,000 files or more).
+owned() {
+    local raw files
+    owner='' count=0
+    # Every file, past the 100 gh pr view lists, with a rename's old name too: one JSON array a page. GitHub lists at
+    # most 3,000.
+    ghc $((call_s * 3)) api --paginate "repos/{owner}/{repo}/pulls/$1/files" || return 1
+    raw=$got
+    count=$(jq -s 'map(length) | add // 0' <<<"$raw") || return 1
+    files=$(jq -r '.[] | .filename, (.previous_filename // empty)' <<<"$raw") || return 1
+    ((count < 3000)) || return 3
+    owner=$(grep -Ei -- "$BATCH_OWNER_PATHS" <<<"$files")
+    (($? <= 1)) || return 2
+    return 0
 }
 
 case ${1:-} in
 --hold)
-    [[ ${2:-} =~ ^[0-9]+$ ]] || usage
-    hold "$2" && { say "#$2 is a draft, auto-merge off"; exit 0; }
-    say "#$2 couldn't be turned back into a draft: don't merge it"; exit 1 ;;
---passed)
-    [[ ${2:-} =~ ^[0-9]+$ ]] || usage
-    hold "$2" || { say "#$2 couldn't be turned back into a draft"; exit 1; }
-    label=${BATCH_PASSED_LABEL:-batch-passed}
-    "$gh" label create "$label" --color 0E8A16 --description "A batch PR that passed and waits on the owner: mark it ready to merge" >/dev/null 2>&1 || true
-    "$gh" pr edit "$2" --add-label "$label" >/dev/null || { say "#$2 couldn't be labeled $label"; exit 1; }
-    say "#$2 passed and waits on the owner (a draft, labeled $label)"; exit 0 ;;
-esac
-[[ ${1:-} =~ ^[0-9]+$ && ${2:-} =~ ^[0-9a-f]{40}$ ]] || usage
-pr=$1 sha=$2
-
-view() { "$gh" pr view "$pr" --json state,headRefOid,isDraft,mergeStateStatus,autoMergeRequest,statusCheckRollup 2>/dev/null; }
-v=$(view) || { say "can't read #$pr"; exit 1; }
-# Every file, past the 100 gh pr view lists.
-files=$("$gh" api --paginate "repos/{owner}/{repo}/pulls/$pr/files" --jq '.[].filename') || { say "can't read #$pr's files"; exit 1; }
-[[ $(jq -r .headRefOid <<<"$v") == "$sha" ]] || stop 4 "#$pr's head $(jq -r .headRefOid <<<"$v") isn't the reviewed $sha"
-owner=$(grep -E -- "$BATCH_OWNER_PATHS" <<<"$files" | head -5 | tr '\n' ' ')
-[[ -z $owner ]] || stop 5 "#$pr touches the owner's paths: $owner"
-
-"$gh" pr ready "$pr" >/dev/null || stop 9 "#$pr couldn't be marked ready"
-if [[ ${BATCH_LAND:-gh} == gh ]]; then
-    "$gh" pr merge "$pr" --squash --auto --match-head-commit "$sha" >/dev/null || stop 9 "auto-merge didn't come on"
-fi
-
-deadline=$((SECONDS + ${BATCH_LAND_WAIT_S:-540}))
-while :; do
-    sleep "${BATCH_LAND_POLL_S:-15}"
-    v=$(view) || continue
-    state=$(jq -r .state <<<"$v")
-    [[ $state == MERGED ]] && { say "#$pr merged"; exit 0; }
-    [[ $state == OPEN ]] || stop 9 "#$pr is $state"
-    [[ $(jq -r .headRefOid <<<"$v") == "$sha" ]] || stop 4 "#$pr's head moved past the reviewed $sha"
-    case $(jq -r .mergeStateStatus <<<"$v") in
-    DIRTY) stop 6 "#$pr conflicts with main" ;;
-    BEHIND) stop 7 "#$pr is behind main" ;;
+    [[ ${2:-} =~ ^[0-9]+$ && (-z ${3:-} || ${3:-} =~ ^[0-9a-f]{40}$) && $# -le 3 ]] || usage
+    hold "$2"
+    case $? in
+    0)
+        ghc "$call_s" pr edit "$2" --remove-label "$LANDING" ||
+            say "#$2: the $LANDING label couldn't be taken off (or it wasn't on)"
+        say "#$2 is a draft, auto-merge off"; exit 0 ;;
+    2)
+        if [[ $hstate == MERGED && -n ${3:-} && $hhead != "$3" ]]; then
+            say "#$2 is MERGED, at $hhead, not the reviewed $3: nothing to hold; look at what merged"
+        else
+            say "#$2 is $hstate: nothing to hold"
+        fi
+        exit 0 ;;
     esac
-    if jq -e '[.statusCheckRollup[]? | (.conclusion // .state // "") | ascii_upcase] | any(. == "FAILURE" or . == "ERROR" or . == "CANCELLED" or . == "TIMED_OUT")' <<<"$v" >/dev/null; then
-        stop 8 "a check failed on #$pr"
+    say "#$2 couldn't be turned back into a draft with auto-merge off: don't merge it"; exit 1 ;;
+--passed)
+    [[ ${2:-} =~ ^[0-9]+$ && $# -le 2 ]] || usage
+    hold "$2"
+    case $? in
+    1) say "#$2 couldn't be turned back into a draft with auto-merge off"; exit 1 ;;
+    2) say "#$2 is $hstate: it can't wait on the owner"; exit 1 ;;
+    esac
+    ghc "$call_s" pr edit "$2" --remove-label "$LANDING" || true
+    label=${BATCH_PASSED_LABEL:-batch-passed}
+    ghc "$call_s" label create "$label" --color 0E8A16 --description "A batch PR that passed and waits on the owner: mark it ready to merge" || true
+    ghc "$call_s" pr edit "$2" --add-label "$label" || { say "#$2 couldn't be labeled $label"; exit 1; }
+    say "#$2 passed and waits on the owner (a draft, labeled $label)"; exit 0 ;;
+--owner)
+    [[ ${2:-} =~ ^[0-9]+$ && $# -le 2 ]] || usage
+    owned "$2"
+    case $? in
+    1) echo "land: can't read #$2's files" >&2; exit 1 ;;
+    2) echo "land: BATCH_OWNER_PATHS ($BATCH_OWNER_PATHS) isn't a pattern grep -E accepts" >&2; exit 9 ;;
+    3) echo "land: #$2 lists $count files, GitHub's limit: the list may be cut short, so its owner's paths can't be checked" >&2; exit 9 ;;
+    esac
+    [[ -z $owner ]] && exit 0
+    echo "$owner"; exit 5 ;;
+esac
+[[ -n $pr && -n $sha && $# -eq 2 ]] || usage
+problems=$(batch_land_problems)
+[[ -z $problems ]] || out 2 usage null false "the land settings: ${problems//$'\n'/; }"
+deadline=$((SECONDS + BATCH_LAND_WAIT_S))
+
+# merged HEAD: exits for a PR GitHub says merged at HEAD: 0 at the reviewed head, 11 at another.
+merged() {
+    head=$1
+    [[ $1 == "$sha" ]] && out 0 merged true false "#$pr merged"
+    out 11 merged-unreviewed true false "#$pr MERGED, but merged at $1, not the reviewed $sha: look at what merged"
+}
+
+# stop CODE CAUSE WHY: holds the PR and exits CODE, or 10 when it can't be held, so nothing is pushed to a PR still
+# ready. One that merged meanwhile exits as merged() says, one closed 9 closed; one whose ready or merge failed because
+# its head moved, 4 head-moved.
+stop() {
+    # A handler, not '' (ignored): the calls it makes next must still be killable.
+    trap : TERM INT HUP
+    quiet
+    [[ -n $tail_end ]] || tail_end=$((SECONDS + 50))
+    local rc
+    hold "$pr"
+    rc=$?
+    [[ -n $hhead ]] && head=$hhead
+    case $rc in
+    0)
+        [[ ($2 == not-ready || $2 == merge-refused) && $hhead != "$sha" ]] &&
+            out 4 head-moved false true "$3; #$pr's head is now $hhead, not the reviewed $sha"
+        out "$1" "$2" false true "$3" ;;
+    2)
+        [[ $hstate == MERGED ]] && { say "$3"; merged "$hhead"; }
+        [[ $2 == closed ]] && out 9 closed false false "$3: nothing to hold"
+        out 9 closed false false "$3; and #$pr is $hstate: nothing to hold" ;;
+    esac
+    local m=false
+    [[ -z $hstate ]] && m=null
+    out 10 unheld "$m" false "$3; and #$pr couldn't be turned back into a draft with auto-merge off: don't push to it or merge it"
+}
+# refuse CODE CAUSE WHY: a refusal before anything was written: held already when the last read showed a draft with
+# auto-merge off, else held now.
+refuse() {
+    [[ $dr == true && $au == false ]] && out "$1" "$2" false true "$3"
+    stop "$@"
+}
+# unread WHY: GitHub couldn't be read before anything was written: nothing changed, asked again.
+unread() { out 3 pending false "$([[ ${dr:-} == true && ${au:-} == false ]] && echo true || echo false)" "$1: nothing changed; ask again"; }
+
+# look: one read of the PR into $st (state), $hd (head), $bs (base), $dr (a draft: true|false), $au (auto-merge on),
+# $ms (mergeStateStatus), $cf (conflicting), $fl (the failed checks' names, empty for none), $pe (a check pending),
+# $wt (the pending checks' names), $ok (a check passed), by BATCH_CHECKS_JQ. Returns 1 when GitHub couldn't be read,
+# or its answer made no sense.
+look() {
+    local r
+    ghc "$call_s" pr view "$pr" --json state,baseRefName,headRefOid,isDraft,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup || return 1
+    r=$(jq -er "$BATCH_CHECKS_JQ"'
+        select((.state | IN("OPEN", "MERGED", "CLOSED")) and (.headRefOid | type == "string" and test("^[0-9a-f]{40}$"))
+            and (.baseRefName | type == "string" and length > 0))
+        | [.state, .headRefOid, .baseRefName, (.isDraft == true), (.autoMergeRequest != null), (.mergeStateStatus // "UNKNOWN"),
+           (.mergeable == "CONFLICTING"), (checks_failed | join(", ")), checks_pending, (checks_waiting | join(", ")), checks_passed]
+        | map(tostring) | join("\u001f")' <<<"$got" 2>/dev/null) || return 1
+    IFS=$'\x1f' read -r st hd bs dr au ms cf fl pe wt ok <<<"$r"
+    head=$hd base=$bs
+}
+# peek: a short read of the PR, its state, head, draft and auto-merge only, into $st, $hd, $dr and $au as look sets
+# them. Returns 1 when GitHub couldn't be read, or its answer made no sense.
+peek() {
+    local r
+    ghc "$call_s" pr view "$pr" --json state,headRefOid,isDraft,autoMergeRequest || return 1
+    r=$(jq -er 'select((.state | IN("OPEN", "MERGED", "CLOSED")) and (.headRefOid | type == "string" and test("^[0-9a-f]{40}$")))
+        | "\(.state) \(.headRefOid) \(.isDraft == true) \(.autoMergeRequest != null)"' <<<"$got" 2>/dev/null) || return 1
+    read -r st hd dr au <<<"$r"
+    head=$hd
+}
+# settled: the checks settled and passed: none failed, none pending, one passed.
+settled() { [[ -z $fl && $pe == false && $ok == true ]]; }
+
+# The gate: everything read, nothing written.
+look || unread "can't read #$pr"
+trap 'out 9 killed false "$([[ $dr == true && $au == false ]] && echo true || echo false)" "batch-land was stopped before it changed anything"' TERM INT HUP
+[[ $st == MERGED ]] && merged "$hd"
+[[ $st == OPEN ]] || out 9 closed false false "#$pr is $st: nothing to hold"
+ghc "$call_s" repo view --json defaultBranchRef --jq .defaultBranchRef.name && [[ -n $got ]] ||
+    unread "can't read the repository's default branch"
+[[ $bs == "$got" ]] || refuse 9 wrong-base "#$pr's base is $bs, not the repository's default branch $got"
+[[ $hd == "$sha" ]] || refuse 4 head-moved "#$pr's head $hd isn't the reviewed $sha"
+[[ $cf == true || $ms == DIRTY ]] && refuse 6 conflict "#$pr conflicts with main"
+[[ $ms == BEHIND ]] && refuse 7 behind "#$pr is behind main"
+[[ -n $fl ]] && refuse 8 check-failed "a check failed on #$pr: $fl"
+[[ $pe == true ]] && refuse 3 pending "#$pr's checks are still running: $wt"
+[[ $ok == true ]] || refuse 9 no-checks "no check passed on #$pr (none ran, or each was skipped or neutral): a skipped check is no pass"
+owned "$pr"
+case $? in
+1) unread "can't read #$pr's files" ;;
+2) refuse 9 bad-pattern "BATCH_OWNER_PATHS ($BATCH_OWNER_PATHS) isn't a pattern grep -E accepts" ;;
+3) refuse 9 too-many-files "#$pr lists $count files, GitHub's limit: the list may be cut short, so its owner's paths can't be checked" ;;
+esac
+[[ -z $owner ]] || refuse 5 owner-paths "#$pr touches the owner's paths: $(head -5 <<<"$owner" | tr '\n' ' ')"
+# The files belong to the head read again now: the owner check holds for the reviewed sha only.
+peek || unread "can't read #$pr again after its files"
+[[ $st == MERGED ]] && merged "$hd"
+[[ $st == OPEN ]] || out 9 closed false false "#$pr is $st: nothing to hold"
+[[ $hd == "$sha" ]] || refuse 4 head-moved "#$pr's head moved to $hd, past the reviewed $sha, while its files were read"
+((deadline - SECONDS > BATCH_LAND_SETTLE_S + BATCH_LAND_POLL_S)) ||
+    unread "the gate took most of the wait (BATCH_LAND_WAIT_S $BATCH_LAND_WAIT_S s), too little to watch #$pr after marking it ready"
+
+# From here the PR may change: every exit holds it, and so does being stopped.
+trap 'stop 9 killed "batch-land was stopped"' TERM INT HUP
+if [[ $BATCH_LAND == gh && $au == true ]]; then
+    # Auto-merge left on (by hand, or a run that never finished) would merge it unpinned once ready. (With
+    # BATCH_LAND=ready the repository turns it on anyway, unpinned.)
+    ghc "$call_s" pr merge "$pr" --disable-auto
+    peek && [[ $au == false ]] || stop 9 not-ready "auto-merge is on for #$pr and couldn't be turned off"
+    [[ $hd == "$sha" ]] || stop 4 head-moved "#$pr's head moved to $hd, past the reviewed $sha"
+fi
+landing=1
+ghc "$call_s" label create "$LANDING" --color FBCA04 --description "batch-land is landing this PR: one left on it after a run means hold it" || true
+ghc "$call_s" pr edit "$pr" --add-label "$LANDING" || stop 9 not-ready "#$pr couldn't be labeled $LANDING: ${gerr:-no reason given}"
+ghc "$call_s" pr ready "$pr" || stop 9 not-ready "#$pr couldn't be marked ready: ${gerr:-no reason given}"
+ready_at=$SECONDS
+# Checks that start only on a ready PR take a moment to show.
+nap "$BATCH_LAND_SETTLE_S"
+
+blocked=0 armed=0 refused=0 took=0 why="GitHub couldn't be read"
+# waited: the wait is over: held, to try again.
+waited() { ((SECONDS < deadline)) || stop 3 pending "#$pr hasn't merged in $BATCH_LAND_WAIT_S s: $why"; }
+while :; do
+    if look; then
+        [[ $st == MERGED ]] && merged "$hd"
+        [[ $st == OPEN ]] || stop 9 closed "#$pr is $st"
+        [[ $hd == "$sha" ]] || stop 4 head-moved "#$pr's head moved to $hd, past the reviewed $sha"
+        [[ $cf == true || $ms == DIRTY ]] && stop 6 conflict "#$pr conflicts with main"
+        [[ $ms == BEHIND ]] && stop 7 behind "#$pr is behind main"
+        [[ -n $fl ]] && stop 8 check-failed "a check failed on #$pr: $fl"
+        if [[ $BATCH_LAND == gh && $au == true ]]; then
+            # The repository's own auto-merge isn't pinned: off, and a second time it comes on is a stop.
+            armed=$((armed + 1))
+            ((armed < 2)) || stop 9 not-ready "auto-merge keeps coming on for #$pr (the repository's own workflow?): it isn't pinned to the reviewed head; use BATCH_LAND=ready, or turn that workflow off"
+            ghc "$call_s" pr merge "$pr" --disable-auto
+            waited
+            continue
+        fi
+        if settled && [[ $ms == BLOCKED ]]; then
+            blocked=$((blocked + 1))
+            ((blocked < 2)) || stop 9 blocked "#$pr's checks passed, but GitHub blocks its merge: likely a required review, a ruleset (signed commits, resolved conversations) or a required check that never reported"
+        else
+            blocked=0
+        fi
+        if [[ $BATCH_LAND == gh ]]; then
+            if ((took)); then
+                why="GitHub took the merge, but hasn't called #$pr merged yet (a merge queue?)"
+            elif settled && [[ $ms == CLEAN || $ms == HAS_HOOKS ]]; then
+                # Pinned at the merge itself: GitHub refuses it at any head but the reviewed one. Merged only once a
+                # read says so.
+                if ghc "$call_s" pr merge "$pr" --squash --match-head-commit "$sha"; then
+                    took=1
+                    waited
+                    continue
+                else
+                    refused=$((refused + 1))
+                    ((refused < 2)) || stop 9 merge-refused "GitHub refused to merge #$pr: ${gerr:-no reason given}"
+                    # Read again at once: what changed says why.
+                    waited
+                    continue
+                fi
+            elif settled; then
+                why="#$pr's checks passed, and GitHub calls it $ms"
+            else
+                why="#$pr's checks are still running: ${wt:-none has started}"
+            fi
+        else
+            if settled; then why="#$pr's checks passed, and the repository hasn't merged it (GitHub calls it $ms)"; else why="#$pr's checks are still running: ${wt:-none has started}"; fi
+            # The repository's auto-merge workflow takes a moment to turn it on; BATCH_LAND_AUTO_S without is a failure.
+            [[ $au == false ]] && ((SECONDS - ready_at >= BATCH_LAND_AUTO_S)) &&
+                stop 3 pending "auto-merge hasn't come on for #$pr in $BATCH_LAND_AUTO_S s: with BATCH_LAND=ready, does the repository turn auto-merge on for a ready PR?"
+        fi
     fi
-    # The repository's auto-merge workflow takes a moment to turn it on; a minute without is a failure.
-    if [[ $(jq -r '.autoMergeRequest // empty' <<<"$v") == "" ]] && ((SECONDS > deadline - ${BATCH_LAND_WAIT_S:-540} + 90)); then
-        stop 3 "auto-merge hasn't come on for #$pr yet: with BATCH_LAND=ready, does the repository turn auto-merge on for a ready PR?"
-    fi
-    ((SECONDS < deadline)) || stop 3 "#$pr hasn't merged yet"
+    waited
+    rem=$((deadline - SECONDS))
+    nap $((rem < BATCH_LAND_POLL_S ? rem : BATCH_LAND_POLL_S))
 done

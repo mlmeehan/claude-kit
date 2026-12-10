@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gh, run as the batch's GitHub App when one is set up (the runbook, The batch App), else as the
-# owner's own login. Every script under ci/batch/ calls GitHub through it, and the workflow's agents run it in place of
+# owner's own login. Every script of the plugin's calls GitHub through it, and the workflow's agents run it in place of
 # gh, so a batch spends the App's rate limit (5,000 calls an hour per installation, more on a larger account), not
 # the owner's.
 #

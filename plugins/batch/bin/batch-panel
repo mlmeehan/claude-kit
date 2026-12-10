@@ -4,16 +4,26 @@ run's progress and takes the owner's answers.
 
   batch-panel up [--issues N ...]    starts the server unless it runs already, records what the run works on
                                            (none: the queue), and prints the page's address
-  batch-panel ask --issue N --title T --batch B --questions JSON
+  batch-panel ask --issue N --b64 B64 --sum SUM     B64: {"title": T, "batch": B, "questions": [...], "answers": [...]}
                                            puts an issue's questions to the owner: [{id, kind, question, options,
                                            recommendation, why}], kind question, task (something only the owner can
-                                           do) or notready (triage says there is nothing to build)
-  batch-panel decided --issue N --answers JSON
+                                           do) or notready (triage says there is nothing to build); and saves the
+                                           Decider's answers, as decided does, in the same call. Either list may be
+                                           empty, not both. Prints, last, {"asked": N, "saved": N, "unsaved": why}:
+                                           answers GitHub refused are unsaved, and still exit 0 once the questions
+                                           are asked
+  batch-panel decided --issue N --b64 B64 --sum SUM B64: {"answers": [...]}
                                            saves the Decider's answers in the issue's Decided section, each id once:
                                            [{id, question, answer, sources}]
-  batch-panel round JSON             records how a round ended: {batch, outcome, pr, url, merged, reasons,
+  batch-panel round --b64 B64 --sum SUM  records how a round ended: {batch, outcome, pr, url, merged, reasons,
                                            stuck: [{number, why}]}; an issue stuck a second time becomes a question
   batch-panel serve                  the server itself, in the foreground
+
+ask, decided and round take their JSON (issue text: titles, questions, answers, reasons) as B64, the UTF-8 JSON in
+standard base64, never as plain text on the command line, so an issue's words never reach the role agents' guard as a
+command, and the call stays one plain command (the runbook, Panel). SUM, required with --b64, is the JSON's UTF-8
+length and CRC-32, <bytes>:<crc32> (lib/common.py, payload), checked before anything changes. With no --b64 they read
+the JSON on stdin. Exits 1 on JSON they refuse, 2 on usage, 65 when B64 doesn't match its --sum or has none.
 
 State is panel.json in the project's state folder (lib/common.py), which batch-scope reads: an issue with
 an unanswered question, or one the owner skipped, isn't built. An answer goes into its issue's Decided section.
@@ -40,7 +50,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, GH, PROJECT, STATE, setting, BIN, LIB, ROOT  # noqa: E402
+from common import BATCH_BRANCH, GH, PROJECT, STATE, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DIR = STATE
@@ -167,11 +177,19 @@ def record_round(r):
                                   "recommendation": "", "why": "Say what to do differently, or skip the issue."}, r["batch"])
 
 
-def decided(n, answers):
-    body = new = json.loads(gh("issue", "view", str(n), "--json", "body"))["body"]
+def check_answers(answers):
+    if not isinstance(answers, list):
+        raise ValueError("answers isn't a list")
     for x in answers:
         if not isinstance(x, dict) or not re.fullmatch(r"[\w.-]{1,60}", str(x.get("id", ""))) or not str(x.get("answer", "")).strip():
             raise ValueError("an answer needs an id and its text")
+    return answers
+
+
+def decided(n, answers):
+    check_answers(answers)
+    body = new = json.loads(gh("issue", "view", str(n), "--json", "body"))["body"]
+    for x in answers:
         text = " ".join(f"{x.get('question') or ''} **{str(x['answer']).strip()}** {'Sources: ' + '; '.join(map(str, x['sources'])) if x.get('sources') else ''}".split())
         # The same id may be another question's, from an earlier triage: only the same line is the same answer.
         if f"(`{x['id']}`): {text}" not in new:
@@ -211,7 +229,7 @@ def with_decided(body, line, old=""):
 
 
 def live():
-    """Each step's last record (.claude/hooks/batch-step.sh), newest first."""
+    """Each step's last record (the plugin's hooks/batch-step.sh), newest first."""
     out = []
     for f in (DIR / "live").glob("*.json"):
         try:
@@ -324,9 +342,9 @@ def scope_now(s):
 
     def why(x):
         it = s["issues"].get(str(x["number"])) or {}
-        if x["why"] == "waits on the owner's answer" and not any(is_open(q) for q in it.get("questions", [])):
+        if x.get("kind") == "owner-question" and not any(is_open(q) for q in it.get("questions", [])):
             return "answered: joins the round if it is still building, else the next"
-        if x["why"] == "skipped by the owner" and not it.get("skipped"):
+        if x.get("kind") == "owner-skipped" and not it.get("skipped"):
             return "taken back in"
         return x["why"]
 
@@ -447,20 +465,29 @@ def up(goal):
     print(f"http://localhost:{PORT}")
 
 
+def json_in(b64, total):
+    """The command's JSON object: from --b64, checked against its --sum (BadSum), else from stdin."""
+    try:
+        text = payload(b64, total) if b64 is not None else sys.stdin.read()
+        j = json.loads(text)
+    except ValueError:
+        raise ValueError("no JSON: pass the command's JSON object as --b64 (UTF-8, standard base64) or on stdin") from None
+    if not isinstance(j, dict):
+        raise ValueError("stdin isn't a JSON object")
+    return j
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("up").add_argument("--issues", nargs="*", type=int, default=[])
-    a = sub.add_parser("ask")
-    a.add_argument("--issue", type=int, required=True)
-    a.add_argument("--title", default="")
-    a.add_argument("--batch", default="")
-    a.add_argument("--questions", required=True)
-    d = sub.add_parser("decided")
-    d.add_argument("--issue", type=int, required=True)
-    d.add_argument("--answers", required=True)
+    for name in ("ask", "decided", "round"):
+        c = sub.add_parser(name)
+        if name != "round":
+            c.add_argument("--issue", type=int, required=True)
+        c.add_argument("--b64", default=None)
+        c.add_argument("--sum", default=None)
     sub.add_parser("answered").add_argument("--issues", nargs="*", type=int, default=[])
-    sub.add_parser("round").add_argument("json")
     sub.add_parser("serve")
     v = ap.parse_args()
     try:
@@ -469,23 +496,34 @@ def main():
         elif v.cmd == "serve":
             serve()
         elif v.cmd == "ask":
-            qs = check_questions(json.loads(v.questions))
-            ask(v.issue, v.title, v.batch, qs)
-            print(f"asked {len(qs)} on #{v.issue}")
+            j = json_in(v.b64, v.sum)
+            answers = check_answers(j.get("answers") or [])
+            qs = check_questions(j.get("questions")) if j.get("questions") or not answers else []
+            if qs:
+                ask(v.issue, str(j.get("title") or ""), str(j.get("batch") or ""), qs)
+            unsaved = ""
+            if answers:
+                try:
+                    decided(v.issue, answers)
+                except (Refused, ValueError, OSError, subprocess.SubprocessError) as e:
+                    unsaved = str(e) or "GitHub refused"
+            print(f"asked {len(qs)} on #{v.issue}; saved {0 if unsaved else len(answers)}")
+            print(json.dumps({"asked": len(qs), "saved": 0 if unsaved else len(answers), "unsaved": unsaved}))
         elif v.cmd == "answered":
             print(json.dumps({"answered": answered(v.issues)}))
         elif v.cmd == "decided":
-            answers = json.loads(v.answers)
-            if not isinstance(answers, list):
-                raise ValueError("answers isn't a list")
+            answers = json_in(v.b64, v.sum).get("answers")
             decided(v.issue, answers)
             print(f"saved {len(answers)} on #{v.issue}")
         else:
-            r = json.loads(v.json)
-            if not isinstance(r, dict) or not r.get("batch") or not all(isinstance(x.get("number"), int) and "why" in x for x in r.get("stuck") or []):
+            r = json_in(v.b64, v.sum)
+            if not r.get("batch") or not all(isinstance(x.get("number"), int) and "why" in x for x in r.get("stuck") or []):
                 raise ValueError("a round needs its batch, and each stuck issue its number and why")
             record_round(r)
             print(f"recorded {r['batch']}")
+    except BadSum as e:
+        sys.stderr.write(f"panel: {e}\n")
+        sys.exit(SUM_EXIT)
     except (ValueError, Refused) as e:
         sys.exit(f"panel: {e}")
 

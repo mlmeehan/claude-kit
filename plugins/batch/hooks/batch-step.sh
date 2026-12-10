@@ -22,7 +22,7 @@ set -uo pipefail
 mode=${1:-tick}
 input=$(cat)
 # Only the batch plugin's own agents: the plugin runs this on every tool call of every session.
-[[ $(jq -r '.agent_type // empty' <<<"$input" 2>/dev/null) =~ ^batch:batch-(reader|builder|gater|runner)$ ]] || exit 0
+[[ $(jq -r '.agent_type // empty' <<<"$input" 2>/dev/null) =~ ^batch:batch-(reader|builder|gater|runner|command)$ ]] || exit 0
 cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 [[ -n $cwd ]] && { cd "$cwd" 2>/dev/null || exit 0; }
 plugin=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)

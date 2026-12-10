@@ -6,6 +6,9 @@
 #
 # BATCH_GATE is a shell command: what the project's CI runs, such as `make check` or `scripts/ci.sh`. A script of its
 # own can print one "<check>: pass|fail" line per check, which the Gate step reads to name what failed.
+# BATCH_PR_GATE, optional, is a command run first, for a project whose own hooks check a PR before it opens (the checks
+# its `gh pr create` runs): a failure there fails the gate as well, and BATCH_GATE still runs. Both go to the one log,
+# each under a "== <setting>: <command>" line; a failed BATCH_PR_GATE prints "gate: BATCH_PR_GATE fail (exit N)".
 # Exits 0 when the gate passed, 1 when it failed, 2 when no gate is set or the folder is in no repository.
 set -uo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
@@ -17,14 +20,25 @@ cd "$root" || exit 2
 logs=$BATCH_STATE/gate
 mkdir -p "$logs" || exit 2
 log=$logs/$(git rev-parse --abbrev-ref HEAD | tr '/' '_').log
-if bash -c "$BATCH_GATE" >"$log" 2>&1; then
-    echo "gate: pass"
-    rc=0
-else
-    rc=$?
-    echo "gate: fail (exit $rc)"
+: >"$log" || exit 2
+# run SETTING: runs that setting's command, logged under its name.
+run() {
+    echo "== $1: ${!1}" >>"$log"
+    bash -c "${!1}" >>"$log" 2>&1
+}
+failed=0
+if [[ -n ${BATCH_PR_GATE:-} ]]; then
+    run BATCH_PR_GATE || { echo "gate: BATCH_PR_GATE fail (exit $?)"; failed=1; }
+fi
+run BATCH_GATE
+code=$?
+((code)) && echo "gate: fail (exit $code)"
+if ((code || failed)); then
     grep -E '^[^[:space:]].*: (pass|fail)$' "$log" | tail -40
     rc=1
+else
+    echo "gate: pass"
+    rc=0
 fi
 echo "gate: log in $log"
 exit $rc

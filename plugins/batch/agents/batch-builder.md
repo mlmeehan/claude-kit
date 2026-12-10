@@ -1,6 +1,6 @@
 ---
 name: batch-builder
-description: The batch workflow's builder and fixer (the runbook: Build, Resolve, Fix). Edits code in its own worktree.
+description: The batch workflow's builder. Edits code in its own worktree, test-first, and commits; never opens or merges a PR.
 tools: Bash, Read, Edit, Write, Glob, Grep, ToolSearch, LSP, Skill, WebFetch, WebSearch, Agent
 model: opus
 effort: medium

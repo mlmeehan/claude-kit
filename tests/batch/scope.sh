@@ -32,8 +32,15 @@ def issue(n):
 a = " ".join(sys.argv[1:])
 if a.startswith("pr list --state all"):
     print('[{"number": 9}]' if "with-pr" in a else "[]"); sys.exit()
+if a.startswith("pr list --state open --label batch-landing"):
+    open(os.environ["FIX"] + "/landing-call", "w").write(a)
+    if os.environ.get("LANDING_FAIL"): sys.exit("gh: HTTP 502")
+    print(os.environ.get("LANDING", "[]")); sys.exit()
 if a.startswith("pr list"):
     print(open(os.environ["FIX"] + "/prs.json").read()); sys.exit()
+if a.startswith("issue list"):
+    open(os.environ["FIX"] + "/listed", "w").write(a)
+    print(open(os.environ["FIX"] + "/queue.json").read()); sys.exit()
 if sys.argv[1:3] != ["api", "graphql"]: sys.exit(f"unexpected: {a}")
 open(os.environ["FIX"] + "/calls", "a").write("graphql\n")
 def node(n):
@@ -62,6 +69,9 @@ check "named: a grandchild waiting on a skipped blocker's leaf is skipped" is "{
 check "named: a closed child is out" is "104 in [o['number'] for o in d['order']] + [s['number'] for s in d['skipped']]" "False"
 check "named: an unrelated issue is out of scope" is "500 in [o['number'] for o in d['order']]" "False"
 check "named: nothing left past the order" is "d['queue_empty']" "True"
+check "named: the JSON has the shape the workflow checks" is "all(type(o['number']) is int and type(o['title']) is str and all(type(b) is int for b in o['blocked_by']) for o in d['order']) and all(type(n) is int for n in d['parents']) and all(type(x['number']) is int and type(x['why']) is str for x in d['skipped']) and type(d['queue_empty']) is bool" "True"
+
+check "named: each skip has a kind and final, beside its why" is "[(s['number'], s['kind'], s['final']) for s in d['skipped']]" "[(103, 'waits-skipped', True), (302, 'label', True)]"
 
 scope --named 100 --max 1
 check "named --max 1: a prefix of max+2" is "[o['number'] for o in d['order']]" "[200, 301, 400]"
@@ -73,17 +83,21 @@ check "named: an excluded blocker skips what waits on it" is "{s['number']: s['w
 scope --named 700
 check "named: a cycle is skipped" is "sorted(s['number'] for s in d['skipped'] if s['why']=='in a dependency cycle')" "[700, 701]"
 check "named: a cycle builds nothing" is "d['order']" "[]"
+check "named: a cycle's kind is final" is "sorted(set((s['kind'], s['final']) for s in d['skipped']))" "[('cycle', True)]"
 
 scope --named 800
 check "named: an issue an open PR closes is skipped" is "d['skipped'][0]['why']" "open PR #42 closes it"
+check "named: and waits on the PR, not final" is "(d['skipped'][0]['kind'], d['skipped'][0]['final'])" "('open-pr', False)"
 
 scope --ranked 900 500
 check "ranked: an open blocker outside the list skips" is "{s['number']: s['why'] for s in d['skipped']}[900]" "open blocker #901 outside the batch"
 check "ranked: the rest keeps its rank" is "[o['number'] for o in d['order']]" "[500]"
+check "ranked: an outside blocker's kind is final" is "(d['skipped'][0]['kind'], d['skipped'][0]['final'])" "('blocker-outside', True)"
 scope --ranked 901 900 500
 check "ranked: a blocker in the list goes first and is waited on" is "[(o['number'], o['blocked_by']) for o in d['order']]" "[(901, []), (900, [901]), (500, [])]"
 scope --ranked 100
 check "ranked: a parent is skipped" is "d['skipped'][0]['why']" "has open sub-issues"
+check "ranked: as a parent, final" is "(d['skipped'][0]['kind'], d['skipped'][0]['final'])" "('parent', True)"
 
 scope --ranked 62 63
 check "ranked: needs-info and ready-for-human are skipped" is "d['order']" "[]"
@@ -93,10 +107,30 @@ echo '{"issues": {"62": {"skipped": true, "questions": []}, "63": {"skipped": fa
 scope --named 62 63 500
 check "the panel: a skipped issue and one with an open question stay out" is "[(s['number'], s['why']) for s in d['skipped']]" "[(62, 'skipped by the owner'), (63, \"waits on the owner's answer\")]"
 check "the panel: an answered one builds" is "[o['number'] for o in d['order']]" "[500]"
+check "the panel: the owner's skip is final, a question isn't" is "[(s['kind'], s['final']) for s in d['skipped']]" "[('owner-skipped', True), ('owner-question', False)]"
 rm "$tmp/state/panel.json"
 scope --named 60 61 --status
 check "a parent whose sub-issues are all closed isn't built, and is finished" is "(d['finished'], [o['number'] for o in d['order']])" "([{'number': 60, 'child': 104}], [61])"
 check "--status lists the closed sub-issues" is "d['done']" "[{'number': 104, 'title': 't104'}]"
+check "a finished parent's kind is final" is "[(s['number'], s['kind'], s['final']) for s in d['skipped']]" "[(60, 'finished', True)]"
+
+# The queue, ranked in code: a P1-P3 label, then how many queued issues wait on it, then age.
+cat >"$tmp/queue.json" <<'EOF'
+[{"number": 500, "labels": [], "createdAt": "2020-01-01T00:00:00Z"},
+ {"number": 200, "labels": [{"name": "P2"}], "createdAt": "2022-01-01T00:00:00Z"},
+ {"number": 900, "labels": [{"name": "P2"}, {"name": "area"}], "createdAt": "2020-01-01T00:00:00Z"},
+ {"number": 901, "labels": [{"name": "P2"}], "createdAt": "2023-01-01T00:00:00Z"},
+ {"number": 400, "labels": [{"name": "P1"}], "createdAt": "2024-01-01T00:00:00Z"}]
+EOF
+scope --queue --max 10
+check "queue: P1 first, then the P2 another waits on, then by age, unlabeled last" is "[(o['number'], o['blocked_by']) for o in d['order']]" "[(400, []), (901, []), (900, [901]), (200, []), (500, [])]"
+check "queue: it lists the open issues labeled for the queue" grep -q 'issue list --state open .*label:ready-for-agent,needs-triage' "$tmp/listed"
+check "queue: nothing left past the order" is "d['queue_empty']" "True"
+scope --queue --exclude 400 --max 1
+check "queue: --exclude and --max as with --ranked" is "([o['number'] for o in d['order']], d['skipped'][0]['kind'], d['queue_empty'])" "([901, 900, 200], 'excluded', False)"
+echo '[]' >"$tmp/queue.json"
+scope --queue
+check "queue: an empty queue is empty" is "(d['order'], d['queue_empty'])" "([], True)"
 
 # Branches on origin, and a round on an open PR's branch.
 repo=$tmp/repo
@@ -115,6 +149,7 @@ check "a branch on origin takes its issue, but a batch's whose PR doesn't close 
 rscope --named 50 --on origin/51-batch-x
 check "--on: only what waits on the branch's issues, and what waits on that" is "[(o['number'], o['blocked_by']) for o in d['order']]" "[(52, []), (53, [52])]"
 check "--on: the rest builds from main" is "{s['number']: s['why'] for s in d['skipped']}" "{54: 'builds from main'}"
+check "--on: which isn't final" is "[(s['kind'], s['final']) for s in d['skipped']]" "[('builds-from-main', False)]"
 rscope --named 50 --on origin/none
 check "--on: an unreadable branch exits 1" test $? = 1
 
@@ -124,6 +159,16 @@ check "a wide tree is all read" is "len(d['order'])" "45"
 check "in a call for the top and three for its 45 sub-issues" test "$(wc -l <"$tmp/calls")" -eq 4
 scope --named 80
 check "more sub-issues than a call returns exits 1" test $? = 1
+
+LANDING='[{"number": 42}, {"number": 9}]' scope --landing
+check "--landing: the open PRs labeled batch-landing" is "d" "{'landing': [9, 42]}"
+check "--landing: asked of GitHub by label, open only" grep -q '^pr list --state open --label batch-landing --limit 500 --json number$' "$tmp/landing-call"
+scope --landing
+check "--landing: none" is "d" "{'landing': []}"
+LANDING_FAIL=1 scope --landing
+check "--landing: GitHub unreadable exits 1" test $? = 1
+scope --landing --named 100
+check "--landing takes no other mode" test $? = 2
 
 scope --bogus
 check "usage exits 2" test $? = 2

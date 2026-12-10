@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Tests the batch settings: lib/common.sh and lib/common.py read .claude/batch.env alike (one rule: the environment when
+# set and non-empty, else the file's first line for the key when non-empty, else the default), and batch-settings
+# --check. Run: tests/batch/settings.sh
+# shellcheck disable=SC2031 # common.sh, sourced in a subshell, sets BATCH_ROOT there only, as meant
+set -uo pipefail
+tmp=$(mktemp -d)
+# shellcheck source=env.sh
+. "$(dirname "$0")/env.sh"
+trap 'rm -rf "$tmp"' EXIT
+unset TYPESAFE_API_KEY
+git -C "$BATCH_ROOT" init -q
+file=$BATCH_ROOT/.claude/batch.env
+checks=0 failures=0
+check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1"; fi; }
+
+# value ENV FILE KEY DEFAULT: what each loader gives KEY, as "shell|python". ENV is "-" for unset; FILE is the file.
+value() {
+    local env=$1 k=$3 d=$4 sh py
+    printf '%b' "$2" >"$file"
+    # shellcheck source=../../plugins/batch/lib/common.sh
+    sh=$(cd "$BATCH_ROOT" && if [[ $env == - ]]; then unset "$k"; else export "$k=$env"; fi &&
+        . "$plugin/lib/common.sh" && eval 'printf %s "${'"$k"':-'"$d"'}"')
+    py=$(cd "$BATCH_ROOT" && if [[ $env == - ]]; then unset "$k"; else export "$k=$env"; fi &&
+        python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from common import setting; print(setting(sys.argv[2], sys.argv[3]), end="")' "$plugin/lib" "$k" "$d")
+    echo "$sh|$py"
+}
+same() { # name env file want
+    local got
+    got=$(value "$2" "$3" BATCH_T def)
+    check "$1: both loaders give $4" test "$got" = "$4|$4" || echo "  got $got"
+}
+for env in e '' -; do
+    for f in 'BATCH_T=f\n' 'BATCH_T=\n' ''; do
+        if [[ $env != - && -n $env ]]; then want=$env
+        elif [[ $f == 'BATCH_T=f\n' ]]; then want=f
+        else want=def; fi
+        same "environment '${env}', file '${f}'" "$env" "$f" "$want"
+    done
+done
+same "a duplicate key: the first line counts" - 'BATCH_T=one\nBATCH_T=two\n' one
+same "a duplicate key whose first line is empty means the default" - 'BATCH_T=\nBATCH_T=two\n' def
+same "a CRLF line" - 'BATCH_T=f\r\nX=1\r\n' f
+same "an empty CRLF line means the default" - 'BATCH_T=\r\n' def
+same "a last line with no newline" - 'X=1\nBATCH_T=f' f
+same "~ is the home folder" - 'BATCH_T=~/x\n' "$HOME/x"
+# The one exception: an empty BATCH_OTLP_URL in the environment turns telemetry off, whatever the file says.
+got=$(value '' 'BATCH_OTLP_URL=http://x\n' BATCH_OTLP_URL def)
+check "an empty BATCH_OTLP_URL in the environment wins over the file" test "$got" = "def|"
+got=$(value - 'BATCH_OTLP_URL=http://x\n' BATCH_OTLP_URL def)
+check "unset, the file's BATCH_OTLP_URL counts" test "$got" = "http://x|http://x"
+
+# batch-settings --check, and the problems in its JSON.
+settings() { (cd "$BATCH_ROOT" && "$root/batch-settings" "$@") >"$tmp/out" 2>&1; rc=$?; }
+printf 'BATCH_GATE=make check\n' >"$file"
+settings --check
+check "--check passes good settings, quietly" bash -c "[[ $rc == 0 && ! -s '$tmp/out' ]]"
+settings
+check "and the JSON lists no problem" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .gate == \"make check\"' '$tmp/out' >/dev/null"
+printf 'BATCH_OWNER_PATHS=^(\\.github\nBATCH_PANEL_PORT=web\n' >"$file"
+settings --check
+check "--check names each problem, a line each, and exits 1" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 3 ]] && grep -q BATCH_GATE '$tmp/out' && grep -qF '^(\\.github' '$tmp/out' && grep -q BATCH_PANEL_PORT '$tmp/out'"
+settings
+check "the JSON carries the same problems, and exits 0" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 3' '$tmp/out' >/dev/null"
+for bad in 'BATCH_LAND=GH' 'BATCH_LAND=auto' 'BATCH_LAND_WAIT_S=0' 'BATCH_LAND_WAIT_S=08' 'BATCH_LAND_WAIT_S=8m' 'BATCH_LAND_POLL_S=-1' \
+    'BATCH_LAND_SETTLE_S=1.5' 'BATCH_LAND_AUTO_S=x' 'BATCH_LAND_WAIT_S=521' 'BATCH_LAND_WAIT_S=20' 'BATCH_LAND_CALL_S=61'; do
+    printf 'BATCH_GATE=make check\n%s\n' "$bad" >"$file"
+    settings --check
+    check "--check refuses $bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '${bad%%=*}' '$tmp/out'"
+done
+for good in 'BATCH_LAND=ready' 'BATCH_LAND_WAIT_S=520' 'BATCH_LAND_WAIT_S=21' 'BATCH_LAND_WAIT_S=539\nBATCH_LAND_SETTLE_S=1' 'BATCH_LAND_WAIT_S=' 'BATCH_LAND_CALL_S=60'; do
+    printf 'BATCH_GATE=make check\n%b\n' "$good" >"$file"
+    settings --check
+    check "--check passes $good" test "$rc" = 0
+done
+printf 'BATCH_GATE=make check\nBATCH_LAND=GH\n' >"$file"
+settings
+check "the JSON carries a land problem too" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 1' '$tmp/out' >/dev/null"
+printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
+settings --check
+check "--check asks Jev when it is on" bash -c "[[ $rc == 1 ]] && grep -q 'Jev' '$tmp/out'"
+settings
+check "the JSON doesn't: the Jev check step does" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .jev' '$tmp/out' >/dev/null"
+printf 'BATCH_GATE=make check\n' >"$file"
+BATCH_GATE='' settings --check
+check "an empty BATCH_GATE in the environment means the file's" test "$rc" = 0
+rm "$file"
+settings --check
+check "no settings file is a problem too" test "$rc" = 2
+
+echo "test settings: $checks checks, $failures failures"
+[[ $failures == 0 ]]

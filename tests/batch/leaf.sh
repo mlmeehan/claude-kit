@@ -77,6 +77,7 @@ check "a dead run's leaf is kept" has "batch-$D/unfinished-12"
 check "one with nothing in it goes" lacks "batch-$D/leaf-16"
 check "so does one its batch's branch holds" lacks "batch-$D/leaf-17"
 check "this batch's own is untouched" has "batch-$B/leaf-18"
+check "the JSON has the shape the workflow checks: one line, issues as numbers" bash -c "[[ \$(wc -l <'$tmp/out') -eq 1 ]] && jq -e '(.removed | all(type == \"string\")) and (.left | all(type == \"string\")) and (.kept | all((.issue | type) == \"number\" and (.branch | type) == \"string\"))' '$tmp/out' >/dev/null"
 check "every kept branch is listed" test "$(python3 -c "import json; print(sorted(x['issue'] for x in json.load(open('$tmp/out'))['kept']))")" = "[11, 11, 12, 12, 14, 15]"
 
 # --- list and drop

@@ -48,7 +48,7 @@
       "id": 2,
       "type": "table",
       "title": "Room for builds (the newest reading of the last 5 minutes)",
-      "description": "How many builds may run at once now: the ones running plus what ci/batch_capacity.sh lets start, up to the run's parallel. Memory and load only allow or refuse the next build; disk is counted with a whole worktree set aside for each running build. Empty when no batch is running, or every step has been inside one command for 5 minutes (docs/runbooks/batch-workflow.md, Board).",
+      "description": "How many builds may run at once now: the ones running plus what batch-capacity lets start, up to the run's parallel. Memory and load only allow or refuse the next build; disk is counted with a whole worktree set aside for each running build. Empty when no batch is running, or every step has been inside one command for 5 minutes (the batch plugin's runbook, reference/batch-workflow.md: Board).",
       "gridPos": {
         "h": 4,
         "w": 24,

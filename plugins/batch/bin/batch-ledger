@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""The batch's ledger after every build: what merged, and what the build worktrees held (the runbook, Ledger).
+
+  batch-ledger BATCH --base BASE --into BRANCH
+
+merged: the issues "GH #<n>:" subjects name in `git log --first-parent BASE..BRANCH`, which is what merged, whatever a
+merge step said. head: BRANCH's full sha. base_open_issues: the issues the commits of origin/main..BASE name that GitHub
+says are still open, a base that hasn't merged. base_merged: whether BASE is already in origin/main (`git merge-base
+--is-ancestor BASE origin/main`), the one thing that lets a round stacked on it land by itself: a base squash-merged
+into main isn't, its commits being other commits there, so such a round waits on the owner too. Then `batch-leaf sweep BATCH --into BRANCH` clears the build worktrees:
+removed is what it removed and what it left (as "<branch>: why"). kept is every unfinished branch of the batch,
+batch-<BATCH>/unfinished-<n>, with its issue: what this sweep kept and what an earlier run of this step did, so a
+rerun names them too. A sweep that fails isn't fatal: its error goes in removed as "sweep: <why>".
+
+Prints {"merged": [n], "head", "removed": [str], "kept": [{"issue", "branch"}], "base_open_issues": [n],
+"base_merged": bool}.
+Exits 0, 1 when git or GitHub can't be read ({"error": why} is printed), 2 on usage. Reads GitHub through batch-gh
+(BATCH_GH overrides it, for tests).
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from common import BIN, GH, ROOT, issues_logged  # noqa: E402
+
+ID = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d*")
+REF = re.compile(r"[\w./-]+")
+
+
+class Failed(Exception):
+    pass
+
+
+def logged(*args):
+    found = issues_logged(*args, at=ROOT)
+    if found is None:
+        raise Failed(f"git log {' '.join(args)} failed")
+    return found
+
+
+def is_open(n):
+    out = subprocess.run([GH, "issue", "view", str(n), "--json", "state"], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise Failed(f"gh issue view {n}: {out.stderr.strip()[:300]}")
+    try:
+        return json.loads(out.stdout)["state"].upper() == "OPEN"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Failed(f"gh issue view {n}: no state in {out.stdout.strip()[:200]!r}")
+
+
+def sweep(batch, into):
+    """What batch-leaf sweep removed and left, and what it kept; its failure is one line of removed."""
+    out = subprocess.run([sys.executable, "-I", str(BIN / "batch-leaf"), "sweep", batch, "--into", into],
+                         cwd=ROOT, capture_output=True, text=True)
+    lines = out.stdout.strip().splitlines()
+    try:
+        if out.returncode != 0:
+            raise ValueError
+        d = json.loads(lines[-1])
+        return d["removed"] + d["left"], d["kept"]
+    except (ValueError, IndexError, KeyError, TypeError):
+        why = (out.stderr.strip().splitlines() or [f"exit {out.returncode}"])[-1]
+        return [f"sweep: {why}"], []
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="batch-ledger")
+    ap.add_argument("batch")
+    ap.add_argument("--base", required=True)
+    ap.add_argument("--into", required=True)
+    a = ap.parse_args()
+    if not ID.fullmatch(a.batch):
+        ap.error(f"{a.batch} isn't a batch id")
+    for ref in (a.base, a.into):
+        if not REF.fullmatch(ref) or ref.startswith("-"):
+            ap.error(f"{ref} isn't a ref")
+    try:
+        merged = sorted(logged("--first-parent", f"{a.base}..{a.into}"))
+        head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "-q", f"{a.into}^{{commit}}"], capture_output=True, text=True)
+        if head.returncode != 0:
+            raise Failed(f"no branch {a.into}")
+        base_open = sorted(n for n in logged(f"origin/main..{a.base}") if is_open(n))
+        anc = subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", a.base, "origin/main"], capture_output=True, text=True)
+        if anc.returncode not in (0, 1):
+            raise Failed(f"git merge-base --is-ancestor {a.base} origin/main: {anc.stderr.strip()[:300]}")
+    except Failed as e:
+        sys.stderr.write(f"ledger: {e}\n")
+        print(json.dumps({"error": str(e)}))
+        sys.exit(1)
+    removed, _ = sweep(a.batch, a.into)
+    mine = re.compile(rf"batch-{re.escape(a.batch)}/unfinished-(\d+)(-\d+)?")
+    refs = subprocess.run(["git", "-C", str(ROOT), "for-each-ref", "--format=%(refname:short)", "refs/heads"], capture_output=True, text=True)
+    kept = [{"issue": int(m.group(1)), "branch": b} for b in refs.stdout.split() if (m := mine.fullmatch(b))]
+    print(json.dumps({"merged": merged, "head": head.stdout.strip(), "removed": removed, "kept": kept, "base_open_issues": base_open,
+                      "base_merged": anc.returncode == 0}))
+
+
+if __name__ == "__main__":
+    main()

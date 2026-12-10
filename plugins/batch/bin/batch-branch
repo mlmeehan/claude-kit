@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""The batch's integration branch: made or reused at the start, brought to origin's tip before a review of a head that
+moved there, removed when nothing merged (the runbook, Integration branch, Sync and Nothing merged).
+
+  batch-branch setup LEAD BATCH BASE [--worktrees DIR]
+  batch-branch sync BRANCH
+  batch-branch remove BRANCH BASE
+
+setup: fetches origin, then makes <LEAD>-batch-<BATCH> from BASE (origin/main, or a batch's origin branch) in its own
+worktree, <DIR>/<branch>, with no upstream. DIR is BATCH_WORKTREES, else <the project's parent>/<project>-worktrees.
+It never pushes: the first merge does. A worktree that holds the branch already (a resumed run) is reused as it is; a
+local branch with no worktree gets one. batch-wt-setup, the project's setup command, runs in a worktree it just made,
+and in a reused one whose setup never finished (a run that failed or died there); a done marker in the worktree's git
+folder says it finished. Run it in the foreground with a Bash timeout of 600000 ms: the setup command may take a while.
+Prints {"branch", "worktree", "head"}, head the branch's full sha.
+
+sync: in the worktree that has BRANCH checked out, `git fetch origin`, then fast-forwards BRANCH to origin/BRANCH, so
+the worktree holds the tip a review is about to read. It refuses, changing nothing, anything that isn't a fast-forward:
+no worktree for BRANCH, no origin/BRANCH, a merge in progress, uncommitted changes, a branch that diverged from
+origin's, or one with commits origin hasn't (pushed nowhere, so no PR holds them). Prints {"ok": bool, "head":
+"<sha>", "why": "..."}: head is BRANCH's full sha, origin/BRANCH's once ok, "" when unknown. Exits 0 ok, 1 refused
+or git failed (why says which).
+
+remove: when BRANCH holds no commit past BASE, removes its worktree and the local branch. One with commits past BASE is
+left as it is. Nothing is forced: a worktree git won't remove stays. Prints {"removed": bool, "why": "<why not, or empty>"}.
+
+setup and remove exit 0, 1 when git or the setup command fails ({"error": why} is printed); every mode exits 2 on usage.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from common import BATCH_BRANCH, BIN, PROJECT, ROOT, setting  # noqa: E402
+
+ID = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d*")
+REF = re.compile(r"[\w./-]+")
+
+
+class Failed(Exception):
+    pass
+
+
+def git(*args, at=None):
+    out = subprocess.run(["git", "-C", str(at or ROOT), *args], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise Failed(f"git {' '.join(args[:3])}: {(out.stderr.strip() or out.stdout.strip())[:300]}")
+    return out.stdout
+
+
+def worktrees():
+    out, at = {}, None
+    for line in git("worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            at = line[9:]
+        elif line.startswith("branch refs/heads/"):
+            out[line[18:]] = at
+    return out
+
+
+def has_branch(branch):
+    return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q", "--verify", f"refs/heads/{branch}"], capture_output=True).returncode == 0
+
+
+def setup(a):
+    branch = f"{a.lead}-batch-{a.batch}"
+    base_dir = a.worktrees or setting("BATCH_WORKTREES") or str(ROOT.parent / f"{PROJECT}-worktrees")
+    wt = str(Path(base_dir) / branch)
+    git("fetch", "-q", "origin")
+    at, made = worktrees().get(branch), True
+    if at and os.path.isdir(at):
+        wt, made = at, False
+    elif has_branch(branch):
+        git("worktree", "prune")
+        git("worktree", "add", "-q", wt, branch)
+    else:
+        git("worktree", "prune")
+        git("worktree", "add", "-q", "--no-track", "-b", branch, wt, a.base)
+    done = Path(git("rev-parse", "--absolute-git-dir", at=wt).strip()) / "batch-wt-setup-done"
+    if made or not done.exists():
+        run = subprocess.run([str(BIN / "batch-wt-setup")], cwd=wt, capture_output=True, text=True)
+        sys.stderr.write(run.stdout + run.stderr)
+        if run.returncode != 0:
+            log = next((x[len("wt-setup: log in "):] for x in run.stdout.splitlines() if x.startswith("wt-setup: log in ")), "")
+            raise Failed(f"the worktree setup failed in {wt}" + (f": its log is {log}" if log else f" (exit {run.returncode})"))
+        done.touch()
+    # As git lists it, the same on every run.
+    return {"branch": branch, "worktree": worktrees().get(branch, wt), "head": git("rev-parse", f"refs/heads/{branch}").strip()}
+
+
+def sync(a):
+    """{"ok", "head", "why"}: BRANCH fast-forwarded to origin/BRANCH, or why not; raises Failed when git fails."""
+    at, head = worktrees().get(a.branch), ""
+    if not at or not os.path.isdir(at):
+        return {"ok": False, "head": head, "why": f"no worktree has {a.branch} checked out"}
+    head = git("rev-parse", "HEAD", at=at).strip()
+    if subprocess.run(["git", "-C", at, "rev-parse", "-q", "--verify", "MERGE_HEAD"], capture_output=True).returncode == 0:
+        return {"ok": False, "head": head, "why": f"a merge is in progress in {at}"}
+    if git("status", "--porcelain", "--untracked-files=no", at=at).strip():
+        return {"ok": False, "head": head, "why": f"{at} has uncommitted changes"}
+    git("fetch", "-q", "origin", at=at)
+    remote = subprocess.run(["git", "-C", at, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{a.branch}^{{commit}}"],
+                            capture_output=True, text=True)
+    if remote.returncode != 0:
+        return {"ok": False, "head": head, "why": f"origin has no {a.branch}"}
+    tip = remote.stdout.strip()
+    if head != tip:
+        if subprocess.run(["git", "-C", at, "merge-base", "--is-ancestor", head, tip], capture_output=True).returncode != 0:
+            ahead = subprocess.run(["git", "-C", at, "merge-base", "--is-ancestor", tip, head], capture_output=True).returncode == 0
+            why = "has commits origin's hasn't" if ahead else "diverged from it"
+            return {"ok": False, "head": head, "why": f"{a.branch} isn't behind origin/{a.branch}: it {why}, so it can't be fast-forwarded"}
+        git("merge", "--ff-only", "-q", tip, at=at)
+        head = git("rev-parse", "HEAD", at=at).strip()
+    if head != tip:
+        return {"ok": False, "head": head, "why": f"{a.branch} is at {head}, not origin/{a.branch}'s {tip}"}
+    return {"ok": True, "head": head, "why": ""}
+
+
+def remove(a):
+    if not has_branch(a.branch):
+        return {"removed": False, "why": f"{a.branch} doesn't exist"}
+    n = int(git("rev-list", "--count", f"{a.base}..refs/heads/{a.branch}").strip())
+    if n:
+        return {"removed": False, "why": f"{a.branch} holds {n} commit{'s' if n != 1 else ''} past {a.base}: left as it is"}
+    at = worktrees().get(a.branch)
+    if at and not os.path.isdir(at):
+        git("worktree", "prune")
+    elif at:
+        out = subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", at], capture_output=True, text=True)
+        if out.returncode != 0:
+            return {"removed": False, "why": f"git won't remove {at}: {out.stderr.strip()[:300]}"}
+    git("branch", "-D", a.branch)
+    return {"removed": True, "why": ""}
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="batch-branch")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("setup")
+    p.add_argument("lead", type=int)
+    p.add_argument("batch")
+    p.add_argument("base")
+    p.add_argument("--worktrees")
+    p = sub.add_parser("sync")
+    p.add_argument("branch")
+    p = sub.add_parser("remove")
+    p.add_argument("branch")
+    p.add_argument("base")
+    a = ap.parse_args()
+    if a.cmd == "setup":
+        if a.lead < 1:
+            ap.error(f"{a.lead} isn't an issue number")
+        if not ID.fullmatch(a.batch):
+            ap.error(f"{a.batch} isn't a batch id")
+    elif not BATCH_BRANCH.match(a.branch):
+        ap.error(f"{a.branch} isn't a batch's branch")
+    if a.cmd != "sync" and (not REF.fullmatch(a.base) or a.base.startswith("-")):
+        ap.error(f"{a.base} isn't a ref")
+    if a.cmd == "sync":
+        try:
+            out = sync(a)
+        except Failed as e:
+            out = {"ok": False, "head": "", "why": str(e)}
+        if out["why"]:
+            sys.stderr.write(f"branch: {out['why']}\n")
+        print(json.dumps(out))
+        sys.exit(0 if out["ok"] else 1)
+    try:
+        out = setup(a) if a.cmd == "setup" else remove(a)
+    except Failed as e:
+        sys.stderr.write(f"branch: {e}\n")
+        print(json.dumps({"error": str(e)}))
+        sys.exit(1)
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()

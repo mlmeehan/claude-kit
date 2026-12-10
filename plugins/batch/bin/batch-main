@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Merges origin/main into a batch's integration branch, the mechanical part of the runbook's Merge main.
+
+  batch-main --into BRANCH
+
+In the worktree that has BRANCH checked out: a merge left in progress is aborted first; then `git fetch origin`; when
+origin/BRANCH exists the worktree is brought to its tip (fast-forward only: refusing means the two diverged); then
+`git merge --no-edit origin/main`, and a push. Nothing to merge is fine: it still pushes.
+
+A conflict is aborted, and left for the gater's Merge main step to resolve: the files are named in `why`.
+
+Prints, as its last line, {"ok": bool, "conflict": bool, "why": "...", "head": "<HEAD sha>"}; head is "" when unknown.
+Exits 0 merged (or nothing to merge) and pushed; 3 a conflict, aborted; 1 any other failure (no worktree for BRANCH,
+the fetch, diverged from origin/BRANCH, a merge refused without a conflict, the push); 2 usage or no settings.
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+
+REF = re.compile(r"[\w./-]+")
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*args, at):
+    return subprocess.run(["git", "-C", str(at), *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def git(*args, at):
+    out = run(*args, at=at)
+    if out.returncode != 0:
+        raise Failed(f"git {' '.join(args[:3])}: {(out.stderr.strip() or out.stdout.strip())[:300]}")
+    return out.stdout
+
+
+def ok(*args, at):
+    return run(*args, at=at).returncode == 0
+
+
+def worktree(root, branch):
+    at = None
+    for line in git("worktree", "list", "--porcelain", at=root).splitlines():
+        if line.startswith("worktree "):
+            at = line[9:]
+        elif line == f"branch refs/heads/{branch}":
+            return at
+    return None
+
+
+def out(code, ok_, conflict, why, head):
+    if why:
+        sys.stderr.write(f"main: {why}\n")
+    print(json.dumps({"ok": ok_, "conflict": conflict, "why": why, "head": head}))
+    sys.exit(code)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="batch-main")
+    ap.add_argument("--into", required=True)
+    a = ap.parse_args()
+    if not REF.fullmatch(a.into) or a.into.startswith("-"):
+        ap.error(f"{a.into} isn't a branch name")
+    from common import ROOT
+
+    branch, head = a.into, ""
+    try:
+        at = worktree(ROOT, branch)
+        if not at:
+            raise Failed(f"no worktree has {branch} checked out")
+        head = git("rev-parse", "HEAD", at=at).strip()
+        if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
+            git("merge", "--abort", at=at)
+        git("fetch", "-q", "origin", at=at)
+        if ok("rev-parse", "-q", "--verify", f"refs/remotes/origin/{branch}", at=at):
+            if not ok("merge", "--ff-only", "-q", f"origin/{branch}", at=at):
+                raise Failed(f"{branch} can't be brought to origin/{branch}'s tip: they diverged, or changes are in the way")
+            head = git("rev-parse", "HEAD", at=at).strip()
+        merge = run("merge", "--no-edit", "origin/main", at=at)
+        if merge.returncode != 0:
+            if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
+                files = git("diff", "--name-only", "--diff-filter=U", at=at).split("\n")
+                git("merge", "--abort", at=at)
+                out(3, False, True, f"conflicts with origin/main in: {', '.join(f for f in files if f)}", head)
+            raise Failed(f"git merge origin/main: {(merge.stderr.strip() or merge.stdout.strip())[:300]}")
+        head = git("rev-parse", "HEAD", at=at).strip()
+        git("push", "-q", "-u", "origin", branch, at=at)
+    except Failed as e:
+        out(1, False, False, str(e), head)
+    out(0, True, False, "", head)
+
+
+if __name__ == "__main__":
+    main()

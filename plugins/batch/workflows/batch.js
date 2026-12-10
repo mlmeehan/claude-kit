@@ -1,9 +1,9 @@
 export const meta = {
   name: 'batch',
-  description: 'One round of a batch run: resolve the issues in scope, triage with Jev, build each in its own worktree into an integration branch (blockers first), review the whole branch, gate, open the PR, wait for CI, then land it or report the verdict to the owner',
+  description: 'One round of a batch run: check the settings and claim a batch id, resolve the issues in scope, triage with Jev, build each in its own worktree into an integration branch (blockers first), review the whole branch, gate, open the PR, wait for CI, then land it or report the verdict to the owner',
   whenToUse: 'From an owner session, one workflow run per round, until the issues named are done: batch-runbook Rounds',
   phases: [
-    { title: 'Select', detail: 'batch id, Jev check; named issues and the graph they reach, else the queue by priority' },
+    { title: 'Select', detail: 'settings and the Jev check, then the batch id; named issues and the graph they reach, else the queue by priority' },
     { title: 'Triage', detail: 'brief, Jev triage set, Decider plus Jev decision set; questions go to the panel, and an issue too large is split' },
     { title: 'Build', detail: 'blockers first, capacity-gated; implement, test, self-review, merge to integration, clean up; issues answered meanwhile join' },
     { title: 'Review', detail: 'whole-branch slices covering every changed path, two lenses, refute plus Jev finding set' },
@@ -54,26 +54,28 @@ const ON = BASE === 'origin/main' ? '' : ` --on ${BASE}` // a round on an open P
 const NAMED = Array.isArray(A.issues) && A.issues.length > 0
 // Each step's agent reads its section of the plugin's runbook first.
 const RB = "your section of the batch runbook (run batch-runbook '<section>', with the section named below)"
-// The owner's paths (a batch touching one passes, stays a draft and waits on the owner) come from the project's
-// settings, BATCH_OWNER_PATHS, which batch-land holds as well: the Settings step reads them, since a workflow script
-// reads no file.
-let OWNER_PATHS = null
+// The owner's paths (BATCH_OWNER_PATHS: a batch touching one passes, stays a draft and waits on the owner) are
+// batch-land's alone to match, against the PR's files on GitHub: batch-land --owner before the PR passes or lands, and
+// batch-land itself when it lands.
 const MAX_FINDINGS = 8 // per lens and slice; more escalates
-const CAP_TRIES = 7 // capacity waits of up to 540 s each
-const CI_TRIES = 12 // CI waits of up to 540 s each
+const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait)
+const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
 const FIX_ROUNDS = 3 // rounds of fixing one failure: the next time it fails, the batch stops
-// batch-land's exits a change to the branch can clear (a moved head, a conflict, behind main, a failed check),
-// and the one worth another try (not merged yet). 5 (the owner's paths) waits on the owner; the rest stop.
-const LAND_FIX = [4, 6, 7, 8], LAND_RETRY = [3]
 
 // Every step's prompt opens with a [batch-step ...] tag, which the plugin's hooks/batch-step.sh reads to place the
 // step's card on the panel and the telemetry board (the runbook's Board). Each step runs as one of the plugin's role
-// agents, named batch:<role>. The model and effort default to the role agent's own.
-const ROLE = { 'batch-reader': ['opus', 'high'], 'batch-builder': ['opus', 'medium'], 'batch-gater': ['opus', 'medium'], 'batch-runner': ['sonnet', 'low'] }
+// agents, named batch:<role>. The model and effort default to the role agent's own, as its agents/<role>.md gives them
+// (tests/batch/workflow.cjs holds the two alike); a step passes its own only to differ.
+const ROLE = {
+  'batch-reader': ['opus', 'high'], 'batch-builder': ['opus', 'medium'], 'batch-gater': ['opus', 'medium'],
+  'batch-runner': ['sonnet', 'medium'], 'batch-command': ['haiku', 'low'],
+}
+let id = '' // the batch id, once claimed: the steps before the claim are tagged batch=unclaimed
+let JEV = null // whether Jev answers, once checked
 const step = (prompt, o) => {
   const [m, e] = ROLE[o.agentType] || ['', '']
   const issue = (String(o.label).match(/#(\d+)/) || [])[1] || 0
-  const tag = `[batch-step batch=${A.batch || 'unclaimed'} phase=${o.phase} label=${String(o.label).replace(/\s+/g, '_')} issue=${issue} model=${o.model || m} effort=${o.effort || e} parallel=${PAR}]`
+  const tag = `[batch-step batch=${id || 'unclaimed'} phase=${o.phase} label=${String(o.label).replace(/\s+/g, '_')} issue=${issue} model=${o.model || m} effort=${o.effort || e} parallel=${PAR}]`
   return agent(`${tag}\n${prompt}`, { ...o, agentType: `batch:${o.agentType}` })
 }
 
@@ -81,8 +83,10 @@ const step = (prompt, o) => {
 const S = (props, req) => ({ type: 'object', properties: props, required: req || Object.keys(props) })
 const STR = { type: 'string' }, INT = { type: 'integer' }, BOOL = { type: 'boolean' }
 const ARR = (items) => ({ type: 'array', items })
-const OK = S({ ok: BOOL, line: STR })
-const SETTINGS = S({ owner_paths: STR, jev: BOOL, gate: STR })
+// A command step's answer: the command's exit and what it printed (its last line, unless the step asks for all of it).
+const CMD = S({ exit: INT, out: STR })
+// The JSON a script prints, parsed here: command() checks it has the shape below, or the step counts as dead.
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, problems: ARR(STR) })
 const SCOPE = S({
   order: ARR(S({ number: INT, title: STR, blocked_by: ARR(INT) })),
   parents: ARR(INT), skipped: ARR(S({ number: INT, why: STR })), queue_empty: BOOL,
@@ -94,33 +98,84 @@ const TRIAGE = S({
   decisions: ARR(DECISION), jev: { type: 'object' },
   parts: ARR(S({ title: STR, body: STR, after: ARR(INT) })), // too large: the sub-issues to file, `after` by their place in the list
 })
-const SPLIT = S({ created: ARR(INT) })
+const SPLIT = S({ created: ARR(INT) }) // batch-split's JSON
+const ASKED = S({ asked: INT, saved: INT, unsaved: STR }) // batch-panel ask's JSON
 const DECIDE = S({
   number: INT,
   settled: ARR(S({ id: STR, answer: STR, sources: ARR(STR) })),
   escalate: ARR(S({ id: STR, question: STR, recommendation: STR, options: ARR(STR), why: STR })),
   jev: { type: 'object' },
 })
-const SETUP = S({ branch: STR, worktree: STR, head: STR })
+const SETUP = S({ branch: STR, worktree: STR, head: STR }) // batch-branch setup's JSON
+const REMOVED = S({ removed: BOOL, why: STR }) // batch-branch remove's JSON
 const BUILD = S({
   number: INT, status: { type: 'string', enum: ['done', 'stuck'] }, leaf_branch: STR, worktree: STR,
   tests_run: ARR(STR), self_review_fixed: INT, open_notes: ARR(STR), summary: STR,
 })
-const MERGE = S({ merged: BOOL, conflict: BOOL, head: STR, notes: STR, cleaned: BOOL })
+const MERGED = S({ merged: BOOL, conflict: BOOL, cleaned: BOOL, why: STR, head: STR }) // batch-merge's JSON
+const RESOLVE = S({ merged: BOOL, notes: STR, cleaned: BOOL })
 const LEAVES = S({ removed: ARR(STR), kept: ARR(S({ issue: INT, branch: STR })), left: ARR(STR) })
-const LEDGER = S({ merged: ARR(INT), head: STR, removed: ARR(STR), kept: ARR(S({ issue: INT, branch: STR })), base_open_issues: ARR(INT) })
+const LEDGER = S({ merged: ARR(INT), head: STR, removed: ARR(STR), kept: ARR(S({ issue: INT, branch: STR })), base_open_issues: ARR(INT), base_merged: BOOL }) // batch-ledger's JSON
+const SYNC = S({ ok: BOOL, head: STR, why: STR }) // batch-branch sync's JSON
+const LANDING = S({ landing: ARR(INT) }) // batch-scope --landing's JSON
 const SLICES = S({ slices: ARR(S({ id: STR, paths: ARR(STR), issues: ARR(INT), lines: INT })), changed_paths: ARR(STR), head: STR })
 const FINDINGS = S({ findings: ARR(S({ file: STR, line: INT, issue: INT, finding: STR, why: STR })) })
 const VERDICT = S({ refuted: BOOL, why: STR })
-const JEVF = S({ keep: { type: 'string', enum: ['yes', 'no', 'unsettled'] }, kind: STR, raw: { type: 'object' } })
-const FIX = S({ fixed: ARR(STR), not_fixed: ARR(S({ id: STR, why: STR })), head: STR })
+const JEVF = S({ answers: { type: 'object' }, route: S({ keep: { type: 'string', enum: ['yes', 'no', 'unsettled'] }, kind: STR }) })
+const FIX = S({ fixed: ARR(STR), not_fixed: ARR(S({ id: STR, why: STR })) })
 const GATE = S({ passed: BOOL, lines: ARR(S({ line: STR, passed: BOOL })), failed: ARR(STR), blocked: STR, fixes: INT, notes: STR, head: STR })
-const MAIN = S({ ok: BOOL, why: STR, head: STR, changed_paths: ARR(STR) })
-const REPAIR = S({ action: { type: 'string', enum: ['fixed', 'rerun', 'blocked'] }, why: STR, head: STR })
-const SHIP = S({ pr: INT, url: STR, head: STR })
-const CI = S({ state: { type: 'string', enum: ['pass', 'fail', 'conflict', 'pending'] }, failed: ARR(STR), head: STR })
-const LAND = S({ merged: BOOL, exit: INT, reason: STR })
+const MAINED = S({ ok: BOOL, conflict: BOOL, why: STR, head: STR }) // batch-main's JSON
+const MAIN = S({ ok: BOOL, why: STR, head: STR }) // the gater's, on a conflict batch-main left
+const REPAIR = S({ action: { type: 'string', enum: ['fixed', 'rerun', 'blocked'] }, why: STR })
+const SHIP = S({ pr: INT, url: STR, why: STR }) // pr 0, with why, when GitHub or the project refused it
+const CI = S({ state: { type: 'string', enum: ['pass', 'fail', 'conflict', 'pending', 'no-checks'] }, failed: ARR(STR), head: STR }) // batch-ci's JSON
+// batch-land's last line (its header): merged null when GitHub couldn't be read to say; pr and reviewed echo the PR and
+// sha it was given, head is the last head it read (the merged one, on a merge) and base the PR's base, each null when
+// it had none. Those four go unchecked here: landWord holds pr and reviewed to what was asked.
+const ANY = {}
+const LAND = S({
+  merged: { enum: [true, false, null] }, next: { type: 'string', enum: ['done', 'retry', 'review', 'merge-main', 'fix', 'owner', 'stop'] },
+  cause: STR, exit: INT, held: BOOL, reason: STR, pr: ANY, reviewed: ANY, head: ANY, base: ANY,
+})
 const PARENTS = S({ closed: ARR(INT), left: ARR(STR) })
+const ANSWERED = S({ answered: ARR(INT) })
+// A head is a full sha: one the script compares (the review's tip, Merge main's, the gate's, CI's) is checked where it is
+// read, on success only, and one that isn't is a dead step. same: two such heads, equal.
+const SHA_RE = /^[0-9a-f]{40}$/
+const same = (x, y) => SHA_RE.test(x) && x === y
+// fits: whether v has schema s's shape (type, required, enum, items), for the JSON a command step relays.
+const TYPE = {
+  object: (x) => x !== null && typeof x === 'object' && !Array.isArray(x), array: Array.isArray, string: (x) => typeof x === 'string',
+  integer: Number.isInteger, number: (x) => typeof x === 'number', boolean: (x) => typeof x === 'boolean',
+}
+const fits = (v, s) => {
+  if (s.enum && !s.enum.includes(v)) return false
+  if (s.type && !TYPE[s.type](v)) return false
+  if (s.type === 'object') return (s.required || []).every((k) => k in v) && Object.entries(s.properties || {}).every(([k, p]) => !(k in v) || fits(v[k], p))
+  if (s.type === 'array' && s.items) return v.every((x) => fits(x, s.items))
+  return true
+}
+// What batch-land's modes said, as the script takes it: each about the PR it asked of, or no answer (null), so a relay
+// that mistyped the PR or the sha, or handed back a stale line, is a dead step and never a merge.
+// landWord: a land verdict that fits LAND, for PR pr at the reviewed sha: done goes with merged true, and nothing else
+// does.
+const landWord = (v, pr, sha) => (v && v.pr === pr && v.reviewed === sha && (v.next === 'done') === (v.merged === true) ? v : null)
+// holdWord: batch-land --hold's last line, for PR pr: { state: 'OPEN' } held (a draft, auto-merge off), or MERGED or
+// CLOSED, nothing to hold, with head the merged head when it wasn't the reviewed one it was given.
+const HOLD_RE = /^(?:land: )?#(\d+) (?:(is a draft, auto-merge off)|is (MERGED|CLOSED)(?:, at ([0-9a-f]{40}), not the reviewed [0-9a-f]{40})?: nothing to hold)/
+const holdWord = (out, pr) => {
+  const m = HOLD_RE.exec(String(out || '').trim().split('\n').pop())
+  return m && Number(m[1]) === pr ? (m[2] ? { state: 'OPEN', head: '' } : { state: m[3], head: m[4] || '' }) : null
+}
+// passedWord: whether batch-land --passed's last line says PR pr passed.
+const passedWord = (out, pr) => { const m = /^(?:land: )?#(\d+) passed and waits on the owner/.exec(String(out || '').trim().split('\n').pop()); return !!m && Number(m[1]) === pr }
+// prWord: `batch-gh pr view <pr> --json number,state,headRefOid,baseRefName`, everything it printed, for PR pr:
+// { state, head, base }, or null when it isn't that.
+const prWord = (out, pr) => {
+  let v = null
+  try { v = JSON.parse(String(out || '').trim()) } catch { return null }
+  return v && v.number === pr && ['OPEN', 'MERGED', 'CLOSED'].includes(v.state) && SHA_RE.test(v.headRefOid) ? { state: v.state, head: v.headRefOid, base: typeof v.baseRefName === 'string' ? v.baseRefName : '' } : null
+}
 
 // --- small concurrency helpers (plain JS: no agents) -------------------------
 let slots = PAR
@@ -138,65 +193,132 @@ const twice = async (go) => (await go()) || go()
 
 // --- Select ------------------------------------------------------------------
 phase('Select')
-const claimed = await step(`You are one agent in the batch workflow. Read ${RB} first.
-Section: Batch id. Run batch-id${A.batch ? ` --claim ${A.batch}` : ''} and return the id it printed, alone, as line (its error when it failed), ok true only when it exited 0. Run it once.`,
-  { agentType: 'batch-runner', label: 'batch id', phase: 'Select', schema: OK, model: 'haiku', effort: 'low' })
-const id = claimed && claimed.ok ? claimed.line.trim() : ''
-if (!ID.test(id) || (A.batch && A.batch !== id)) return { batch: A.batch || null, outcome: 'failed', step: 'batch id', reasons: [claimed ? claimed.line : 'the batch id step died'] }
-A.batch = id
-log(`batch ${id}`)
-const conf = await twice(() => step(`You are one agent in the batch workflow, batch ${A.batch}. Read ${RB} first.
-Section: Settings. Run batch-settings and return its JSON as it printed it.`,
-  { agentType: 'batch-runner', label: 'settings', phase: 'Select', schema: SETTINGS, model: 'haiku', effort: 'low' }))
-try { OWNER_PATHS = conf && conf.owner_paths ? new RegExp(conf.owner_paths) : null } catch { OWNER_PATHS = null }
-if (!OWNER_PATHS) return { batch: A.batch, outcome: 'failed', step: 'settings', reasons: [conf ? `BATCH_OWNER_PATHS isn't a regular expression: ${conf.owner_paths}` : 'the settings step died'] }
-if (!conf.gate) return { batch: A.batch, outcome: 'failed', step: 'settings', reasons: ['the project sets no gate: set BATCH_GATE in .claude/batch.env to the command its CI runs'] }
-// Jev is optional and off unless the settings turn it on: then a check makes sure it answers.
-const jevCheck = conf.jev ? await step(`You are one agent in the batch workflow, batch ${A.batch}. Read ${RB} first.
-Section: Jev check. Run batch-jev --probe and return ok true only when it exited 0.`,
-  { agentType: 'batch-runner', label: 'jev check', phase: 'Select', schema: OK, model: 'haiku', effort: 'low' }) : null
-const JEV = !!(jevCheck && jevCheck.ok)
-if (conf.jev && !JEV) log('Jev is unavailable: this run follows each section\'s no-Jev rule')
-const CTX = `You are one agent in the batch workflow, batch ${A.batch}. Read ${RB} first: it holds the rules for your step, and the section to follow is named below. Run GitHub's CLI as batch-gh, never plain gh. Never merge to main yourself, never push main.${JEV ? '' : ' Jev is off this run: skip every Jev call and follow your section\'s no-Jev rule.'}`
+// What every prompt opens with, built when its step runs: before the claim it names no batch, and before the Jev check
+// it says nothing of Jev.
+const ctx = () => `You are one agent in the batch workflow${id ? `, batch ${id}` : ''}. Read ${RB} first: it holds the rules for your step, and the section to follow is named below. Run GitHub's CLI as batch-gh, never plain gh. Never merge to main yourself, never push main.${JEV === false ? ' Jev is off this run: skip every Jev call and follow your section\'s no-Jev rule.' : ''}`
 
-// A value as one single-quoted argument: a plain command, which a worktree-isolated session's Bash allows.
+// command: a step that runs one command, given exactly, as the batch-command role (the runbook's Command section). It
+// answers { exit, out }: the command's exit, and the last line it printed, exactly as printed (all: everything it
+// printed). exits: the exits that are answers (null: any); json: the shape of the JSON that last line holds, which comes
+// back parsed. Another exit, or a last line that isn't JSON of that shape, counts as a dead step: the agent relays, the
+// script reads. retry: a dead step gets one more try (false: one try, whatever it answers). wait: the command waits, so
+// the prompt names the Bash timeout to pass. once: the prompt says to run it once. The model and effort are the role's
+// (haiku, low), unless the step names a model.
+const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, all = false, wait = false, once = false, note = '' } = {}) => {
+  const one = async () => {
+    const r = await step(`${ctx()}
+Section: Command. Run exactly this one command, its arguments unchanged${wait ? ', in the foreground with a Bash timeout of 600000 ms' : ''}${once ? ', once' : ''}, and return its exit code as exit and ${all ? 'everything it printed' : 'the last line it printed, exactly as printed,'} as out:
+${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: ph, schema: CMD, ...(model ? { model } : {}) })
+    if (!r || (exits && !exits.includes(r.exit))) return null
+    if (!json) return r
+    let v = null
+    try { v = JSON.parse(r.out.trim().split('\n').pop()) } catch { return null }
+    return fits(v, json) ? v : null
+  }
+  return retry ? twice(one) : one()
+}
+
+// The settings come first, and their problems (batch-settings --check's: no gate, an owner pattern grep -E refuses, a
+// panel port that isn't one) fail the round before an id is claimed.
+const conf = await command('settings', 'Select', 'batch-settings', { json: SETTINGS })
+if (!conf) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the settings step died'] }
+if (conf.problems.length) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: conf.problems }
+if (!conf.gate) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the project sets no gate: set BATCH_GATE in .claude/batch.env to the command its CI runs'] }
+// Jev is optional and off unless the settings turn it on: then a check makes sure it answers.
+const jevCheck = conf.jev ? await command('jev check', 'Select', 'batch-jev --probe', { retry: false }) : null
+JEV = !!jevCheck
+if (conf.jev && !JEV) log('Jev is unavailable: this run follows each section\'s no-Jev rule')
+
+// A PR still labeled batch-landing was left by a land that never finished (a session killed while batch-land watched
+// it): it may be ready, with auto-merge on, so each is held before this run claims anything (the runbook, Landing
+// marker). One that can't be listed or held is logged: the run goes on.
+const marked = await command('landing', 'Select', 'batch-scope --landing', { json: LANDING })
+if (!marked) log("the PRs left marked batch-landing couldn't be listed: run batch-scope --landing, and batch-land --hold each it names")
+for (const n of marked ? marked.landing : []) {
+  const h = await command(`hold ${n}`, 'Select', `batch-land --hold ${n}`)
+  const w = h && holdWord(h.out, n)
+  log(w ? `#${n} was left marked batch-landing by a land that never finished: ${w.state === 'OPEN' ? 'held, a draft with auto-merge off' : `${w.state}, nothing to hold`}`
+    : `#${n} is left marked batch-landing by a land that never finished, and couldn't be held: look at it before it merges`)
+}
+
+// The claim runs once: a second batch-id would claim a second id.
+const claimed = await command('batch id', 'Select', `batch-id${A.batch ? ` --claim ${A.batch}` : ''}`, { exits: null, retry: false, once: true })
+const got = claimed && claimed.exit === 0 ? claimed.out.trim() : ''
+if (!ID.test(got) || (A.batch && A.batch !== got)) {
+  return { batch: A.batch || null, outcome: 'failed', step: 'batch id', reasons: [claimed ? claimed.out.trim() || `batch-id exited ${claimed.exit}` : 'the batch id step died'] }
+}
+id = A.batch = got
+log(`batch ${id}`)
+
+// A value as one single-quoted argument: a plain command, which a worktree-isolated session's Bash allows (it refuses a
+// heredoc or pipe it can't check). Never issue text: that goes as b64(), below.
 const sq = (v) => `'${(typeof v === 'string' ? v : JSON.stringify(v)).replace(/'/g, "'\\''")}'`
-const command = (label, ph, cmd) => twice(async () => {
-  const r = await step(`${CTX}
-Section: Panel. Run exactly this one command, its argument unchanged, and return what it printed as line, ok true only when it exited 0:
-${cmd}`, { agentType: 'batch-runner', label, phase: ph, schema: OK, model: 'haiku', effort: 'low' })
-  return r && r.ok ? r : null
+// A value's JSON, UTF-8, as standard base64, single-quoted, then its checksum: how issue text (titles, questions,
+// answers, reasons, findings) reaches a script. Base64 has no space, hyphen, dot, colon or underscore, so none of the
+// role agents' guard patterns can match inside it, and it stays one plain command. The command agent retypes it, and a
+// character it gets wrong can still decode to JSON that parses, so b64() ends with `--sum <bytes>:<crc32>`, the UTF-8
+// length and CRC-32 (8 hex digits) of that JSON, which the script checks before it acts (lib/common.py, payload: exit
+// 65 on a mismatch, a dead step). Plain JS: the Workflow runtime may have no btoa, Buffer or crypto.
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const CRC = Array.from({ length: 256 }, (_, n) => {
+  let c = n
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  return c >>> 0
 })
+// utf8: a string's UTF-8 bytes, by code point, so a surrogate pair is one character. sumOf: the --sum of a value's JSON.
+const utf8 = (s) => {
+  const bytes = []
+  for (const ch of s) {
+    const c = ch.codePointAt(0)
+    if (c < 0x80) bytes.push(c)
+    else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63))
+    else if (c < 0x10000) bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+    else bytes.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+  }
+  return bytes
+}
+const sumBytes = (bytes) => {
+  let crc = 0xffffffff
+  for (const x of bytes) crc = CRC[(crc ^ x) & 255] ^ (crc >>> 8)
+  return `${bytes.length}:${((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0')}`
+}
+const sumOf = (v) => sumBytes(utf8(JSON.stringify(v)))
+const b64 = (v) => {
+  const bytes = utf8(JSON.stringify(v))
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] || 0) << 8) | (bytes[i + 2] || 0)
+    out += B64[n >> 18] + B64[(n >> 12) & 63] + (i + 1 < bytes.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < bytes.length ? B64[n & 63] : '=')
+  }
+  return `'${out}' --sum ${sumBytes(bytes)}`
+}
+
 const pn = await command('panel', 'Select', `batch-panel up${NAMED ? ` --issues ${A.issues.join(' ')}` : ''}`)
-log(pn ? `panel: ${pn.line.trim()}` : "the panel didn't start: run batch-panel up")
-// finish: the round's result, recorded on the panel. An issue that got nowhere counts against it there, and a second
+log(pn ? `panel: ${pn.out.trim()}` : "the panel didn't start: run batch-panel up")
+// finish: the round's result, recorded on the panel, its cleanup (a merge to look at again) among its reasons. An issue that got nowhere counts against it there, and a second
 // time becomes a question, so no issue is tried for ever.
 const unasked = [], failing = []
 const short = (x) => String(x).slice(0, 300)
 const finish = async (result) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why) }))
-  const rec = await command('round', 'Ship', `batch-panel round ${sq({ batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: (result.reasons || []).map(short), stuck: stuckNow })}`)
+  const rec = await command('round', 'Ship', `batch-panel round --b64 ${b64({ batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: [...(result.reasons || []), ...(result.cleanup ? [result.cleanup] : [])].map(short), stuck: stuckNow })}`)
   const then = result.outcome === 'failed' ? 'Stop here and tell the owner why: a failed round starts no other.'
     : `Now run batch-next --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
-  return { ...result, unasked, recorded: !!rec, next_args: NEXT, next: `${unasked.length ? 'First put each of unasked on the panel with batch-panel ask. ' : ''}${then}` }
+  return { ...result, unasked, recorded: !!rec, next_args: NEXT, next: `${unasked.length ? 'First put each of unasked on the panel with batch-panel ask, its JSON on stdin (batch-runbook Panel). ' : ''}${then}` }
 }
 
 const sel = NAMED
-  ? await step(`${CTX}
-Section: Scope. Run batch-scope --named ${A.issues.join(' ')}${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max 98 and return its JSON as it printed it.`,
-    { agentType: 'batch-runner', label: 'scope', phase: 'Select', schema: SCOPE, model: 'sonnet', effort: 'low' })
-  : await step(`${CTX}
-Section: Selection. Rank up to ${MAX + 6} queue issues, then run batch-scope --ranked <them, in rank order>${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max ${MAX} and return its JSON as it printed it, with the issues you passed over added to skipped.`,
-    { agentType: 'batch-reader', label: 'select', phase: 'Select', schema: SCOPE, model: 'sonnet', effort: 'medium' })
+  ? await command('scope', 'Select', `batch-scope --named ${A.issues.join(' ')}${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max 98`,
+    { json: SCOPE, model: 'sonnet', retry: false })
+  : await command('select', 'Select', `batch-scope --queue${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max ${MAX}`,
+    { json: SCOPE, model: 'sonnet', retry: false })
 if (!sel) return finish({ batch: A.batch, outcome: 'failed', step: NAMED ? 'scope' : 'select', reasons: ['it died'] })
 if (!sel.order.length) return finish({ batch: A.batch, outcome: 'nothing', queue_empty: sel.queue_empty, skipped: sel.skipped, parents: sel.parents })
 log(`${sel.order.length} in build order; ${sel.skipped.length} skipped${NAMED ? ` (scope of ${A.issues.map((n) => '#' + n).join(' ')})` : ''}`)
 const blockersOf = Object.fromEntries(sel.order.map((c) => [c.number, c.blocked_by || []]))
 
 // What earlier rounds, or a run that died, left unfinished: the next build of an issue starts from it.
-const leaves = await twice(() => step(`${CTX}
-Section: Leftovers. Run batch-leaf leftovers ${A.batch} and return its JSON as it printed it.`,
-  { agentType: 'batch-runner', label: 'leftovers', phase: 'Select', schema: LEAVES, model: 'haiku', effort: 'low' }))
+const leaves = await command('leftovers', 'Select', `batch-leaf leftovers ${A.batch}`, { json: LEAVES })
 if (!leaves) log('the leftovers step died: no build starts from an earlier one')
 const earlierOf = (n) => (leaves ? leaves.kept : []).filter((k) => k.issue === n).map((k) => k.branch)
 
@@ -220,38 +342,39 @@ const questionsOf = ({ t, d }) => {
 
 const triageOne = async (c) => {
   const n = c.number // the issue the script chose, never the number an agent reported
-  const t = await twice(() => step(`${CTX}
-Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its claim, write the brief, list the files it will touch, its open decisions and what only the owner can do or supply${JEV ? ', and ask Jev the triage set' : ''}. If it is too large, return the sub-issues to split it into as parts. Start from the brief saved on the issue, if there is one, and save yours there.`,
-    { agentType: 'batch-reader', label: `triage #${n}`, phase: 'Triage', schema: TRIAGE, effort: 'high' }))
+  const t = await twice(() => step(`${ctx()}
+Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its claim, write the brief, list the files it will touch, its open decisions and what only the owner can do or supply${JEV ? ', and ask Jev the triage set' : ''}. If it is too large, post the sub-issues to split it into on the issue, in an Agent Split comment, and return the same as parts. Start from the brief saved on the issue, if there is one, and save yours there.`,
+    { agentType: 'batch-reader', label: `triage #${n}`, phase: 'Triage', schema: TRIAGE }))
   const s = { c, t, d: null, open: [], split: false }
   if (!t) { failing.push({ number: n, why: 'its triage died' }); return s }
   if (t.ready && t.parts.length > 1) {
     s.split = true
-    const made = await twice(() => step(`${CTX}
-Section: Split. Issue #${n} (${c.title}) is too large for one build: file these sub-issues under it, in order, and return every sub-issue's number.
-Parts: ${JSON.stringify(t.parts)}`, { agentType: 'batch-runner', label: `split #${n}`, phase: 'Triage', schema: SPLIT, model: 'sonnet', effort: 'medium' }))
+    // The parts are too long to retype as base64 (whole issue bodies: several KB), so triage posted them on the issue
+    // (Triage, the Agent Split comment), and batch-split reads them there. The sum, of the parts triage returned, ties
+    // what it files to them: a comment that says anything else is refused (exit 65), a dead step.
+    const parts = t.parts.map((p) => ({ title: p.title, body: p.body, after: p.after }))
+    const made = await command(`split #${n}`, 'Triage', `batch-split ${n} --from-issue --sum ${sumOf({ parts })}`, { json: SPLIT })
     if (made && made.created.length) splits.push({ number: n, into: made.created })
     else failing.push({ number: n, why: 'it is too large, and splitting it failed' })
     return s
   }
   const choices = t.ready ? t.decisions.filter((x) => x.kind !== 'task') : []
   if (choices.length) {
-    s.d = await step(`${CTX}
+    s.d = await step(`${ctx()}
 Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${JEV ? ', and ask Jev the decision set for each' : ''}.
 Decisions: ${JSON.stringify(choices)}`,
-      { agentType: 'batch-reader', label: `decide #${n}`, phase: 'Triage', schema: DECIDE, effort: 'high' })
+      { agentType: 'batch-reader', label: `decide #${n}`, phase: 'Triage', schema: DECIDE })
   }
-  // Saved on the issue, so a later round doesn't decide it again, or otherwise.
-  if (s.d && s.d.settled.length) {
-    const of = Object.fromEntries(choices.map((x) => [x.id, x.question]))
-    const saved = await command(`settle #${n}`, 'Triage', `batch-panel decided --issue ${n} --answers ${sq(s.d.settled.map((x) => ({ id: x.id, question: of[x.id] || '', answer: x.answer, sources: x.sources })))}`)
-    if (!saved) log(`#${n}: the Decider's answers weren't saved on the issue`)
-  }
+  // One call puts the open questions on the panel and saves the Decider's answers on the issue, so a later round
+  // doesn't decide them again, or otherwise.
   s.open = questionsOf(s)
-  if (s.open.length) {
+  const of = Object.fromEntries(choices.map((x) => [x.id, x.question]))
+  const answers = s.d ? s.d.settled.map((x) => ({ id: x.id, question: of[x.id] || '', answer: x.answer, sources: x.sources })) : []
+  if (s.open.length || answers.length) {
     const items = s.open.map((q) => ({ id: q.id, kind: q.kind || 'question', question: q.question, options: q.options || [], recommendation: q.recommendation || '', why: q.why || '' }))
-    const sent = await command(`ask #${n}`, 'Triage', `batch-panel ask --issue ${n} --batch ${A.batch} --title ${sq(c.title)} --questions ${sq(items)}`)
-    if (!sent) unasked.push({ issue: n, title: c.title, questions: items })
+    const sent = await command(`ask #${n}`, 'Triage', `batch-panel ask --issue ${n} --b64 ${b64({ title: c.title, batch: A.batch, questions: items, answers })}`, { json: ASKED })
+    if (!sent && items.length) unasked.push({ issue: n, title: c.title, questions: items })
+    if (answers.length && (!sent || sent.unsaved)) log(`#${n}: the Decider's answers weren't saved on the issue${sent ? `: ${sent.unsaved}` : ''}`)
   }
   return s
 }
@@ -316,9 +439,8 @@ const lateJoin = async (ph) => {
   const asked = waitingOn.map((x) => x.number)
   if (!asked.length || chosen.length >= MAX) return []
   joins++
-  const r = await command(`answers r${joins}`, ph, `batch-panel answered --issues ${asked.join(' ')}`)
-  let ready = []
-  try { ready = r ? JSON.parse(r.line).answered.filter((n) => asked.includes(n)) : [] } catch { ready = [] }
+  const r = await command(`answers r${joins}`, ph, `batch-panel answered --issues ${asked.join(' ')}`, { json: ANSWERED })
+  const ready = r ? r.answered.filter((n) => asked.includes(n)) : []
   if (!ready.length) return []
   const again = await parallel(ready.map((n) => () => triageOne(issues.find((x) => x.c.number === n).c)))
   ready.forEach((n, i) => {
@@ -343,9 +465,10 @@ if (!chosen.length) return finish({ ...common, outcome: 'nothing' })
 // --- Build -------------------------------------------------------------------
 phase('Build')
 const lead = chosen[0].number
-const setup = await step(`${CTX}
-Section: Integration branch. Create branch ${lead}-batch-${A.batch} from ${BASE} in its own worktree; reuse both when they already exist. Don't push it: the first merge does.`,
-  { agentType: 'batch-runner', label: 'integration branch', phase: 'Build', schema: SETUP, model: 'sonnet', effort: 'low' })
+// The branch and its worktree, made or reused, and set up (BATCH_WT_SETUP); never pushed: the first merge does.
+const setup = await command('integration branch', 'Build', `batch-branch setup ${lead} ${A.batch} ${BASE} --worktrees ${sq(conf.worktrees)}`,
+  { json: SETUP, retry: false, wait: true })
+  .then((v) => (v && /^[\w./-]+$/.test(v.branch) ? v : null)) // a branch name that goes on command lines below, or a dead step
 if (!setup) return finish({ ...common, outcome: 'failed', step: 'integration branch', reasons: ['the integration branch step died'] })
 
 // Each issue's merge outcome, which the issues it blocks wait on.
@@ -366,16 +489,15 @@ const buildOne = async (t) => {
     let b = null
     try {
       let cap = null
-      for (let i = 0; i < CAP_TRIES && !(cap && cap.ok); i++) {
-        cap = await serialCap(() => step(`${CTX}
-Section: Capacity. Run batch-capacity --wait --reserve ${running} and return its last line, ok true only when it exited 0.`,
-          { agentType: 'batch-runner', label: `capacity #${n}`, phase: 'Build', schema: OK, model: 'haiku', effort: 'low' }))
-        if (cap && cap.ok) running++
+      // batch-capacity exits 0 once a build fits; another exit (75: none fit in 8 minutes) is asked again.
+      for (let i = 0; i < CAP_TRIES && !cap; i++) {
+        cap = await serialCap(() => command(`capacity #${n}`, 'Build', `batch-capacity --wait --reserve ${running}`, { retry: false, wait: true }))
+        if (cap) running++
       }
-      if (!cap || !cap.ok) return { number: n, status: 'stuck', why: 'no capacity' }
+      if (!cap) return { number: n, status: 'stuck', why: 'no capacity' }
       try {
-        b = await step(`${CTX}
-Section: Build. Build issue #${n} (${t.title}) in its own worktree on local branch batch-${A.batch}/leaf-${n} from ${setup.branch}'s tip. Test-first; run only new or directly affected tests; review your own diff in this same context against the issue and the project's conventions, fix what you find, and commit. Do not merge.
+        b = await step(`${ctx()}
+Section: Build. Build issue #${n} (${t.title}) in its own worktree, ${conf.worktrees}/batch-${A.batch}-leaf-${n}, on local branch batch-${A.batch}/leaf-${n} from ${setup.branch}'s tip. Test-first; run only new or directly affected tests; review your own diff in this same context against the issue and the project's conventions, fix what you find, and commit. Do not merge.
 Brief:\n${t.brief}
 Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files with ${before.map((k) => '#' + k).join(', ')}, merged into ${setup.branch} before this build: build on their changes there (Build, Shared files).` : ''}${earlierOf(n).length ? `\nAn earlier try at it is on ${earlierOf(n).join(', ')}, local and unreviewed: continue from it where it is sound (Build, An earlier try), and say in your summary what you took.` : ''}`,
           { agentType: 'batch-builder', label: `build #${n}`, phase: 'Build', schema: BUILD })
@@ -384,16 +506,16 @@ Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files
     if (!b || b.status !== 'done') return { number: n, status: 'stuck', why: b ? b.summary : 'the build died' }
     const leaf = `batch-${A.batch}/leaf-${n}`
     const m = await serialMerge(async () => {
-      const first = await step(`${CTX}
-Section: Merge to integration. Merge ${leaf} into ${setup.branch} (worktree ${setup.worktree}) with --no-ff and the subject "GH #${n}: ${t.title}". On a conflict, abort and return conflict true. Then push ${setup.branch}, and run batch-leaf clear ${A.batch} ${n} --into ${setup.branch}.`,
-        { agentType: 'batch-runner', label: `merge #${n}`, phase: 'Build', schema: MERGE, model: 'sonnet', effort: 'medium' })
+      // batch-merge merges, pushes and clears the leaf; a conflict (exit 3) it aborts, and a builder resolves.
+      const first = await command(`merge #${n}`, 'Build', `batch-merge ${A.batch} ${n} --into ${setup.branch} --b64 ${b64({ title: t.title })}`,
+        { json: MERGED, exits: [0, 3], retry: false })
       if (!first || !first.conflict) return first
-      return step(`${CTX}
+      return step(`${ctx()}
 Section: Resolve. Merge ${leaf} into ${setup.branch} (worktree ${setup.worktree}) with --no-ff and the subject "GH #${n}: ${t.title}", resolving the conflict, rerun both sides' directly affected tests, push, then run batch-leaf clear ${A.batch} ${n} --into ${setup.branch}. Abort and return merged false if it can't be resolved.`,
-        { agentType: 'batch-builder', label: `resolve #${n}`, phase: 'Build', schema: MERGE })
+        { agentType: 'batch-builder', label: `resolve #${n}`, phase: 'Build', schema: RESOLVE })
     })
     merged = !!(m && m.merged)
-    return { number: n, status: merged ? 'merged' : 'stuck', why: merged ? '' : (m ? m.notes : 'the merge step died') }
+    return { number: n, status: merged ? 'merged' : 'stuck', why: merged ? '' : (m ? m.notes || m.why || 'not merged' : 'the merge step died') }
   } finally { settle[n](merged) }
 }
 track(chosen)
@@ -405,9 +527,7 @@ for (let more = await lateJoin('Build'); more.length; more = await lateJoin('Bui
 }
 
 // What merged comes from the branch itself; a leaf left over gives up its worktree but keeps its work.
-const ledger = await twice(() => step(`${CTX}
-Section: Ledger. In ${setup.worktree}, list the issues the first-parent "GH #<n>:" merge subjects of ${BASE}..${setup.branch} name, the branch's head, and the open issues behind "GH #<n>:" commits in origin/main..${BASE}; then run batch-leaf sweep ${A.batch} --into ${setup.branch}, and return its kept, and its removed and left together as removed.`,
-  { agentType: 'batch-runner', label: 'ledger', phase: 'Build', schema: LEDGER, model: 'sonnet', effort: 'low' }))
+const ledger = await command('ledger', 'Build', `batch-ledger ${A.batch} --base ${BASE} --into ${setup.branch}`, { json: LEDGER })
 const chosenNums = chosen.map((c) => c.number)
 const merged = ledger ? ledger.merged.filter((n) => chosenNums.includes(n)) : built.filter((x) => x && x.status === 'merged').map((x) => x.number)
 if (!ledger) reasons.push('the ledger step died: what merged and the leftover worktrees are unchecked')
@@ -416,29 +536,33 @@ const stuck = chosenNums.filter((n) => !merged.includes(n)).map((n) => ({ number
 if (stuck.length) log(`not merged: ${stuck.map((x) => '#' + x.number + (x.branch ? ` (kept as ${x.branch})` : '')).join(' ')}`)
 if (!merged.length) {
   // The branch was never pushed, so origin has nothing that marks the lead issue as taken (batch-scope).
-  await step(`${CTX}
-Section: Nothing merged. Remove the empty integration branch ${setup.branch} and its worktree ${setup.worktree}, unless the branch holds a commit past ${BASE}.`,
-    { agentType: 'batch-runner', label: 'remove branch', phase: 'Build', schema: OK, model: 'haiku', effort: 'low' })
+  const rm = await command('remove branch', 'Build', `batch-branch remove ${setup.branch} ${BASE}`, { json: REMOVED })
+  if (!rm || !rm.removed) log(`the integration branch ${setup.branch} stays: ${rm ? rm.why : 'the step died'}`)
   return finish({ ...common, outcome: 'nothing', stuck })
 }
-if (ledger && ledger.base_open_issues.length) yours.push(`stacked on ${BASE}, which carries open issues ${ledger.base_open_issues.map((n) => '#' + n).join(' ')}: its batch hasn't merged`)
+// A round stacked on another batch's branch lands by itself only once that base is in origin/main: until then this PR
+// merges the base's commits too, whatever their issues say (closed by hand, or commits with no "GH #n:" subject). A
+// base squash-merged into main never is (main holds other commits for it), so a round on one waits on the owner too.
+if (ledger && !ledger.base_merged) {
+  const open = ledger.base_open_issues.length ? `, and carries open issues ${ledger.base_open_issues.map((n) => '#' + n).join(' ')}` : ''
+  yours.push(`stacked on ${BASE}, which isn't in origin/main${open}: merging this PR merges it too, so merge it once ${BASE}'s batch has merged (one squash-merged never counts as in main)`)
+}
 
 // --- Review (whole branch) -----------------------------------------------------
 const issuesById = Object.fromEntries(chosen.map((c) => [c.number, c]))
-// Readers read the batch's code: the session's own checkout is another branch.
-const READ = `Read the code in the integration worktree ${setup.worktree} or with git show ${setup.branch}:<path>, never the session's checkout.`
+// Readers read the commit the round reviews, by its sha, which batch-land then pins: the worktree, a branch name or HEAD
+// may hold another commit (origin's head moves while a land is held), and the session's own checkout is another branch.
+const readAt = (sha) => `Read the code at ${sha} only: git show ${sha}:<path> for a file, git grep <pattern> ${sha} to search, and diff or log ranges that end at ${sha}; never the worktree's files, a branch name, HEAD or the session's checkout, which may hold another commit.`
 const jevDropped = []
 
-const verify = async (f, tag) => {
-  const refute = (label, extra) => step(`${CTX}
-Section: Refute. Try to refute this finding on ${setup.branch}${extra}; default to refuted=true when unsure. ${READ}
+const verify = async (f, tag, sha) => {
+  const refute = (label, extra) => step(`${ctx()}
+Section: Refute. Try to refute this finding on ${setup.branch} at ${sha}${extra}; default to refuted=true when unsure. ${readAt(sha)}
 Finding: ${JSON.stringify(f)}`, { agentType: 'batch-reader', label, phase: 'Review', schema: VERDICT, effort: 'medium' })
   const [r1, j] = await Promise.all([
     refute(`refute ${tag}`, ''),
-    JEV ? step(`${CTX}
-Section: Jev finding. Ask Jev the finding set about this finding and return the route. Run exactly this one command:
-batch-jev --set finding --state ${sq({ finding: { text: f.finding, file: f.file, line: f.line }, issue: { title: issuesById[f.issue] ? issuesById[f.issue].title : '' } })}
-Finding: ${JSON.stringify(f)}`, { agentType: 'batch-runner', label: `jev ${tag}`, phase: 'Review', schema: JEVF, model: 'haiku', effort: 'low' }) : null,
+    JEV ? command(`jev ${tag}`, 'Review', `batch-jev --set finding --state-b64 ${b64({ finding: { text: f.finding, file: f.file, line: f.line }, issue: { title: issuesById[f.issue] ? issuesById[f.issue].title : '' } })}`,
+      { json: JEVF, retry: false, note: `Finding: ${JSON.stringify(f)}` }).then((v) => v && { keep: v.route.keep, kind: v.route.kind, raw: v.answers }) : null,
   ])
   // A dead refuter refutes nothing: the finding stands. The second refuter runs only when the first refuted.
   let real = !r1 || !r1.refuted
@@ -453,36 +577,50 @@ Finding: ${JSON.stringify(f)}`, { agentType: 'batch-runner', label: `jev ${tag}`
 
 // Reviewed again until nothing is found, then gated and through CI the same way.
 // The limit is on one failure coming back, wherever the rounds between went: two fixes undoing each other stop too.
+// giveUp: counts each failure once more, and returns why the batch stops (one came back past the limit), or ''.
 const seenOf = {}
-let blockedBy = ''
 const giveUp = (kind, ids) => {
   const over = [...new Set(ids.length ? ids : ['it'])].filter((x) => (seenOf[`${kind} ${x}`] = (seenOf[`${kind} ${x}`] || 0) + 1) > FIX_ROUNDS)
-  if (over.length) blockedBy = `${kind}: ${over.join(', ')} still failed after ${FIX_ROUNDS} rounds of fixing`
-  return over.length > 0
+  return over.length ? `${kind}: ${over.join(', ')} still failed after ${FIX_ROUNDS} rounds of fixing` : ''
 }
-const same = (x, y) => !!x && !!y && x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x))
-// The owner's-list paths the batch changes: as of the last merge of main, plus what each review since then read, so a fix
-// made after that merge (the gate's, CI's) counts too.
-const ownerPaths = new Set()
-const noteOwned = (paths) => paths.filter((p) => OWNER_PATHS.test(p)).forEach((p) => ownerPaths.add(p))
 const totals = { rounds: 0, found: 0, confirmed: 0 }
 const disputed = [] // findings a fixer disputed and a refuter then refuted
 let reviewedHead = null // the tip the last review read
 let round = 0
 let redo = [] // slices whose lens found more than it may report: read again in full
+// moved: origin's head moved past the reviewed one, by a push no step of this run made (batch-land held the PR for it,
+// or CI ran at another head). The next review first brings the worktree to origin's tip, a fast-forward or a stop, and
+// reads exactly the sha that sync returns.
+let moved = false
+// headless: an ok answer with a head that isn't a full sha is a dead step.
+const headless = (v) => (v && v.ok && !SHA_RE.test(v.head) ? null : v)
 
 // reviewOnce: one round over what the branch changed since the last one, every slice through both lenses. Returns the
-// confirmed findings, or null when the review couldn't be done.
+// confirmed findings and the tip it read, { confirmed, head }, or { why } when the review couldn't be done.
 const reviewOnce = async () => {
   round++
   const ph = round === 1 ? 'Review' : 'Fix'
+  let synced = ''
+  if (moved) {
+    const s = await twice(async () => headless(await command(`sync r${round}`, ph, `batch-branch sync ${setup.branch}`, { json: SYNC, exits: [0, 1], retry: false })))
+    if (!s || !s.ok) return { why: `review round ${round} could not bring ${setup.branch} to origin's tip, which moved: ${s ? s.why : 'the sync step died'}` }
+    moved = false
+    synced = s.head
+  }
   const what = !reviewedHead ? `Split the diff of ${setup.branch} against ${BASE} into slices of about 1,500 changed lines by area, and list every changed path.`
     : `Split only what ${setup.branch} gained since ${reviewedHead}, as for round 1, and list every path that changed: the section says how to read a merge of origin/main.`
-  const scope = await twice(() => step(`${CTX}
-Section: Review slices. ${what} Return the branch tip you read as head. ${READ}`,
-    { agentType: 'batch-reader', label: round === 1 ? 'slices' : `slices r${round}`, phase: ph, schema: SLICES, model: 'sonnet', effort: 'medium' }))
-  if (!scope) { blockedBy = `review round ${round} could not slice the diff`; return null }
-  noteOwned(scope.changed_paths)
+  const tip = synced ? `Read ${setup.branch} at ${synced}, origin's tip, which its worktree now holds: every diff and log range ends at that sha, and you return it as head.`
+    : `Read origin's tip of ${setup.branch} (git fetch origin, then git rev-parse origin/${setup.branch}): every diff and log range ends at that sha, never HEAD or the branch name, and you return it, its full sha, as head.`
+  // The tip it read becomes the sha every reader reads and the reviewed head batch-land pins: one that isn't a full sha,
+  // or after a sync isn't the synced one, is a dead step.
+  const scope = await twice(async () => {
+    const v = await step(`${ctx()}
+Section: Review slices. ${what} ${tip} Read nothing in the session's checkout, which is another branch.`,
+      { agentType: 'batch-reader', label: round === 1 ? 'slices' : `slices r${round}`, phase: ph, schema: SLICES, model: 'sonnet', effort: 'medium' })
+    return v && SHA_RE.test(v.head) && (!synced || v.head === synced) ? v : null
+  })
+  if (!scope) return { why: `review round ${round} could not slice the diff` }
+  const at = scope.head
   // A path no slice covers is reviewed in a slice of its own.
   const sliced = new Set(scope.slices.flatMap((x) => x.paths))
   const rest = scope.changed_paths.filter((p) => !sliced.has(p) && !scope.slices.some((x) => x.paths.some((q) => q.endsWith('/') && p.startsWith(q))))
@@ -492,9 +630,9 @@ Section: Review slices. ${what} Return the branch tip you read as head. ${READ}`
   let dead = false
   const found = await pipeline(
     slices,
-    (x) => parallel(['spec', 'standards'].map((lens) => () => twice(() => step(`${CTX}
-Section: Review, the ${lens} lens. Review slice ${x.id} of ${setup.branch} ${x.since ? `since ${x.since}` : `against ${BASE}`}: paths ${JSON.stringify(x.paths)}; issues ${JSON.stringify(x.issues.map((n) => ({ n, title: issuesById[n] ? issuesById[n].title : '' })))}. Round ${round}. Report at most ${MAX_FINDINGS} findings, the most severe first. ${READ}`,
-      { agentType: 'batch-reader', label: `${lens} ${x.id} r${round}`, phase: ph, schema: FINDINGS, effort: 'high' })))),
+    (x) => parallel(['spec', 'standards'].map((lens) => () => twice(() => step(`${ctx()}
+Section: Review, the ${lens} lens. Review slice ${x.id} of ${setup.branch} at ${at}, ${x.since ? `since ${x.since} (git diff ${x.since}..${at})` : `against ${BASE} (git diff ${BASE}...${at})`}: paths ${JSON.stringify(x.paths)}; issues ${JSON.stringify(x.issues.map((n) => ({ n, title: issuesById[n] ? issuesById[n].title : '' })))}. Round ${round}. Report at most ${MAX_FINDINGS} findings, the most severe first. ${readAt(at)}`,
+      { agentType: 'batch-reader', label: `${lens} ${x.id} r${round}`, phase: ph, schema: FINDINGS })))),
     (rs, x) => {
       if (!rs || rs.some((r) => !r)) { dead = true; return [] }
       if (rs.some((r) => r.findings.length >= MAX_FINDINGS)) redo.push(x)
@@ -502,38 +640,41 @@ Section: Review, the ${lens} lens. Review slice ${x.id} of ${setup.branch} ${x.s
       const all = rs.flatMap((r) => r.findings.slice(0, MAX_FINDINGS))
       return [...new Map(all.map((f) => [`${f.file}:${f.line}:${f.finding.trim().toLowerCase()}`, f])).values()]
     },
-    (fs, x) => parallel(fs.map((f, i) => () => verify(f, `${x.id}.${i} r${round}`))),
+    (fs, x) => parallel(fs.map((f, i) => () => verify(f, `${x.id}.${i} r${round}`, at))),
   )
-  if (dead || found.some((x) => !x)) { blockedBy = `review round ${round} lost a reviewer twice, so part of the branch is unreviewed`; return null }
-  reviewedHead = scope.head
+  if (dead || found.some((x) => !x)) return { why: `review round ${round} lost a reviewer twice, so part of the branch is unreviewed` }
   const all = found.flat().filter(Boolean)
   const confirmed = all.filter((f) => f.confirmed)
   totals.rounds = round
   totals.found += all.length
   totals.confirmed += confirmed.length
   log(`review round ${round}: ${all.length} findings, ${confirmed.length} confirmed`)
-  return confirmed
+  return { confirmed, head: at }
 }
 
-// reviewClean: review and fix until a round leaves nothing open; false when it can't get there.
+// reviewClean: review and fix until a round leaves nothing open, moving reviewedHead to each tip a round read.
+// Returns { ok }, or { ok: false, why } when it can't get there.
 const reviewClean = async () => {
   let open = []
   for (;;) {
-    const confirmed = await reviewOnce()
-    if (!confirmed) return false
-    open = [...open, ...confirmed]
+    const r = await reviewOnce()
+    if (!r.confirmed) return { ok: false, why: r.why }
+    reviewedHead = r.head
+    open = [...open, ...r.confirmed]
     if (!open.length) {
-      if (!redo.length) return true
-      if (giveUp('review', redo.map((x) => `slice ${x.id}`))) return false
+      if (!redo.length) return { ok: true, why: '' }
+      const stop = giveUp('review', redo.map((x) => `slice ${x.id}`))
+      if (stop) return { ok: false, why: stop }
       continue
     }
-    if (giveUp('review', open.map((f) => f.file))) return false
+    const stop = giveUp('review', open.map((f) => f.file))
+    if (stop) return { ok: false, why: stop }
     const byIssue = {}
     open.forEach((f) => { (byIssue[f.issue] = byIssue[f.issue] || []).push(f) })
     const left = []
     for (const n of Object.keys(byIssue)) {
       const mine = byIssue[n]
-      const fix = await step(`${CTX}
+      const fix = await step(`${ctx()}
 Section: Fix. On ${setup.branch} (worktree ${setup.worktree}), fix these confirmed findings for issue #${n}, run the directly affected tests, commit as "GH #${n}: review fixes" and push.
 Findings: ${JSON.stringify(mine.map(({ id, file, line, finding, why }) => ({ id, file, line, finding, why })))}`,
         { agentType: 'batch-builder', label: `fix #${n}`, phase: 'Fix', schema: FIX })
@@ -542,8 +683,8 @@ Findings: ${JSON.stringify(mine.map(({ id, file, line, finding, why }) => ({ id,
       for (const nf of fix.not_fixed) {
         const f = mine.find((x) => x.id === nf.id)
         if (!f) { left.push({ id: nf.id, file: `#${n}`, line: 0, issue: Number(n), finding: nf.why, why: 'left unfixed' }); continue }
-        const v = await step(`${CTX}
-Section: Refute. The fixer says this confirmed finding on ${setup.branch} is wrong: is the fixer right? refuted is true only if so; when unsure, false. ${READ}
+        const v = await step(`${ctx()}
+Section: Refute. The fixer says this confirmed finding on ${setup.branch} at ${reviewedHead} is wrong: is the fixer right? refuted is true only if so; when unsure, false. ${readAt(reviewedHead)}
 Finding: ${JSON.stringify({ file: f.file, line: f.line, finding: f.finding, why: f.why })}
 The fixer: ${nf.why}`, { agentType: 'batch-reader', label: `refute dispute ${f.id}`, phase: 'Fix', schema: VERDICT, effort: 'medium' })
         if (v && v.refuted) disputed.push(f)
@@ -555,98 +696,128 @@ The fixer: ${nf.why}`, { agentType: 'batch-reader', label: `refute dispute ${f.i
 }
 
 // repair: a builder-grade step that clears a failure of CI or the merge; null when it died.
-const repair = (label, what) => step(`${CTX}
+const repair = (label, what) => step(`${ctx()}
 Section: Repair. On ${setup.branch} (worktree ${setup.worktree}): ${what}`,
-  { agentType: 'batch-gater', label, phase: 'Ship', schema: REPAIR, effort: 'medium' })
+  { agentType: 'batch-gater', label, phase: 'Ship', schema: REPAIR })
 
-// mergeMain: origin/main merged into the branch, whose tip it returns; null when it couldn't be.
+// mergeMain: origin/main merged into the branch. Returns { ok, head }, the branch's tip, or { ok: false, why } when it
+// couldn't be. batch-main merges and pushes; a conflict it aborts (exit 3), and a gater resolves it. An ok with a head
+// that isn't a full sha is a dead step.
 const mergeMain = async () => {
-  const m = await twice(() => step(`${CTX}
-Section: Merge main. Bring ${setup.branch} (worktree ${setup.worktree}) up to date with origin/main.`,
-    { agentType: 'batch-gater', label: 'merge main', phase: 'Gate', schema: MAIN, effort: 'medium' }))
-  if (m && m.ok) {
-    // The branch's own changes once it holds main, which replace what the reviews read so far: a review of the merge can
-    // count main's own changes as the batch's.
-    if (m.changed_paths && m.changed_paths.length) {
-      ownerPaths.clear()
-      noteOwned(m.changed_paths)
-    }
-    return m.head
-  }
-  blockedBy = `main could not be merged in: ${m ? m.why : 'the step died'}`
-  return null
+  const m = await twice(async () => headless(await command('merge main', 'Gate', `batch-main --into ${setup.branch}`,
+    { json: MAINED, exits: [0, 1, 3], retry: false })))
+  const r = m && m.conflict ? await twice(async () => headless(await step(`${ctx()}
+Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it.`,
+    { agentType: 'batch-gater', label: 'main conflict', phase: 'Gate', schema: MAIN }))) : m
+  if (r && r.ok) return { ok: true, why: '', head: r.head }
+  return { ok: false, why: `main could not be merged in: ${r ? r.why : 'the step died'}` }
 }
 
 let gate = null, ship = null, ci = null, land = null, landed = false, cleanup = ''
-const openPr = () => twice(() => step(`${CTX}
-Section: PR. Open the batch PR, as a draft, from ${setup.branch} to main closing ${JSON.stringify(merged)}, its title one imperative sentence for the batch, with each issue's Acceptance and the batch's DECISIONS; return the one already open from that branch if there is one.
+// openPr: the PR, or null: prWhy says why when it was refused (pr 0), and is empty when the step died. prNote carries a
+// refusal, and what was done about it since, into the next try's prompt. prFailed: the round stopped on opening it.
+let prWhy = '', prNote = '', prFailed = false
+const openPr = async () => {
+  const s = await twice(() => step(`${ctx()}
+Section: PR. Open the batch PR, as a draft, from ${setup.branch} to main closing ${JSON.stringify(merged)}, its title one imperative sentence for the batch, with each issue's Acceptance and the batch's DECISIONS; return the one already open from that branch if there is one. When it is refused, return pr 0 and the refusal as why.
 Settled decisions: ${JSON.stringify(chosen.filter((c) => merged.includes(c.number)).map((c) => ({ n: c.number, settled: c.settled })))}
-Not merged this batch: ${JSON.stringify(stuck)}`,
-  { agentType: 'batch-runner', label: 'pr', phase: 'Ship', schema: SHIP, model: 'sonnet', effort: 'medium' }))
+Not merged this batch: ${JSON.stringify(stuck)}${prNote ? `\n${prNote}` : ''}`,
+    { agentType: 'batch-runner', label: 'pr', phase: 'Ship', schema: SHIP }))
+  const opened = !!s && s.pr > 0
+  prWhy = s && !opened ? (String(s.why || '').trim() || 'it was refused, and the step gave no reason') : ''
+  return opened ? s : null
+}
 
 // --- Review, Fix, Gate and Ship: round until green -------------------------------
-// green: one pass from an unreviewed tip (dirty) to green CI; false when it can't get there. Each step that changes the
-// branch sends it back through the review, and a tip the gate didn't pass back through the gate. Each gate runs on a
-// branch that holds origin/main, so its tests run on what would merge.
-let dirty = true
-const green = async () => {
+// green: one pass to green CI, from an unreviewed tip when dirty; { ok }, or { ok: false, why } when it can't get there.
+// Each step that changes the branch sends it back through the review, and a tip the gate didn't pass back through the
+// gate. Each gate runs on a branch that holds origin/main, so its tests run on what would merge.
+const green = async ({ dirty = false } = {}) => {
   let merges = 0 // merges of main since the last gate, capped so a busy main can't keep the gate waiting
   for (;;) {
     if (dirty) {
       phase(round ? 'Fix' : 'Review')
-      if (!(await reviewClean())) return false
+      const rc = await reviewClean()
+      if (!rc.ok) return rc
       dirty = false
     }
     if (!(gate && gate.passed && same(gate.head, reviewedHead))) {
       phase('Gate')
       if (merges < FIX_ROUNDS) {
-        const head = await mergeMain()
-        if (!head) return false
-        if (!same(head, reviewedHead)) { merges++; dirty = true; continue }
+        const mm = await mergeMain()
+        if (!mm.ok) return mm
+        if (!same(mm.head, reviewedHead)) { merges++; dirty = true; continue }
       }
       merges = 0
-      gate = await step(`${CTX}
+      gate = await step(`${ctx()}
 Section: Gate. In ${setup.worktree}, run the full gate and suite once, fix what fails (two tries), and push.`,
-        { agentType: 'batch-gater', label: 'gate', phase: 'Gate', schema: GATE, effort: 'medium' })
-      if (gate && gate.blocked) { blockedBy = `gate: ${gate.blocked}`; return false }
-      if ((!gate || !gate.passed) && giveUp('gate', gate ? gate.failed : ['the step died'])) return false
+        { agentType: 'batch-gater', label: 'gate', phase: 'Gate', schema: GATE })
+      // A pass at a head that isn't a full sha passed nothing the script can name: a dead step.
+      if (gate && gate.passed && !SHA_RE.test(gate.head)) gate = null
+      if (gate && gate.blocked) return { ok: false, why: `gate: ${gate.blocked}` }
+      if (!gate || !gate.passed) {
+        const stop = giveUp('gate', gate ? gate.failed : ['the step died'])
+        if (stop) return { ok: false, why: stop }
+      }
       if (!gate || !same(gate.head, reviewedHead)) {
-        if (gate && gate.passed && giveUp('gate', [`it kept moving ${setup.branch}`])) return false
+        if (gate && gate.passed) {
+          const stop = giveUp('gate', [`it kept moving ${setup.branch}`])
+          if (stop) return { ok: false, why: stop }
+        }
         dirty = true
         continue
       }
       if (!gate.passed) continue
     }
     phase('Ship')
-    ship = ship || await openPr()
-    if (!ship) { blockedBy = 'the PR did not open'; return false }
+    if (!ship) {
+      ship = await openPr()
+      // A PR refused (a project's own hooks may check it) is repaired like a CI failure, then reviewed and gated again.
+      if (!ship) {
+        const why = `the PR did not open: ${prWhy || 'the step died'}`
+        const stop = prWhy ? giveUp('PR', ['opening it']) : ''
+        if (!prWhy || stop) { prFailed = true; return { ok: false, why: stop ? `${why}; ${stop}` : why } }
+        const r = await repair('pr repair', `${why}. Fix what refused it.`)
+        if (r && r.action === 'blocked') { prFailed = true; return { ok: false, why: `${why}; ${r.why}` } }
+        prNote = `The last try was refused: ${prWhy}\nSince then: ${r ? r.why : 'the repair step died'}`
+        if (!r || r.action !== 'rerun') dirty = true
+        continue
+      }
+    }
     for (;;) {
       ci = null
       for (let i = 0; i < CI_TRIES && !(ci && ci.state !== 'pending'); i++) {
-        ci = await step(`${CTX}
-Section: CI. Wait on PR #${ship.pr}'s checks and return their state.`,
-          { agentType: 'batch-runner', label: 'ci', phase: 'Ship', schema: CI, model: 'haiku', effort: 'low' })
+        ci = await command('ci', 'Ship', `batch-ci ${ship.pr} --wait`,
+          { json: CI, retry: false, wait: true })
+        // CI's word on a head that isn't a full sha is no word: asked again.
+        if (ci && ci.state !== 'pending' && !SHA_RE.test(ci.head)) ci = null
       }
-      if (!ci) { blockedBy = 'the CI step died'; return false }
-      if (ci.state === 'pending') { blockedBy = 'CI had not finished'; return false }
+      if (!ci) return { ok: false, why: 'the CI step died' }
+      if (ci.state === 'pending') return { ok: false, why: 'CI had not finished' }
       if (!same(ci.head, reviewedHead)) {
-        if (giveUp('CI', ["the PR's head moved"])) return false
+        const stop = giveUp('CI', ["the PR's head moved"])
+        if (stop) return { ok: false, why: stop }
+        moved = true
         dirty = true
         break
       }
-      if (ci.state === 'pass') return true
+      if (ci.state === 'pass') return { ok: true, why: '' }
+      // Settled with only skipped or neutral checks: asking again changes nothing.
+      if (ci.state === 'no-checks') return { ok: false, why: `CI: no check passed on PR #${ship.pr}, each one skipped or neutral (does the repository's CI skip draft PRs?): have its CI run on this PR, or look at it and merge it yourself` }
       // GitHub runs no CI on a PR that conflicts with main, so waiting would never end.
       if (ci.state === 'conflict') {
-        if (giveUp('CI', ['a conflict with main'])) return false
-        const head = await mergeMain()
-        if (!head) return false
-        if (same(head, reviewedHead)) continue
+        const stop = giveUp('CI', ['a conflict with main'])
+        if (stop) return { ok: false, why: stop }
+        const mm = await mergeMain()
+        if (!mm.ok) return mm
+        if (same(mm.head, reviewedHead)) continue
         dirty = true
         break
       }
-      if (giveUp('CI', ci.failed)) return false
+      const stop = giveUp('CI', ci.failed)
+      if (stop) return { ok: false, why: stop }
       const r = await repair('ci repair', `PR #${ship.pr}'s CI failed at ${ci.failed.join(', ')}: read its logs and fix the cause, or rerun a failure the code didn't cause.`)
-      if (r && r.action === 'blocked') { blockedBy = `CI: ${r.why}`; return false }
+      if (r && r.action === 'blocked') return { ok: false, why: `CI: ${r.why}` }
       if (r && r.action === 'rerun') continue
       dirty = true
       break
@@ -655,64 +826,134 @@ Section: CI. Wait on PR #${ship.pr}'s checks and return their state.`,
 }
 
 const waits = () => [...reasons, ...yours]
-const noteOwnerPaths = () => {
-  const i = yours.findIndex((x) => x.startsWith("touches the owner's list"))
-  if (i >= 0) yours.splice(i, 1)
-  if (ownerPaths.size) yours.push(`touches the owner's list: ${[...ownerPaths].join(' ')}`)
-}
-// A batch PR stays a draft until it lands: marking it ready is what merges it (the repository's auto-merge, or
-// BATCH_LAND=gh), so only batch-land does that. One that passed but waits on the owner stays a draft too, labeled
+// A batch PR stays a draft until it lands: marking it ready is what lets it merge (batch-land then merges it itself,
+// pinned to the reviewed head, with BATCH_LAND=gh; the repository's own auto-merge takes it, unpinned, with
+// BATCH_LAND=ready), so only batch-land does that. One that passed but waits on the owner stays a draft too, labeled
 // as passed (batch-land --passed); the owner marks it ready to merge it.
 let passed = false, landTried = false
 const markPassed = async () => {
   const r = await command('passed', 'Ship', `batch-land --passed ${ship.pr}`)
-  passed = !!r
+  passed = !!r && passedWord(r.out, ship.pr)
   if (!passed) reasons.push("the PR passed, but couldn't be labeled as passed: look at it before merging")
 }
+// ownerCheck: the PR's files on GitHub against the owner's paths, by batch-land --owner, before it passes or lands.
+// One it can't check waits on the owner as unchecked: so does exit 0 with files printed, which says none and some.
+const OWNED = "touches the owner's list: "
+const ownerCheck = async () => {
+  const i = yours.findIndex((x) => x.startsWith(OWNED))
+  if (i >= 0) yours.splice(i, 1)
+  const o = await command('owner check', 'Ship', `batch-land --owner ${ship.pr}`,
+    { exits: [0, 5], all: true, note: 'Change nothing. When it prints nothing, out is the empty string.' })
+  if (!o || (o.exit === 0 && o.out.trim())) reasons.push(`the PR's files couldn't be checked against the owner's paths (batch-land --owner ${ship.pr}): look at them before merging`)
+  else if (o.exit === 5) yours.push(OWNED + o.out.trim().split('\n').map((x) => x.trim()).filter(Boolean).join(' '))
+}
+// What a stop needs from the owner, by batch-land's cause.
+const STOP_HELP = {
+  'wrong-base': "its base isn't the repository's default branch: retarget it to main, or close it",
+  'no-checks': "no check passed on it, each one skipped or neutral (does the repository's CI skip draft PRs?): have its CI run on it, or look at it and merge it yourself",
+  blocked: "GitHub blocks its merge for something the batch can't give: an approving review, resolved conversations, signed commits or a required check that never reported (the branch's rules say which); give it that and mark it ready, or merge it yourself",
+  'merge-refused': "GitHub refused the merge (its error is above): look at the repository's merge settings, then merge it yourself",
+}
+// hold: batch-land --hold, given the reviewed head: holdWord's reading of what it said, or null when it couldn't hold the
+// PR (exit 1, twice), died, or answered for another PR. holdDone: the hold already ran after this land.
+const HOLD_FAILED = "the PR couldn't be turned back into a draft with auto-merge off: don't merge it"
+let holdDone = false, unreviewed = ''
+const hold = async () => {
+  holdDone = true
+  const h = await command('draft', 'Ship', `batch-land --hold ${ship.pr} ${reviewedHead}`)
+  return h && holdWord(h.out, ship.pr)
+}
+// afterHold: GitHub's word on the PR after the hold h (null: it couldn't hold), read once the hold has run, so a merge in
+// between isn't missed: a merge counts as one, and one at a head that isn't the reviewed one is said loudly (cleanup).
+// Otherwise the hold's failure, and why when given, go in reasons. Its read is everything `pr view` printed, as JSON for
+// this PR, or no word: then it is unknown, never "it did not land", unless the hold said what it is.
+const afterHold = async (h, how, why) => {
+  const st = await command('landed check', 'Ship', `batch-gh pr view ${ship.pr} --json number,state,headRefOid,baseRefName`,
+    { exits: null, all: true, note: 'Change nothing.' })
+  const v = st && st.exit === 0 ? prWord(st.out, ship.pr) : null
+  const m = v && v.state === 'MERGED' ? v : h && h.state === 'MERGED' ? { state: 'MERGED', head: h.head || reviewedHead, base: '' } : null
+  if (m) {
+    landed = true
+    if (!same(m.head, reviewedHead)) unreviewed = m.head
+    cleanup = unreviewed ? `it merged at ${unreviewed}, not the reviewed ${reviewedHead}, and the Land step said ${how}: review what merged`
+      : `the PR merged, but the Land step said ${how}`
+    if (m.base && m.base !== 'main') cleanup += `; it merged into ${m.base}, not main`
+    return
+  }
+  if (!h) reasons.push(HOLD_FAILED)
+  if (why) reasons.push(v || h ? `it did not land: ${how}` : `whether the PR merged is unknown (${how}): look at it before merging`)
+}
+// The first pass reviews the branch from the start; after a land repair the branch changed, so the next reviews it again.
+let dirty = true
+let landAt = 0 // where this land's reasons start
+let how = ''
 for (;;) {
-  const ok = await green()
-  noteOwnerPaths()
-  if (!ok) { reasons.push(blockedBy || 'it did not get to green'); break }
+  const g = await green({ dirty })
+  dirty = false
+  if (!g.ok) { reasons.push(g.why || 'it did not get to green'); break }
+  if (reasons.length) break
+  await ownerCheck()
   if (reasons.length) break
   if (waits().length || A.land === false) { await markPassed(); break }
   landTried = true
-  land = await step(`${CTX}
-Section: Land. PR #${ship.pr} reviewed clean at ${reviewedHead}: run batch-land ${ship.pr} ${reviewedHead} and return its exit, and its last line as reason.`,
-    { agentType: 'batch-runner', label: 'land', phase: 'Ship', schema: LAND, model: 'sonnet', effort: 'low' })
-  if (land && land.merged && land.exit === 0) { landed = true; break }
-  // GitHub says whether it merged, whatever the script's exit.
-  const st = await twice(() => step(`${CTX}
-Section: Land, the merge check. Run batch-gh pr view ${ship.pr} --json state --jq .state and return what it printed as line, ok true only when it exited 0. Change nothing.`,
-    { agentType: 'batch-runner', label: 'landed check', phase: 'Ship', schema: OK, model: 'haiku', effort: 'low' }))
-  const how = land ? `exit ${land.exit}, ${land.reason}` : 'the step died'
-  if (st && st.ok && st.line.trim() === 'MERGED') {
+  holdDone = false
+  landAt = reasons.length
+  land = await command('land', 'Ship', `batch-land ${ship.pr} ${sq(reviewedHead)}`,
+    { json: LAND, exits: null, model: 'sonnet', retry: false, wait: true, note: `PR #${ship.pr} reviewed clean at ${reviewedHead}: the command names that head, never the live one.` })
+  // Only batch-land's word on this PR at this head counts: anything else is no answer.
+  land = landWord(land, ship.pr, reviewedHead)
+  how = land ? `exit ${land.exit}, ${land.reason}` : 'the step died'
+  // No word from batch-land, or no word on whether it merged: held first, then GitHub says.
+  if (!land || land.merged === null) { await afterHold(await hold(), how, true); break }
+  if (land.next === 'done') {
     landed = true
-    if (!land || land.exit !== 0) cleanup = `the PR merged, but the Land step said ${how}`
+    if (land.cause === 'merged-unreviewed') {
+      unreviewed = SHA_RE.test(land.head) ? land.head : 'a head that wasn\'t reviewed'
+      cleanup = `it merged at a head that wasn't reviewed (${land.reason}): review what merged`
+    }
     break
   }
-  if (!st || !st.ok) { reasons.push(`whether the PR merged is unknown (${how}): look at it before merging`); break }
-  if (land && land.exit === 5) { yours.push(`touches the owner's paths: ${land.reason}`); await markPassed(); break }
-  if (!land || !(LAND_FIX.includes(land.exit) || LAND_RETRY.includes(land.exit))) { reasons.push(`it did not land: ${how}`); break }
-  if (giveUp('merge', [`exit ${land.exit}`])) { reasons.push(`it did not land: ${how}; ${blockedBy}`); break }
-  if (LAND_FIX.includes(land.exit)) {
-    const r = await repair('land repair', `the Land step held PR #${ship.pr} (${how}): clear what it names.`)
+  if (land.next === 'owner') { yours.push(`touches the owner's paths: ${land.reason}`); await markPassed(); break }
+  if (land.next === 'stop') { reasons.push(`it did not land: ${how}${STOP_HELP[land.cause] ? `; ${STOP_HELP[land.cause]}` : ''}`); break }
+  // retry, review, merge-main and fix: each cause has its own rounds.
+  const stop = giveUp('merge', [land.cause])
+  if (stop) { reasons.push(`it did not land: ${how}; ${stop}`); break }
+  if (land.next === 'review') { moved = true; dirty = true }
+  if (land.next === 'merge-main') {
+    const mm = await mergeMain()
+    if (!mm.ok) { reasons.push(`it did not land: ${how}; ${mm.why}`); break }
+    dirty = !same(mm.head, reviewedHead)
+  }
+  if (land.next === 'fix') {
+    const r = await repair('land repair', `the Land step held PR #${ship.pr} (${land.cause}, exit ${land.exit}: ${land.reason}): clear what it names.`)
     if (r && r.action === 'blocked') { reasons.push(`it did not land: ${how}; ${r.why}`); break }
     dirty = true
   }
 }
-// A batch that stopped short of CI still gets its PR, a draft, so the owner sees the work.
-if (!ship) ship = await openPr()
-// land.sh holds what it doesn't merge; a Land step that died may not have.
-if (ship && landTried && !landed) {
-  const un = await command('draft', 'Ship', `batch-land --hold ${ship.pr}`)
-  if (!un) reasons.push("the PR couldn't be turned back into a draft with auto-merge off: don't merge it")
+// A batch that stopped short of CI still gets its PR, a draft, so the owner sees the work: unless opening it is what
+// stopped the round.
+if (!ship && !prFailed) {
+  ship = await openPr()
+  if (!ship && prWhy) reasons.push(`the PR did not open: ${prWhy}`)
+}
+// batch-land holds what it doesn't merge; the hold runs again after every land that didn't merge, whatever it said,
+// pinned to the reviewed head. One it couldn't hold, or that it says merged, GitHub is asked about: a merge after all
+// takes the place of the land's reasons.
+if (ship && landTried && !landed && !holdDone) {
+  const h = await hold()
+  if (!h || h.state === 'MERGED') {
+    const said = reasons.splice(landAt)
+    await afterHold(h, how, false)
+    if (!landed) reasons.splice(landAt, 0, ...said)
+    else if (said.length) cleanup += `; before it merged: ${said.join('; ')}`
+  }
 }
 
 const outcome = landed ? 'merged' : !ship ? 'failed' : waits().length ? 'escalated' : 'clean'
 if (ship) {
-  await step(`${CTX}
+  await step(`${ctx()}
 Section: Report. Comment the batch's verdict on PR #${ship.pr} for the owner.
-Verdict: ${outcome === 'merged' ? `merged, clean at ${reviewedHead}` : outcome === 'clean' ? `clean at ${reviewedHead}: mark it ready to merge it` : reasons.length ? "don't merge: something is wrong or unchecked" : 'passed, and only the owner may merge it: mark it ready to merge it'}
+Verdict: ${outcome === 'merged' ? (unreviewed ? `merged, but at ${unreviewed}, not the reviewed ${reviewedHead}: review what merged` : `merged, clean at ${reviewedHead}`) : outcome === 'clean' ? `clean at ${reviewedHead}: mark it ready to merge it` : reasons.length ? "don't merge: something is wrong or unchecked" : 'passed, and only the owner may merge it: mark it ready to merge it'}
 Reasons: ${JSON.stringify([...waits(), ...(cleanup ? [cleanup] : [])])}
 Findings only Jev dropped: ${JSON.stringify(jevDropped.map(({ file, line, finding }) => ({ file, line, finding })))}
 Findings dropped after a fixer disputed them: ${JSON.stringify(disputed.map(({ file, line, finding }) => ({ file, line, finding })))}
@@ -720,14 +961,13 @@ Not merged this batch: ${JSON.stringify(stuck)}`, { agentType: 'batch-runner', l
 }
 let parents = null
 if (landed) {
-  parents = await step(`${CTX}
-Section: Parents. Run batch-parents ${merged.join(' ')} and return its JSON as printed.`,
-    { agentType: 'batch-runner', label: 'parents', phase: 'Ship', schema: PARENTS, model: 'haiku', effort: 'low' })
+  parents = await command('parents', 'Ship', `batch-parents ${merged.join(' ')}`, { json: PARENTS, retry: false })
   if (!parents) cleanup = [cleanup, `the parent issues weren't checked: run batch-parents ${merged.join(' ')}`].filter(Boolean).join('; ')
 }
 
 return finish({
   ...common, outcome, reasons: waits(), draft: !!ship && !landed && reasons.length > 0, passed, cleanup, pr: ship ? ship.pr : null, url: ship ? ship.url : null, reviewed_head: reviewedHead,
+  merged_unreviewed: unreviewed || null,
   branch: setup.branch, lead, merged, stuck, queue_empty: sel.queue_empty,
   review: { ...totals, jev_dropped: jevDropped.length, disputed: disputed.length },
   parents, gate, ci,

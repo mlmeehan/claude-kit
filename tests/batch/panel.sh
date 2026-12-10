@@ -18,6 +18,7 @@ cat >"$tmp/p/bin/batch-scope" <<'EOF'
 import os, sys
 fix, a = os.environ["FIX"], sys.argv[1:]
 open(fix + "/scoped", "a").write(" ".join(a) + "\n")
+if os.path.exists(fix + "/gh_down"): sys.exit("HTTP 500")
 p = fix + ("/on.json" if "--on" in a else "/scope.json")
 print(open(p).read() if os.path.exists(p) else '{"order": [], "skipped": [], "finished": [], "done": []}')
 EOF
@@ -52,27 +53,65 @@ panel() { python3 "$tmp/p/bin/batch-panel" "$@" >"$tmp/out" 2>"$tmp/err"; }
 st() { python3 -c "import json; d=json.load(open('$tmp/state/panel.json')); print($1)"; }
 is() { [[ $(st "$1") == "$2" ]] || { echo "  $1 = $(st "$1"), want $2" >&2; return 1; }; }
 q='[{"id":"D1","kind":"question","question":"Which one?","options":["a","b"],"recommendation":"a","why":"w"}]'
+# ask N TITLE BATCH QUESTIONS: batch-panel ask, its JSON as one base64 argument, as the workflow sends it.
+b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+ask() {
+    local j
+    j=$(jq -nc --arg t "$2" --arg b "$3" --argjson q "$4" '{title: $t, batch: $b, questions: $q}')
+    panel ask --issue "$1" --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+}
 
 # --- the commands
-panel ask --issue 7 --title "It's a title" --batch B1 --questions "$q"
+ask 7 "It's a café ✓" B1 "$q"
 check "ask exits 0" test $? = 0
+check "a UTF-8 title survives" is "d['issues']['7']['title']" "It's a café ✓"
 check "ask keeps the question, open" is "[(x['id'], x['answer']) for x in d['issues']['7']['questions']]" "[('D1', '')]"
-panel ask --issue 7 --title t --batch B2 --questions "${q/Which one/Which two}"
+ask 7 t B2 "${q/Which one/Which two}"
 check "asking again rewords it" is "[x['question'] for x in d['issues']['7']['questions']]" "['Which two?']"
 for bad in 'x' '[]' '{}' '[{"id":"D1"}]' '[{"id":"a b","question":"q"}]' '[{"id":"D1","question":"q","kind":"z"}]'; do
-    panel ask --issue 8 --questions "$bad"
+    j="{\"title\": \"t\", \"questions\": $bad}"
+    panel ask --issue 8 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
     check "questions $bad are refused" test $? = 1
 done
+panel ask --issue 8 --b64 "$(b64 "$q")" --sum "$(sumof "$q")"
+check "questions not in an object are refused" test $? = 1
+panel ask --issue 8 --b64 'not base64!' --sum 1:00000000
+check "an argument that isn't base64 is refused" test $? = 1
+# A character the command agent retyped wrong: still base64, still JSON, another question. The sum refuses it, for
+# each command that takes one, before anything changes.
+fix='{"title": "t", "batch": "B1", "questions": [{"id": "D1", "question": "Which box?"}]}'
+panel ask --issue 8 --b64 "$(retyped "$fix")" --sum "$(sumof "$fix")"
+check "ask: base64 that doesn't match its --sum exits 65" test $? = 65
+check "saying so" grep -q "doesn't match its --sum" "$tmp/err"
+panel ask --issue 8 --b64 "$(b64 "$fix")"
+check "ask: base64 with no --sum exits 65" test $? = 65
+check "and neither asks anything" is "'8' in d['issues']" "False"
+fix='{"answers": [{"id": "D1", "question": "Which box?", "answer": "This", "sources": []}]}'
+touch "$tmp/gh_calls"; cp "$tmp/gh_calls" "$tmp/gh_calls.was"
+panel decided --issue 8 --b64 "$(retyped "$fix")" --sum "$(sumof "$fix")"
+check "decided: base64 that doesn't match its --sum exits 65" test $? = 65
+check "and calls GitHub for nothing" cmp -s "$tmp/gh_calls" "$tmp/gh_calls.was"
+fix='{"batch": "Bx", "outcome": "merged", "stuck": []}'
+panel round --b64 "$(retyped "$fix")" --sum "$(sumof "$fix")"
+check "round: base64 that doesn't match its --sum exits 65" test $? = 65
+check "and records nothing" is "any(x['batch'] == 'Bx' for x in d.get('rounds', []))" "False"
+panel ask --issue 8 </dev/null
+check "no JSON on stdin is refused" test $? = 1
+panel ask --issue 8 --title t --questions "$q" </dev/null
+check "questions on the command line are refused: issue text goes as base64" test $? = 2
 check "a refused question changes nothing" is "'8' in d['issues']" "False"
-panel round '{"batch":"B1","outcome":"escalated","stuck":[{"number":9,"why":"too hard"}]}'
+r='{"batch":"B1","outcome":"escalated","stuck":[{"number":9,"why":"too hard"}]}'
+panel round --b64 "$(b64 "$r")" --sum "$(sumof "$r")"
 check "stuck once asks nothing" is "d['issues']['9']['questions']" "[]"
-panel round '{"batch":"B2","outcome":"escalated","stuck":[{"number":9,"why":"too hard"}]}'
+panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":9,"why":"too hard"}]}'
 check "stuck twice asks the owner" is "[x['kind'] for x in d['issues']['9']['questions']]" "['stuck']"
-panel round '{"batch":"B2","outcome":"merged","merged":[9]}'
+panel round <<<'{"batch":"B2","outcome":"merged","merged":[9]}'
 check "a round is listed once" is "[x['batch'] for x in d['rounds']]" "['B1', 'B2']"
 check "a merge clears the count" is "d['issues']['9']['attempts']" "0"
-panel round '{"batch":"B3","stuck":[{"why":"x"}]}'
+panel round <<<'{"batch":"B3","stuck":[{"why":"x"}]}'
 check "a malformed round is refused" test $? = 1
+panel round '{"batch":"B3"}' </dev/null
+check "a round as plain JSON on the command line is refused" test $? = 2
 
 # --- the server
 panel up --issues 7 9
@@ -110,7 +149,7 @@ check "in place" test "$(grep -c '(.D1.)' "$tmp/body")$(grep -c '\*\*a\*\*' "$tm
 mkdir -p "$tmp/state/live"
 echo "{\"issue\":7,\"label\":\"build_#7\",\"started_at\":$(($(date +%s) + 5)),\"status\":\"running\"}" >"$tmp/state/live/x.json"
 check "not once its issue builds" test "$(post answer '{"issue":7,"id":"D1","answer":"c"}')" = 409
-panel ask --issue 7 --title t --batch B3 --questions "$q"
+ask 7 t B3 "$q"
 check "an answered question asked again is a new one" is "[(x['id'], bool(x['answer'])) for x in d['issues']['7']['questions']]" "[('D1', True), ('D1-2', False)]"
 check "an empty answer is refused" test "$(post answer '{"issue":7,"id":"D1-2","answer":"  "}')" = 409
 check "so is one to no question" test "$(post answer '{"issue":7,"id":"D9","answer":"x"}')" = 409
@@ -121,10 +160,10 @@ rm "$tmp/gh_down"
 : >"$tmp/body"
 post answer '{"issue":7,"id":"D1-2","answer":"x"}' >/dev/null
 check "a body with no Decided section gets one" grep -qx '## Decided' "$tmp/body"
-panel ask --issue 8 --title t --batch B --questions '[{"id":"not-ready","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
+ask 8 t B '[{"id":"not-ready","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
 post answer '{"issue":8,"id":"not-ready","answer":"Close the issue"}' >/dev/null
 check "an issue with nothing to build can be closed" grep -q '^issue close 8 --reason not planned' "$tmp/gh_calls"
-panel ask --issue 10 --title t --batch B --questions "$q"
+ask 10 t B "$q"
 panel answered --issues 7 8 10 11
 check "answered: an issue whose every question is answered, not one closed, still open or never asked" grep -qx '{"answered": \[7\]}' "$tmp/out"
 post skip '{"issue":7,"skip":true}' >/dev/null
@@ -140,9 +179,9 @@ check "nor is any while the run is paused" grep -qx '{"answered": \[\]}' "$tmp/o
 # --- what an action costs: the server reads the scope (with --status) when it starts, and not after an answer
 reads() { grep -c -- --status "$tmp/scoped"; }
 why() { curl -s "$base/api/state" | python3 -c 'import json,sys; print(*[x["why"] for x in json.load(sys.stdin)["scope"]["skipped"]], sep="|")'; }
-panel ask --issue 7 --title t --batch B4 --questions "${q/D1/D7}"
+ask 7 t B4 "${q/D1/D7}"
 post skip '{"issue":9,"skip":true}' >/dev/null
-echo '{"order": [], "skipped": [{"number": 7, "why": "waits on the owner'"'"'s answer", "title": "t"}, {"number": 9, "why": "skipped by the owner", "title": "t"}], "finished": [], "done": []}' >"$tmp/scope.json"
+echo '{"order": [], "skipped": [{"number": 7, "kind": "owner-question", "final": false, "why": "waits on the owner'"'"'s answer", "title": "t"}, {"number": 9, "kind": "owner-skipped", "final": true, "why": "skipped by the owner", "title": "t"}], "finished": [], "done": []}' >"$tmp/scope.json"
 kill "$server"
 sleep 0.5
 panel up --issues 7
@@ -156,7 +195,7 @@ check "so is the skip's undoing" test "$(post skip '{"issue":9,"skip":false}')" 
 sleep 1
 check "neither reads the issues from GitHub again" test "$(reads)" = "$n"
 check "and the page shows both" test "$(why)" = "answered: joins the round if it is still building, else the next|taken back in"
-panel ask --issue 8 --title t --batch B4 --questions '[{"id":"gone","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
+ask 8 t B4 '[{"id":"gone","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
 post answer '{"issue":8,"id":"gone","answer":"Close the issue"}' >/dev/null
 more() { for _ in $(seq 50); do [[ $(reads) -gt $n ]] && return; sleep 0.1; done; return 1; }
 check "closing an issue does" more
@@ -175,14 +214,39 @@ kill "$server"; server=
 # --- the Decider's answers
 printf 'Text.' >"$tmp/body"
 a='[{"id":"D1","question":"Which?","answer":"This","sources":["ADR-001"]},{"id":"D2","question":"","answer":"That","sources":[]}]'
-panel decided --issue 7 --answers "$a"
+j="{\"answers\": $a}"
+panel decided --issue 7 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
 check "the Decider's answers go in the Decided section" diff "$tmp/body" <(printf "Text.\n\n## Decided\n- %s, the batch's Decider (\`D1\`): Which? **This** Sources: ADR-001\n- %s, the batch's Decider (\`D2\`): **That**\n" "$(date +%F)" "$(date +%F)")
-panel decided --issue 7 --answers "$a"
-check "once" test "$(grep -c Decider "$tmp/body")" = 2
+panel decided --issue 7 <<<"{\"answers\": $a}"
+check "once, the JSON on stdin as well" test "$(grep -c Decider "$tmp/body")" = 2
+panel decided --issue 7 <<<"$a"
+check "answers not in an object are refused" test $? = 1
 for bad in x '{}' '[{"id":"D1"}]' '[1]'; do
-    panel decided --issue 7 --answers "$bad"
+    panel decided --issue 7 <<<"{\"answers\": $bad}"
     check "answers $bad are refused" test $? = 1
 done
+
+# --- ask takes the Decider's answers too: one call saves them and puts the questions to the owner
+printf 'Text.' >"$tmp/body"
+both=$(jq -nc --argjson q "${q/D1/D9}" '{title: "t", batch: "B5", questions: $q, answers: [{id: "D8", question: "Where?", answer: "Here", sources: []}]}')
+panel ask --issue 11 --b64 "$(b64 "$both")" --sum "$(sumof "$both")"
+check "ask with answers exits 0" test $? = 0
+check "and says what it did, last" test "$(tail -1 "$tmp/out")" = '{"asked": 1, "saved": 1, "unsaved": ""}'
+check "the answers are saved in the Decided section" grep -q "the batch's Decider (\`D8\`): Where? \*\*Here\*\*" "$tmp/body"
+check "the questions are asked" is "[x['id'] for x in d['issues']['11']['questions']]" "['D9']"
+j='{"title": "t", "batch": "B5", "questions": [], "answers": [{"id": "D8", "question": "Where?", "answer": "Here"}]}'
+panel ask --issue 11 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "answers alone are saved, once" test "$(tail -1 "$tmp/out")" = '{"asked": 0, "saved": 1, "unsaved": ""}'
+check "once in the body" test "$(grep -c 'D8' "$tmp/body")" = 1
+check "and leave the open questions as they are" is "[(x['id'], x['answer']) for x in d['issues']['11']['questions']]" "[('D9', '')]"
+j=$(jq -c '.answers = [{id: "D8"}]' <<<"$both")
+panel ask --issue 12 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "an answer with no text is refused, and nothing is asked" test $? = 1
+check "nothing" is "'12' in d['issues']" "False"
+touch "$tmp/gh_down"
+panel ask --issue 12 --b64 "$(b64 "$both")" --sum "$(sumof "$both")"
+check "answers GitHub refuses are unsaved, and the questions still asked" test "$?/$(tail -1 "$tmp/out" | jq -c '[.asked, .saved, (.unsaved | length > 0)]')" = '0/[1,0,true]'
+rm "$tmp/gh_down"
 
 # --- what comes next
 next() { (cd "$tmp" && timeout 20 python3 "$tmp/p/bin/batch-next" "$@") >"$tmp/out" 2>"$tmp/err"; }
@@ -194,10 +258,10 @@ check "paused waits" says '{"do": "wait", "why": ["paused on the panel"]}'
 echo '{"order": [{"number": 1}], "skipped": [], "finished": []}' >"$tmp/scope.json"
 next --wait --args "$A"
 check "--wait goes on once the panel changes, with the run's own settings" says '{"do": "run", "args": {"issues": [7], "land": false}}'
-echo '{"order": [], "skipped": [{"number": 1, "why": "waits on the owner'"'"'s answer"}, {"number": 2, "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "owner-question", "why": "waits on the owner'"'"'s answer"}, {"number": 2, "kind": "waits-skipped", "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
 next --args "$A"
 check "an unanswered question waits" says "{\"do\": \"wait\", \"why\": [\"#1: waits on the owner's answer\"]}"
-echo '{"order": [], "skipped": [{"number": 1, "why": "open PR #4 closes it"}], "finished": []}' >"$tmp/scope.json"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "open-pr", "why": "open PR #4 closes it"}], "finished": []}' >"$tmp/scope.json"
 echo '{"order": [{"number": 2}], "skipped": [], "finished": []}' >"$tmp/on.json"
 echo '[{"number": 3, "headRefName": "9-other", "labels": [{"name": "batch-passed"}]}, {"number": 4, "headRefName": "1-batch-2026-12-06-1", "labels": []}]' >"$tmp/prs.json"
 next --args "$A"
@@ -206,16 +270,22 @@ echo '[{"number": 6, "headRefName": "2-batch-2026-12-06-2", "labels": [{"name": 
 next --args "$A"
 check "what needs a passed PR builds on it, the oldest first" says '{"do": "run", "args": {"issues": [7], "land": false, "base": "origin/1-batch-2026-12-06-1"}}'
 rm "$tmp/on.json"
-echo '{"order": [], "skipped": [{"number": 1, "why": "skipped by the owner"}, {"number": 2, "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "owner-skipped", "why": "skipped by the owner"}, {"number": 2, "kind": "waits-skipped", "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
 next --args "$A"
 check "only what the owner skipped is done" says '{"do": "done", "left": ["#1: skipped by the owner", "#2: waits on #1 (skipped)"]}'
+echo '{"order": [], "skipped": [{"number": 1, "kind": "excluded", "why": "waits on the owner'"'"'s answer"}, {"number": 2, "kind": "branch", "why": "excluded"}], "finished": []}' >"$tmp/scope.json"
+next --args "$A"
+check "wait or done goes by the kind, never the words" says "{\"do\": \"wait\", \"why\": [\"#2: excluded\"]}"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "moon-phase", "why": "skipped by the owner"}], "finished": []}' >"$tmp/scope.json"
+next --args "$A"
+check "a kind batch-next doesn't know exits 1, never a guess" test $? = 1
 echo '{"order": [], "skipped": [], "finished": [{"number": 7, "child": 71}]}' >"$tmp/scope.json"
 echo '{"order": [{"number": 8}], "skipped": [], "finished": []}' >"$tmp/after.json"
 next --args "$A"
 check "a finished parent is closed" grep -qx 71 "$tmp/parents"
 check "and the scope read again" says '{"do": "run", "args": {"issues": [7], "land": false}}'
 next --args '{}'
-check "with no issue named, the queue is asked" grep -q '^--ranked 5 6 --max' "$tmp/scoped"
+check "with no issue named, the queue is asked, as the Selection step ranks it" grep -q '^--queue --max' "$tmp/scoped"
 touch "$tmp/gh_down"
 next --args '{}'
 check "GitHub unreadable exits 1" test $? = 1

@@ -10,28 +10,26 @@ Prints one JSON object:
 
 --wait keeps looking until it isn't `wait`: at once when the panel changes, and every five minutes for GitHub. A round
 starts from origin/main; when nothing there can build, from the oldest open batch PR that passed (labeled
-BATCH_PASSED_LABEL: it waits on the owner) and that a waiting issue needs. Closes a parent whose sub-issues are all
+BATCH_PASSED_LABEL: it waits on the owner) and that a waiting issue needs. Whether a skipped issue waits or is out
+for the run is its `kind`, never its words; a kind it doesn't know exits 1. Closes a parent whose sub-issues are all
 closed (batch-parents). Exits 0, 2 on usage, 1
 when GitHub can't be read (with --wait, it tries again).
 """
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, GH, STATE, setting, BIN, LIB, ROOT  # noqa: E402
+from common import BATCH_BRANCH, GH, SKIP_KINDS, STATE, setting, BIN, LIB, ROOT  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DIR = STATE
 POLL = float(os.environ.get("BATCH_NEXT_POLL_S", "300"))
 PASSED = setting("BATCH_PASSED_LABEL", "batch-passed")
-# Reasons that wait on nothing: no answer or merge would let the issue build in this run.
-FINAL = re.compile(r"^(skipped by the owner|excluded|labeled |has open sub-issues|in a dependency cycle|open blocker #|waits on #|every sub-issue is closed)")
 
 
 class Unreadable(Exception):
@@ -53,15 +51,18 @@ def panel():
 
 
 def scope(args, on=None):
-    if args.get("issues"):
-        which = ["--named", *map(str, args["issues"])]
-    else:
-        rows = json.loads(sh(GH, "issue", "list", "--state", "open", "--limit", "500", "--search", "label:ready-for-agent,needs-triage", "--json", "number"))
-        if not rows:
-            return {"order": [], "skipped": [], "finished": []}
-        which = ["--ranked", *(str(x["number"]) for x in rows)]
+    # Named issues, or the queue as the Selection step ranks it (batch-scope --queue).
+    which = ["--named", *map(str, args["issues"])] if args.get("issues") else ["--queue"]
     ex = args.get("exclude") or []
     return json.loads(sh(sys.executable, str(BIN / "batch-scope"), *which, *(["--exclude", *map(str, ex)] if ex else []), "--max", "998", *(["--on", on] if on else [])))
+
+
+def final(x):
+    """Whether a skip waits on nothing (no answer or merge would let the issue build in this run): by its kind, from
+    lib/common.py's list. A kind not on it is a batch-scope this script doesn't know: stop, rather than guess."""
+    if x.get("kind") not in SKIP_KINDS:
+        sys.exit(f"next: batch-scope skipped #{x.get('number')} with a kind this batch-next doesn't know: {x.get('kind')!r}")
+    return SKIP_KINDS[x["kind"]]
 
 
 def decide(args):
@@ -81,7 +82,7 @@ def decide(args):
         base = f"origin/{p['headRefName']}"
         if scope(args, base)["order"]:
             return {"do": "run", "args": {**args, "base": base}}
-    waiting = [f"#{x['number']}: {x['why']}" for x in s["skipped"] if not FINAL.match(x["why"])]
+    waiting = [f"#{x['number']}: {x['why']}" for x in s["skipped"] if not final(x)]
     if waiting:
         return {"do": "wait", "why": waiting}
     return {"do": "done", "left": [f"#{x['number']}: {x['why']}" for x in s["skipped"]]}

@@ -2,8 +2,9 @@
 """Prints an installation token of the batch's GitHub App, for batch-gh (the runbook, The batch
 App), so the workflow's GitHub calls spend the App's rate limit and not the owner's.
 
-  batch-app          prints the token, minting one when the cached one has under 10 minutes left
-  batch-app --check  prints the App's login and the token's remaining rate limit, never the token
+  app_token.py          prints the token, minting one when the cached one has under 10 minutes left: batch-gh's,
+                        which hands it only to gh (bin/batch-app runs nothing but --check)
+  batch-app --check     prints the App's login and the token's remaining rate limit, never the token
 
 Settings come from the file BATCH_APP_ENV (.claude/batch.env) names, written when the App is set up (the runbook, The batch App):
   BATCH_APP_ID               the App's id

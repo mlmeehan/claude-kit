@@ -47,6 +47,14 @@ check "--reserve 3 leaves one of four" bash -c 'batch-capacity --reserve 3 | gre
 check "--reserve 4 leaves no room: exits 1" bash -c '! batch-capacity --reserve 4'
 check "--reserve 5 isn't negative" bash -c 'batch-capacity --reserve 5 | grep -qF "\"worktrees_fit\":0"'
 check "--wait --reserve together" bash -c 'BATCH_WAIT_S=1 batch-capacity --wait --reserve 1'
+# The default wait and one poll finish well inside the Bash tool's 600 s: 480 s, as batch-ci's and batch-land's, and the
+# README's table says so.
+# shellcheck disable=SC2016 # the script's text, as written
+check "the default wait is 480 s" grep -qF 'wait_s=${BATCH_WAIT_S:-480}' "$root/batch-capacity"
+# shellcheck disable=SC2016 # the script's text, as written
+check "and its poll 30 s" grep -qF 'poll=${BATCH_POLL_S:-30}' "$root/batch-capacity"
+# shellcheck disable=SC2016 # the README's text, as written
+check "as the README says" grep -qF '| `480`, `480`, `480` |' "$plugin/README.md"
 
 echo "test capacity: $checks checks, $failures failures"
 [[ $failures -eq 0 ]]
