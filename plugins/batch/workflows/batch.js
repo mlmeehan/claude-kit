@@ -72,11 +72,16 @@ const ROLE = {
 }
 let id = '' // the batch id, once claimed: the steps before the claim are tagged batch=unclaimed
 let JEV = null // whether Jev answers, once checked
+// A step whose agent() call fails (structured output that never validated, an agent that kept stalling) is a dead step,
+// null, like one that answered nothing: every caller handles null, and a throw would end the round with no hold and no
+// round record.
 const step = (prompt, o) => {
   const [m, e] = ROLE[o.agentType] || ['', '']
   const issue = (String(o.label).match(/#(\d+)/) || [])[1] || 0
   const tag = `[batch-step batch=${id || 'unclaimed'} phase=${o.phase} label=${String(o.label).replace(/\s+/g, '_')} issue=${issue} model=${o.model || m} effort=${o.effort || e} parallel=${PAR}]`
-  return agent(`${tag}\n${prompt}`, { ...o, agentType: `batch:${o.agentType}` })
+  let call
+  try { call = Promise.resolve(agent(`${tag}\n${prompt}`, { ...o, agentType: `batch:${o.agentType}` })) } catch (err) { call = Promise.reject(err) }
+  return call.catch((err) => { log(`${o.label} failed: ${err && err.message ? err.message : String(err)}`); return null })
 }
 
 // --- schemas ---------------------------------------------------------------
@@ -155,11 +160,47 @@ const fits = (v, s) => {
   if (s.type === 'array' && s.items) return v.every((x) => fits(x, s.items))
   return true
 }
+// jsonHead: the JSON object or array a relayed line starts with, parsed, or null. The line is trimmed first (JSON's
+// whitespace, and a BOM, no-break space or CR a relay may carry). The value must start the line, and may be followed
+// only by nothing, or by whitespace and then text with no bracket in it: a note the relay added, which is dropped
+// (onExtra, when given, is called then). Anything else is no answer: text before the value, a second value, text glued
+// on, a bracket in the note (a "correction" that holds JSON), a value cut short. The scan only finds where the first
+// value ends, honouring strings and their escapes; JSON.parse on that slice decides whether it is JSON. Nothing is
+// repaired or closed. A note on a line of its own is no answer either: command() reads the last line, which a script
+// printing after its JSON (batch-land folds its stderr in) makes something else.
+const jsonHead = (line, onExtra) => {
+  const s = String(line == null ? '' : line).trim()
+  if (s[0] !== '{' && s[0] !== '[') return null
+  let depth = 0, str = false
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (str) { if (c === '\\') i++; else if (c === '"') str = false; continue }
+    if (c === '"') str = true
+    else if (c === '{' || c === '[') depth++
+    else if ((c === '}' || c === ']') && --depth === 0) {
+      const tail = s.slice(i + 1)
+      if (tail && (!/^\s/.test(tail) || /[[\]{}]/.test(tail))) return null
+      let v = null
+      try { v = JSON.parse(s.slice(0, i + 1)) } catch { return null }
+      if (tail && onExtra) onExtra(tail)
+      return v
+    }
+  }
+  return null
+}
 // What batch-land's modes said, as the script takes it: each about the PR it asked of, or no answer (null), so a relay
 // that mistyped the PR or the sha, or handed back a stale line, is a dead step and never a merge.
-// landWord: a land verdict that fits LAND, for PR pr at the reviewed sha: done goes with merged true, and nothing else
-// does.
-const landWord = (v, pr, sha) => (v && v.pr === pr && v.reviewed === sha && (v.next === 'done') === (v.merged === true) ? v : null)
+// landWord: a land verdict that fits LAND, for PR pr at the reviewed sha, relayed with exit (the exit the relay gave,
+// which must be the one the verdict prints), its cause, exit, merged, next and head agreeing as batch-land prints them:
+// merged is exit 0 at the reviewed head; merged-unreviewed exit 11 at another full sha; both done with merged true, and
+// any other cause neither. A verdict that disagrees with itself (exit 8 claiming a merge) is no answer.
+const landWord = (v, pr, sha, exit) => {
+  if (!v || v.pr !== pr || v.reviewed !== sha || v.exit !== exit) return null
+  const done = v.merged === true && v.next === 'done'
+  if (v.cause === 'merged') return done && v.exit === 0 && v.head === sha ? v : null
+  if (v.cause === 'merged-unreviewed') return done && v.exit === 11 && SHA_RE.test(v.head) && v.head !== sha ? v : null
+  return v.merged !== true && v.next !== 'done' ? v : null
+}
 // holdWord: batch-land --hold's last line, for PR pr: { state: 'OPEN' } held (a draft, auto-merge off), or MERGED or
 // CLOSED, nothing to hold, with head the merged head when it wasn't the reviewed one it was given.
 const HOLD_RE = /^(?:land: )?#(\d+) (?:(is a draft, auto-merge off)|is (MERGED|CLOSED)(?:, at ([0-9a-f]{40}), not the reviewed [0-9a-f]{40})?: nothing to hold)/
@@ -170,10 +211,10 @@ const holdWord = (out, pr) => {
 // passedWord: whether batch-land --passed's last line says PR pr passed.
 const passedWord = (out, pr) => { const m = /^(?:land: )?#(\d+) passed and waits on the owner/.exec(String(out || '').trim().split('\n').pop()); return !!m && Number(m[1]) === pr }
 // prWord: `batch-gh pr view <pr> --json number,state,headRefOid,baseRefName`, everything it printed, for PR pr:
-// { state, head, base }, or null when it isn't that.
-const prWord = (out, pr) => {
-  let v = null
-  try { v = JSON.parse(String(out || '').trim()) } catch { return null }
+// { state, head, base }, or null when it isn't that. Read by jsonHead, from the start of what it printed (gh may print
+// its JSON over several lines), so a note after it is dropped (onExtra) and anything before it is no word.
+const prWord = (out, pr, onExtra) => {
+  const v = jsonHead(String(out || '').trim(), onExtra)
   return v && v.number === pr && ['OPEN', 'MERGED', 'CLOSED'].includes(v.state) && SHA_RE.test(v.headRefOid) ? { state: v.state, head: v.headRefOid, base: typeof v.baseRefName === 'string' ? v.baseRefName : '' } : null
 }
 
@@ -200,20 +241,24 @@ const ctx = () => `You are one agent in the batch workflow${id ? `, batch ${id}`
 // command: a step that runs one command, given exactly, as the batch-command role (the runbook's Command section). It
 // answers { exit, out }: the command's exit, and the last line it printed, exactly as printed (all: everything it
 // printed). exits: the exits that are answers (null: any); json: the shape of the JSON that last line holds, which comes
-// back parsed. Another exit, or a last line that isn't JSON of that shape, counts as a dead step: the agent relays, the
-// script reads. retry: a dead step gets one more try (false: one try, whatever it answers). wait: the command waits, so
-// the prompt names the Bash timeout to pass. once: the prompt says to run it once. The model and effort are the role's
-// (haiku, low), unless the step names a model.
-const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, all = false, wait = false, once = false, note = '' } = {}) => {
+// back parsed, read by jsonHead: a note the relay put after the JSON on that line is dropped, and logged. Another exit,
+// or a last line that isn't JSON of that shape, counts as a dead step: the agent relays, the script reads. check: a
+// further test of the parsed JSON, given the relay ({ exit, out }) too, which it must pass or the step is dead (the
+// land verdict's exit is held to the relayed one). retry: a dead step gets one more try (false: one try, whatever it
+// answers). wait: the command waits, so the prompt names the Bash timeout to pass. once: the prompt says to run it once.
+// The model and effort are the role's (haiku, low), unless the step names a model.
+const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, all = false, wait = false, once = false, note = '', check = null } = {}) => {
   const one = async () => {
     const r = await step(`${ctx()}
 Section: Command. Run exactly this one command, its arguments unchanged${wait ? ', in the foreground with a Bash timeout of 600000 ms' : ''}${once ? ', once' : ''}, and return its exit code as exit and ${all ? 'everything it printed' : 'the last line it printed, exactly as printed,'} as out:
 ${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: ph, schema: CMD, ...(model ? { model } : {}) })
     if (!r || (exits && !exits.includes(r.exit))) return null
     if (!json) return r
-    let v = null
-    try { v = JSON.parse(r.out.trim().split('\n').pop()) } catch { return null }
-    return fits(v, json) ? v : null
+    let extra = false
+    const v = jsonHead(String(r.out).trim().split('\n').pop(), () => { extra = true })
+    if (v === null || !fits(v, json) || (check && !check(v, r))) return null
+    if (extra) log(`relay for ${label} carried extra text`)
+    return v
   }
   return retry ? twice(one) : one()
 }
@@ -243,7 +288,10 @@ for (const n of marked ? marked.landing : []) {
 
 // The claim runs once: a second batch-id would claim a second id.
 const claimed = await command('batch id', 'Select', `batch-id${A.batch ? ` --claim ${A.batch}` : ''}`, { exits: null, retry: false, once: true })
-const got = claimed && claimed.exit === 0 ? claimed.out.trim() : ''
+// The id is the first word of the last line: a note the relay put after it is dropped, and logged.
+const idLine = claimed && claimed.exit === 0 ? String(claimed.out).trim().split('\n').pop().trim() : ''
+const got = idLine.split(/\s/)[0]
+if (ID.test(got) && got !== idLine) log('relay for batch id carried extra text')
 if (!ID.test(got) || (A.batch && A.batch !== got)) {
   return { batch: A.batch || null, outcome: 'failed', step: 'batch id', reasons: [claimed ? claimed.out.trim() || `batch-id exited ${claimed.exit}` : 'the batch id step died'] }
 }
@@ -295,13 +343,14 @@ const b64 = (v) => {
 
 const pn = await command('panel', 'Select', `batch-panel up${NAMED ? ` --issues ${A.issues.join(' ')}` : ''}`)
 log(pn ? `panel: ${pn.out.trim()}` : "the panel didn't start: run batch-panel up")
-// finish: the round's result, recorded on the panel, its cleanup (a merge to look at again) among its reasons. An issue that got nowhere counts against it there, and a second
-// time becomes a question, so no issue is tried for ever.
+// finish: the round's result, recorded on the panel, its cleanup (a merge to look at again, a worktree left) among its
+// reasons, and the issues whose answers couldn't be read (answers_unread) beside them. An issue that got nowhere counts
+// against it there, and a second time becomes a question, so no issue is tried for ever.
 const unasked = [], failing = []
 const short = (x) => String(x).slice(0, 300)
 const finish = async (result) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why) }))
-  const rec = await command('round', 'Ship', `batch-panel round --b64 ${b64({ batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: [...(result.reasons || []), ...(result.cleanup ? [result.cleanup] : [])].map(short), stuck: stuckNow })}`)
+  const rec = await command('round', 'Ship', `batch-panel round --b64 ${b64({ batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: [...(result.reasons || []), ...(result.cleanup ? [result.cleanup] : [])].map(short), stuck: stuckNow, answers_unread: result.answers_unread || [] })}`)
   const then = result.outcome === 'failed' ? 'Stop here and tell the owner why: a failed round starts no other.'
     : `Now run batch-next --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
   return { ...result, unasked, recorded: !!rec, next_args: NEXT, next: `${unasked.length ? 'First put each of unasked on the panel with batch-panel ask, its JSON on stdin (batch-runbook Panel). ' : ''}${then}` }
@@ -428,7 +477,10 @@ const dropped = [...picked.dropped]
 const waitingOf = () => issues.filter((s) => s.t && !s.split && s.open.length).map((s) => ({ number: s.c.number, title: s.c.title, questions: s.open.length }))
 const waitingOn = waitingOf()
 const triageOf = () => issues.filter((s) => s.t).map((s) => ({ number: s.c.number, jev: s.t.jev, decide_jev: s.d ? s.d.jev : null }))
-const common = { batch: A.batch, dropped, waiting: waitingOn, splits, skipped: sel.skipped, triage: triageOf() }
+// answers_unread: the waiting issues whose answers the panel's last read couldn't give (the step died), so an answer
+// the owner gave may be sitting there unread; a later read that works clears it. Not a reason: nothing is wrong with
+// the PR.
+const common = { batch: A.batch, dropped, waiting: waitingOn, splits, skipped: sel.skipped, triage: triageOf(), answers_unread: [] }
 if (waitingOn.length) log(`questions on the panel for ${waitingOn.map((x) => '#' + x.number).join(' ')}: the rest builds meanwhile, and each joins once answered`)
 if (splits.length) log(`split ${splits.map((x) => `#${x.number} into ${x.into.map((k) => '#' + k).join(' ')}`).join('; ')}`)
 
@@ -440,6 +492,10 @@ const lateJoin = async (ph) => {
   if (!asked.length || chosen.length >= MAX) return []
   joins++
   const r = await command(`answers r${joins}`, ph, `batch-panel answered --issues ${asked.join(' ')}`, { json: ANSWERED })
+  common.answers_unread = r ? [] : asked
+  // A dead read joins nothing, and says so: at Triage the builds' read asks again; in the build loop, which stops at a
+  // read that adds nobody, an answered issue joins a later round.
+  if (!r) log(`the panel's answers couldn't be read (the answers step died): ${asked.map((n) => '#' + n).join(' ')} ${ph === 'Triage' ? 'stay out for now: they are asked again once the builds start' : 'stay out of this round: they join a later round'}`)
   const ready = r ? r.answered.filter((n) => asked.includes(n)) : []
   if (!ready.length) return []
   const again = await parallel(ready.map((n) => () => triageOne(issues.find((x) => x.c.number === n).c)))
@@ -870,7 +926,9 @@ const hold = async () => {
 const afterHold = async (h, how, why) => {
   const st = await command('landed check', 'Ship', `batch-gh pr view ${ship.pr} --json number,state,headRefOid,baseRefName`,
     { exits: null, all: true, note: 'Change nothing.' })
-  const v = st && st.exit === 0 ? prWord(st.out, ship.pr) : null
+  let extra = false
+  const v = st && st.exit === 0 ? prWord(st.out, ship.pr, () => { extra = true }) : null
+  if (v && extra) log('relay for landed check carried extra text')
   const m = v && v.state === 'MERGED' ? v : h && h.state === 'MERGED' ? { state: 'MERGED', head: h.head || reviewedHead, base: '' } : null
   if (m) {
     landed = true
@@ -899,9 +957,10 @@ for (;;) {
   holdDone = false
   landAt = reasons.length
   land = await command('land', 'Ship', `batch-land ${ship.pr} ${sq(reviewedHead)}`,
-    { json: LAND, exits: null, model: 'sonnet', retry: false, wait: true, note: `PR #${ship.pr} reviewed clean at ${reviewedHead}: the command names that head, never the live one.` })
-  // Only batch-land's word on this PR at this head counts: anything else is no answer.
-  land = landWord(land, ship.pr, reviewedHead)
+    { json: LAND, exits: null, model: 'sonnet', retry: false, wait: true, note: `PR #${ship.pr} reviewed clean at ${reviewedHead}: the command names that head, never the live one.`,
+      // Only batch-land's word on this PR at this head, at the exit relayed, agreeing with itself, counts: anything else
+      // is no answer.
+      check: (v, r) => !!landWord(v, ship.pr, reviewedHead, r.exit) })
   how = land ? `exit ${land.exit}, ${land.reason}` : 'the step died'
   // No word from batch-land, or no word on whether it merged: held first, then GitHub says.
   if (!land || land.merged === null) { await afterHold(await hold(), how, true); break }
@@ -963,6 +1022,13 @@ let parents = null
 if (landed) {
   parents = await command('parents', 'Ship', `batch-parents ${merged.join(' ')}`, { json: PARENTS, retry: false })
   if (!parents) cleanup = [cleanup, `the parent issues weren't checked: run batch-parents ${merged.join(' ')}`].filter(Boolean).join('; ')
+  // Merged at the reviewed head, the integration worktree and local branch go: batch-branch removes them only when
+  // GitHub says the PR merged from that branch at its local tip, never forced, and says why when it won't. A merge at a
+  // head that wasn't reviewed keeps them, for the owner to look at. A refusal, or a dead step, is cleanup's.
+  if (!unreviewed) {
+    const rm = await command('remove merged', 'Ship', `batch-branch remove ${setup.branch} --merged ${ship.pr}`, { json: REMOVED, retry: false, wait: true })
+    if (!rm || !rm.removed) cleanup = [cleanup, `the integration worktree and branch ${setup.branch} stay: ${rm ? rm.why || 'batch-branch gave no reason' : 'the remove merged step died'}; remove them by hand (the runbook's After the run)`].filter(Boolean).join('; ')
+  }
 }
 
 return finish({

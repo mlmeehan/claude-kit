@@ -5,8 +5,18 @@ set -uo pipefail
 tmp=$(mktemp -d)
 # shellcheck source=env.sh
 . "$(dirname "$0")/env.sh"
-server=
-trap '[[ -z $server ]] || kill "$server" 2>/dev/null; rm -rf "$tmp"' EXIT
+server='' others=''
+# Every server this file starts is the test copy's (its command names $tmp), or a fake whose pid is in others: all are
+# stopped however the test ends, so no panel outlives it.
+stop_all() {
+    pkill -f "$tmp/p/bin/batch-panel serve" 2>/dev/null
+    for p in $others; do kill "$p" 2>/dev/null; done
+    # and gone before the test says it is done
+    for _ in $(seq 30); do pgrep -f "$tmp/p/bin/batch-panel serve" >/dev/null || break; sleep 0.1; done
+    rm -rf "$tmp"
+}
+trap stop_all EXIT
+trap 'exit 1' INT TERM HUP
 checks=0 failures=0
 check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1"; fi; }
 
@@ -47,7 +57,8 @@ elif a[:2] == ["issue", "list"]: print('[{"number": 5}, {"number": 6}]')
 EOF
 chmod +x "$tmp/gh"
 echo '[]' >"$tmp/prs.json"
-port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+freeport() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+port=$(freeport)
 export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state BATCH_PANEL_PORT=$port BATCH_PANEL_OPEN=0 BATCH_NEXT_POLL_S=1
 panel() { python3 "$tmp/p/bin/batch-panel" "$@" >"$tmp/out" 2>"$tmp/err"; }
 st() { python3 -c "import json; d=json.load(open('$tmp/state/panel.json')); print($1)"; }
@@ -116,18 +127,26 @@ check "a round as plain JSON on the command line is refused" test $? = 2
 # --- the server
 panel up --issues 7 9
 check "up exits 0" test $? = 0
-check "up prints the address" grep -qx "http://localhost:$port" "$tmp/out"
+check "up prints the address, 127.0.0.1, never localhost" grep -qx "http://127.0.0.1:$port" "$tmp/out"
 check "up records the run's issues" is "d['goal']" "[7, 9]"
 base=http://127.0.0.1:$port
 pid() { curl -s "$base/api/version" | python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])'; }
+# token_of [ADDRESS]: the token the page at ADDRESS carries, read as the JSON string it is.
+token_of() { curl -s "${1:-$base}/" | python3 -c 'import json, re, sys; m = re.search(r"const TOKEN=(\"[^\"]*\")", sys.stdin.read()); print(json.loads(m.group(1)) if m else "")'; }
 server=$(pid)
 panel up --issues 7
 check "up again keeps the running server" test "$(pid)" = "$server"
+# Keeping it asks nothing of ps: only a panel of other code is checked, before it is stopped.
+mkdir -p "$tmp/nops"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/nops/ps"
+chmod +x "$tmp/nops/ps"
+PATH=$tmp/nops:$PATH panel up --issues 7
+check "up keeps it with no ps that works" test "$?/$(cat "$tmp/out")/$(pid)" = "0/http://127.0.0.1:$port/$server"
 echo '# other code' >>"$tmp/p/bin/batch-panel"
 panel up --issues 7
 check "up replaces one started from other code" test "$(pid)" != "$server"
 server=$(pid)
-token=$(curl -s "$base/" | sed -n "s/.*TOKEN='\([^']*\)'.*/\1/p")
+token=$(token_of)
 check "the page carries a token" test ${#token} -gt 20
 code() { curl -s -o "$tmp/out" -w '%{http_code}' "$@"; }
 post() { code -X POST -H "Origin: $base" -H "X-Panel-Token: $token" "$base/api/$1" -d "$2"; }
@@ -137,6 +156,34 @@ check "a post with no token is refused" test "$(code -X POST -H "Origin: $base" 
 check "one from another page is refused" test "$(code -X POST -H 'Origin: https://evil.example' -H "X-Panel-Token: $token" "$base/api/pause" -d '{"paused":true}')" = 403
 check "and neither changed anything" is "d['paused']" "False"
 check "any other path is refused" test "$(code "$base/../panel.json")" = 404
+# An address bookmarked before the panel said 127.0.0.1 still works.
+check "a request to localhost:<port> is answered" test "$(code -H "Host: localhost:$port" "$base/api/state")" = 200
+check "so is the page there" test "$(code -H "Host: localhost:$port" "$base/")" = 200
+check "and a post from that page" test "$(code -X POST -H "Host: localhost:$port" -H "Origin: http://localhost:$port" -H "X-Panel-Token: $token" "$base/api/pause" -d '{"paused":false}')" = 200
+check "but not one claiming the other name's page" test "$(code -X POST -H "Host: localhost:$port" -H "Origin: http://localhost:1" -H "X-Panel-Token: $token" "$base/api/pause" -d '{"paused":false}')" = 403
+# The page runs only its own script and style, by a nonce new on each load.
+curl -s -D "$tmp/h1" -o "$tmp/page1" "$base/"
+curl -s -D "$tmp/h2" -o "$tmp/page2" "$base/"
+csp() { python3 - "$tmp/h$1" "$tmp/page$1" <<'EOF'
+import re, sys
+h, page = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+c = re.search(r"(?im)^content-security-policy: (.*?)\r?$", h)
+tags = re.findall(r'<(script|style) nonce="([^"]+)">', page)
+n = {x for _, x in tags}
+assert c and len(tags) == 2 and len(n) == 1 and len(n.pop()) >= 16, (c, tags)
+p = c.group(1)
+nonce = tags[0][1]
+for want in ("default-src 'none'", f"script-src 'nonce-{nonce}'", f"style-src 'nonce-{nonce}'", "connect-src 'self'", "frame-ancestors 'none'"):
+    assert want in p, (want, p)
+assert "unsafe" not in p, p
+print(nonce)
+EOF
+}
+cspok() { csp "$1" >/dev/null; }
+check "the page has a Content-Security-Policy that allows its own script and style by their nonce" cspok 1
+check "a new nonce on each load" test "$(csp 1)" != "$(csp 2)"
+check "and says nosniff" grep -qi '^x-content-type-options: nosniff' "$tmp/h1"
+check "the state is sent with a policy too" test -n "$(curl -s -D - -o /dev/null "$base/api/state" | grep -i '^content-security-policy: default-src .none.')"
 
 # --- answers
 printf 'Text.\r\n\r\n## Decided\r\n- old\r\n\r\n## Where\r\nhere' >"$tmp/body"
@@ -186,7 +233,7 @@ kill "$server"
 sleep 0.5
 panel up --issues 7
 server=$(pid)
-token=$(curl -s "$base/" | sed -n "s/.*TOKEN='\([^']*\)'.*/\1/p")
+token=$(token_of)
 for _ in $(seq 50); do curl -s "$base/api/state" | grep -q '"github_at": [1-9]' && break; sleep 0.1; done
 n=$(reads)
 check "before an answer, the scope is as read" test "$(why)" = "waits on the owner's answer|skipped by the owner"
@@ -210,6 +257,113 @@ for b in batch-x/unfinished-71 70-batch-x main; do
     check "$b can't" test "$(post drop "{\"branch\":\"$b\"}")" = 409
 done
 kill "$server"; server=
+
+# --- a hostile project name and remote, and the address up opens
+# Its own project, port and state, with a name and remote that would end the page's script (the name holding two of
+# the page's placeholders too), and stubs for open and xdg-open first on the PATH, which record the address they get.
+evil='p __REPO__ __TOKEN__ </script><script>alert(1)</script>"'"'"' & <!-- x, done'
+remote='https://github.com/o/r'"'"'</script><img src=x onerror=alert(2)>&"q'
+mkdir -p "$tmp/evil/.claude" "$tmp/stub" "$tmp/state2"
+: >"$tmp/evil/.claude/batch.env"
+git -C "$tmp/evil" init -q && git -C "$tmp/evil" remote add origin "$remote"
+for o in open xdg-open; do printf '#!/bin/sh\necho "$@" >>"%s/opened"\n' "$tmp" >"$tmp/stub/$o"; chmod +x "$tmp/stub/$o"; done
+port2=$(freeport)
+base2=http://127.0.0.1:$port2
+PATH=$tmp/stub:$PATH BATCH_ROOT=$tmp/evil BATCH_PROJECT=$evil BATCH_STATE=$tmp/state2 BATCH_PANEL_PORT=$port2 BATCH_PANEL_OPEN=1 panel up
+check "a fresh up exits 0" test $? = 0
+check "and prints 127.0.0.1" grep -qx "$base2" "$tmp/out"
+opened() { for _ in $(seq 50); do [[ -s $tmp/opened ]] && break; sleep 0.1; done; [[ $(cat "$tmp/opened" 2>/dev/null) == "$base2" ]] || { echo "  opened: $(cat "$tmp/opened" 2>/dev/null)" >&2; return 1; }; }
+check "it opens the page at 127.0.0.1, never localhost" opened
+curl -s -o "$tmp/page" "$base2/"
+check "the project's name can't end the page's script" test "$(grep -o '</script>' "$tmp/page" | wc -l | tr -d ' ')/$(grep -o '<script' "$tmp/page" | wc -l | tr -d ' ')" = 1/1
+check "nor is it anywhere as it is" test "$(grep -cF "$evil" "$tmp/page")" = 0
+check "nor the remote" test "$(grep -cF "$remote" "$tmp/page")" = 0
+check "the name is escaped in the title and heading" python3 -c 'import html, sys; p = open(sys.argv[1]).read(); e = html.escape(sys.argv[2]); assert p.count(f"<title>{e} batch</title>") == 1 and p.count(f"<h1>{e} batch</h1>") == 1' "$tmp/page" "$evil"
+# The script still parses, and its values are the project, the remote and the page's own token.
+token2=$(token_of "$base2")
+values() { node -e '
+const page = require("fs").readFileSync(process.argv[1], "utf8")
+const body = page.slice(page.indexOf(">", page.indexOf("<script")) + 1, page.indexOf("</script>"))
+new Function(body)
+const line = body.slice(body.indexOf("const TOKEN="), body.indexOf(", $=(id)=>"))
+const [t, r, p] = new Function(line + "; return [TOKEN, REPO, PROJECT]")()
+if (t !== process.argv[2] || r !== process.argv[3] || p !== process.argv[4]) { console.error(JSON.stringify([t, r, p])); process.exit(1) }
+' "$tmp/page" "$token2" "$remote" "$evil"; }
+check "the script parses, and carries the token, remote and name as they are" values
+check "the token is a long one" test ${#token2} -gt 20
+check "and the page's posts work" test "$(code -X POST -H "Origin: $base2" -H "X-Panel-Token: $token2" "$base2/api/pause" -d '{"paused":false}')" = 200
+pkill -f "$tmp/p/bin/batch-panel serve"
+
+# --- up stops an older panel, and nothing else: a program on the port that isn't one is left running, even when it
+# answers like one. up runs with os.kill recorded, never sent, so no answer here can signal anything (pid 0 is the
+# caller's process group, -1 every process of the user's).
+port3=$(freeport)
+cat >"$tmp/fake.py" <<'EOF'
+import http.server, os, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        code, body = open(os.environ["FIX"] + "/reply").read().split("\n", 1)
+        self.send_response(int(code)); self.send_header("Content-Length", str(len(body.encode()))); self.end_headers(); self.wfile.write(body.encode())
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+EOF
+printf '200\n{}' >"$tmp/reply"
+python3 "$tmp/fake.py" "$port3" & fake=$!
+sleep 300 & bystander=$!
+others="$fake $bystander"
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$port3/" >/dev/null && break; sleep 0.1; done
+safe_up() {
+    BATCH_PANEL_PORT=$port3 python3 -c 'import os, runpy, sys
+def kill(*a):
+    open(os.environ["FIX"] + "/kills", "a").write(" ".join(map(str, a)) + "\n")
+os.kill = os.killpg = kill
+sys.argv = [sys.argv[1], "up"]
+runpy.run_path(sys.argv[0], run_name="__main__")' "$tmp/p/bin/batch-panel" >"$tmp/out" 2>"$tmp/err"
+}
+# A pid that no panel can have is refused before ps is asked: here ps lies, saying every process is a panel.
+mkdir -p "$tmp/liar"
+printf '#!/bin/sh\necho "python3 /x/batch-panel serve"\n' >"$tmp/liar/ps"
+chmod +x "$tmp/liar/ps"
+bad='200|{"version": "abc", "pid": 0}
+200|{"version": "abc", "pid": -1}
+200|{"version": "abc", "pid": 1}
+200|{"version": "abc", "pid": "'$bystander'"}
+200|{"version": "abc", "pid": true}
+200|{"version": "abc", "pid": 1.5e9}
+200|{"pid": '$bystander'}'
+# A real process that isn't a panel, the fake itself or another, is refused by its command.
+odd='200|{"version": "abc", "pid": '$bystander'}
+200|{"version": "abc", "pid": '$fake'}
+200|[1, 2]
+200|not json
+404|<html>no such page</html>'
+refused() {
+    check "up with $1 on the port$2 exits 1" test "$3" = 1
+    check "saying another program holds it" grep -q 'another program, not a batch panel, answers on port' "$tmp/err"
+    check "prints no address" test ! -s "$tmp/out"
+    check "and signals nothing" test ! -e "$tmp/kills"
+    check "the program and the process it named still run" kill -0 "$fake" "$bystander"
+}
+while IFS= read -r reply; do
+    printf '%s\n%s' "${reply%%|*}" "${reply#*|}" >"$tmp/reply"
+    rm -f "$tmp/kills"
+    safe_up
+    refused "$reply" "" $?
+    rm -f "$tmp/kills"
+    PATH=$tmp/liar:$PATH safe_up
+    refused "$reply" ", ps saying it is a panel," $?
+done <<<"$bad"
+while IFS= read -r reply; do
+    printf '%s\n%s' "${reply%%|*}" "${reply#*|}" >"$tmp/reply"
+    rm -f "$tmp/kills"
+    safe_up
+    refused "$reply" "" $?
+done <<<"$odd"
+kill "$fake" "$bystander" 2>/dev/null; others=
+
+# --- no page or script of the plugin's says localhost. reference/ is left out: the runbook's two mentions are changed
+# with this, by hand.
+check "no http://localhost under plugins/batch" test -z "$(grep -rn 'http://localhost' "$plugin" --exclude-dir=reference)"
 
 # --- the Decider's answers
 printf 'Text.' >"$tmp/body"

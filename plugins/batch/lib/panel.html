@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__PROJECT__ batch</title>
-<style>
+<style nonce="__NONCE__">
 :root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#0f1216);--box:light-dark(#fff,#181d24);--ink:light-dark(#12161c,#e8ebf0);--mu:light-dark(#536072,#a3aebd);--rule:light-dark(#d3d9e2,#303946);--ac:light-dark(#0b4fd9,#86a9ff);--on:light-dark(#fff,#0f1216);--pick:light-dark(#e6eefd,#17274f);--bad:light-dark(#b3261e,#ff9c94)}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
 header{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px solid var(--rule)}
@@ -25,8 +25,8 @@ details{margin:0 0 12px}summary{cursor:pointer;color:var(--mu);padding:6px 0}
 <section id="left" hidden><h2>Leftover work</h2><div id="kept"></div></section>
 <section><h2>Answered</h2><div id="done"></div></section>
 <section><h2>Rounds</h2><div id="rounds"></div></section></main>
-<script>{
-const TOKEN='__TOKEN__', REPO='__REPO__', $=(id)=>document.getElementById(id)
+<script nonce="__NONCE__">{
+const TOKEN=__TOKEN__, REPO=__REPO__, PROJECT=__PROJECT_JS__, $=(id)=>document.getElementById(id)
 const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids.filter((k)=>k!==null&&k!==undefined&&k!==''));return e}
 const link=(n)=>el('a',{href:`${REPO}/issues/${n}`,target:'_blank',rel:'noopener',textContent:'#'+n})
 const web=(u,t)=>/^https:\/\/github\.com\//.test(u||'')?el('a',{href:u,target:'_blank',rel:'noopener',textContent:t}):t
@@ -100,7 +100,7 @@ const draw=()=>{
   if(nq)parts.push(`${nq} ${nq===1?'question':'questions'} for you`)
   if(S.paused)parts.push('paused')
   if(S.github_error)parts.push('GitHub can’t be read')
-  $('sum').textContent=parts.join(' · ');document.title=(nq?`(${nq}) `:'')+'__PROJECT__ batch'
+  $('sum').textContent=parts.join(' · ');document.title=(nq?`(${nq}) `:'')+PROJECT+' batch'
   $('pause').hidden=false;$('pause').textContent=S.paused?'Resume':'Pause after this round'
 }
 $('pause').onclick=(e)=>post('/api/pause',{paused:!S.paused},e.target)

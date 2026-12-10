@@ -5,6 +5,7 @@ moved there, removed when nothing merged (the runbook, Integration branch, Sync 
   batch-branch setup LEAD BATCH BASE [--worktrees DIR]
   batch-branch sync BRANCH
   batch-branch remove BRANCH BASE
+  batch-branch remove BRANCH --merged PR
 
 setup: fetches origin, then makes <LEAD>-batch-<BATCH> from BASE (origin/main, or a batch's origin branch) in its own
 worktree, <DIR>/<branch>, with no upstream. DIR is BATCH_WORKTREES, else <the project's parent>/<project>-worktrees.
@@ -24,7 +25,18 @@ or git failed (why says which).
 remove: when BRANCH holds no commit past BASE, removes its worktree and the local branch. One with commits past BASE is
 left as it is. Nothing is forced: a worktree git won't remove stays. Prints {"removed": bool, "why": "<why not, or empty>"}.
 
-setup and remove exit 0, 1 when git or the setup command fails ({"error": why} is printed); every mode exits 2 on usage.
+remove --merged: once PR has merged, removes BRANCH's worktree and the local branch, reading the PR through batch-gh
+(BATCH_GH overrides it, for tests). Only when the PR is MERGED, its head branch is BRANCH, and its head sha is the
+local BRANCH's tip: a squash leaves none of the branch's commits on the base, so the merged head is the check, not the
+base, and origin isn't read. The worktree must be in the worktrees folder (the one setup uses) and not the main
+checkout. `git worktree remove` is never forced: ignored files (build output, a copied .env) go with the worktree;
+untracked files that aren't ignored, uncommitted changes or a lock keep it, and that is a refusal. The remote branch
+is never touched. A branch and worktree already gone print {"removed": true, "why": "already removed"}, so a second
+run, or one after a run that died halfway, says removed. Prints {"removed": bool, "why": "<why not, or empty>"} and
+exits 0 either way, a failed GitHub read or git command included.
+
+setup and remove BASE exit 0, 1 when git or the setup command fails ({"error": why} is printed); every mode exits 2 on
+usage.
 """
 import argparse
 import json
@@ -35,10 +47,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, BIN, PROJECT, ROOT, setting  # noqa: E402
+from common import BATCH_BRANCH, BIN, GH, PROJECT, ROOT, setting  # noqa: E402
 
 ID = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d*")
 REF = re.compile(r"[\w./-]+")
+PR = re.compile(r"[1-9][0-9]*")
+SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 class Failed(Exception):
@@ -52,14 +66,21 @@ def git(*args, at=None):
     return out.stdout
 
 
-def worktrees():
-    out, at = {}, None
+def worktrees(main=False):
+    """{branch: the worktree that has it checked out}; with main, also the main worktree's path (git lists it first)."""
+    out, at, first = {}, None, None
     for line in git("worktree", "list", "--porcelain").splitlines():
         if line.startswith("worktree "):
             at = line[9:]
+            first = first or at
         elif line.startswith("branch refs/heads/"):
             out[line[18:]] = at
-    return out
+    return (out, first) if main else out
+
+
+def worktrees_dir(given=None):
+    """The folder the batch's worktrees go in: --worktrees, else BATCH_WORKTREES, else <the project's parent>/<project>-worktrees."""
+    return Path(given or setting("BATCH_WORKTREES") or str(ROOT.parent / f"{PROJECT}-worktrees"))
 
 
 def has_branch(branch):
@@ -68,8 +89,7 @@ def has_branch(branch):
 
 def setup(a):
     branch = f"{a.lead}-batch-{a.batch}"
-    base_dir = a.worktrees or setting("BATCH_WORKTREES") or str(ROOT.parent / f"{PROJECT}-worktrees")
-    wt = str(Path(base_dir) / branch)
+    wt = str(worktrees_dir(a.worktrees) / branch)
     git("fetch", "-q", "origin")
     at, made = worktrees().get(branch), True
     if at and os.path.isdir(at):
@@ -137,6 +157,63 @@ def remove(a):
     return {"removed": True, "why": ""}
 
 
+def inside(path, folder):
+    """Whether path is in folder, below it, by real path and whole components."""
+    p, f = os.path.realpath(path), os.path.realpath(folder)
+    return p != f and os.path.commonpath([p, f]) == f
+
+
+def merged_pr(pr):
+    """(state, headRefName, headRefOid) of PR, read through batch-gh; raises Failed when it can't be read."""
+    try:
+        out = subprocess.run([GH, "pr", "view", pr, "--json", "state,headRefName,headRefOid"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Failed(f"can't read PR #{pr}: {e}") from None
+    if out.returncode != 0:
+        raise Failed(f"can't read PR #{pr}: {(out.stderr.strip() or out.stdout.strip())[:300]}")
+    try:
+        v = json.loads(out.stdout)
+    except ValueError:
+        v = None
+    if not isinstance(v, dict) or not all(isinstance(v.get(k), str) for k in ("state", "headRefName", "headRefOid")):
+        raise Failed(f"can't read PR #{pr}: no state, headRefName and headRefOid in {out.stdout.strip()[:200]!r}")
+    return v["state"], v["headRefName"], v["headRefOid"]
+
+
+def remove_merged(a):
+    """{"removed", "why"}: BRANCH's worktree and local branch removed once PR merged at its tip, or why not."""
+    state, name, head = merged_pr(a.merged)
+    if state != "MERGED":
+        return {"removed": False, "why": f"PR #{a.merged} is {state}, not merged: left as it is"}
+    if name != a.branch:
+        return {"removed": False, "why": f"PR #{a.merged}'s head branch is {name}, not {a.branch}: left as it is"}
+    if not SHA.fullmatch(head):
+        return {"removed": False, "why": f"PR #{a.merged}'s head {head!r} isn't a full sha: left as it is"}
+    trees, main = worktrees(main=True)
+    at = trees.get(a.branch)
+    if not has_branch(a.branch):
+        if at:
+            return {"removed": False, "why": f"{a.branch} has no local branch, yet {at} has it checked out: left as it is"}
+        return {"removed": True, "why": "already removed"}
+    tip = git("rev-parse", f"refs/heads/{a.branch}").strip()
+    if tip != head:
+        return {"removed": False, "why": f"{a.branch} is at {tip}, not {head}, the head PR #{a.merged} merged at: left as it is"}
+    if at:
+        folder = worktrees_dir()
+        if os.path.realpath(at) in {os.path.realpath(x) for x in (main, ROOT) if x}:
+            return {"removed": False, "why": f"{a.branch} is checked out in the main checkout, {at}: left as it is"}
+        if not inside(at, folder):
+            return {"removed": False, "why": f"{a.branch}'s worktree {at} isn't in the worktrees folder {folder}: left as it is"}
+        if not os.path.isdir(at):
+            git("worktree", "prune")
+        else:
+            out = subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", at], capture_output=True, text=True)
+            if out.returncode != 0:
+                return {"removed": False, "why": f"git won't remove {at}: {out.stderr.strip()[:300]}"}
+    git("branch", "-D", a.branch)
+    return {"removed": True, "why": ""}
+
+
 def main():
     ap = argparse.ArgumentParser(prog="batch-branch")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -147,9 +224,10 @@ def main():
     p.add_argument("--worktrees")
     p = sub.add_parser("sync")
     p.add_argument("branch")
-    p = sub.add_parser("remove")
+    p = sub.add_parser("remove", usage="batch-branch remove BRANCH (BASE | --merged PR)")
     p.add_argument("branch")
-    p.add_argument("base")
+    p.add_argument("base", nargs="?")
+    p.add_argument("--merged", metavar="PR")
     a = ap.parse_args()
     if a.cmd == "setup":
         if a.lead < 1:
@@ -158,6 +236,22 @@ def main():
             ap.error(f"{a.batch} isn't a batch id")
     elif not BATCH_BRANCH.match(a.branch):
         ap.error(f"{a.branch} isn't a batch's branch")
+    merged = a.cmd == "remove" and a.merged is not None
+    if merged:
+        if a.base is not None:
+            ap.error("remove takes BASE or --merged PR, not both")
+        if not PR.fullmatch(a.merged):
+            ap.error(f"{a.merged} isn't a PR number")
+        try:
+            out = remove_merged(a)
+        except Failed as e:
+            out = {"removed": False, "why": str(e)}
+        if not out["removed"]:
+            sys.stderr.write(f"branch: {out['why']}\n")
+        print(json.dumps(out))
+        sys.exit(0)
+    if a.cmd == "remove" and a.base is None:
+        ap.error("remove takes BASE or --merged PR")
     if a.cmd != "sync" and (not REF.fullmatch(a.base) or a.base.startswith("-")):
         ap.error(f"{a.base} isn't a ref")
     if a.cmd == "sync":

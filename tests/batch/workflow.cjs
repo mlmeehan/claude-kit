@@ -106,6 +106,11 @@ const conforms = (v, s, at = '$') => {
 }
 // Every fake answer that breaks its step's schema, across all runs: a fake the tool would refuse tests nothing.
 const drift = []
+// Every error the fakes threw that no scenario asked for (o.throws): an unmocked label, a bad tag, a loop. The script's
+// step() turns a throw into a dead step, so without this list such a slip would pass as a step that died.
+const broken = []
+// A note a relay adds after the JSON on its line: no bracket in it, so the script drops it (jsonHead).
+const NOTE = ' Note: the command printed this.'
 
 function fakes(o) {
   const calls = [], prompts = {}, trace = []
@@ -116,16 +121,20 @@ function fakes(o) {
   // The panel's answers: each `answers r<k>` call takes the next list of o.answerSeq (none by default). An issue answered
   // there triages again with no question, unless o.askAgain holds it.
   const answerSeq = [...(o.answerSeq || [])], answeredOn = new Set()
-  const mainSeq = [...(o.mainSeq || [])], ciSeq = [...(o.ciSeq || [])], gateSeq = [...(o.gateSeq || [])], landSeq = [...(o.landSeq || [])], repairSeq = [...(o.repairSeq || [])], deaths = { ...(o.deaths || {}) }
+  const mainSeq = [...(o.mainSeq || [])], ciSeq = [...(o.ciSeq || [])], gateSeq = [...(o.gateSeq || [])], landSeq = [...(o.landSeq || [])], repairSeq = [...(o.repairSeq || [])], deaths = { ...(o.deaths || {}) }, throws = { ...(o.throws || {}) }
   // The PR step: each call takes the next of o.prSeq ('refused' or 'open'), then o.prAlways, else it opens.
   const prSeq = [...(o.prSeq || [])]
   // The integration branch's tip, which each step that pushes moves.
   let k = 1
   const tip = () => H(k)
   let lastMain = 'same' // what the last merge main met: a 'main conflict' step resolves it, or (blocked) can't
-  // Every answer, the overrides a scenario passes in included, is checked against opts.schema.
+  // Every answer, the overrides a scenario passes in included, is checked against opts.schema. o.trail: { label: text },
+  // text appended to the last line of that label's answer (its out), after the fake answered as it would, so its state
+  // stays as it is: a relay that added a note.
   const agent = async (prompt, opts) => {
-    const v = await answer(prompt, opts)
+    let v
+    try { v = await answer(prompt, opts) } catch (e) { if (!e.fake) broken.push(`${opts.label}: ${e.message}`); throw e }
+    if (o.trail && opts.label in o.trail && v && typeof v.out === 'string') v = { ...v, out: v.out + o.trail[opts.label] }
     if (v !== null && v !== undefined && opts.schema) {
       const bad = conforms(v, opts.schema)
       if (bad.length) drift.push(`${opts.label}: ${bad.join('; ')}`)
@@ -159,12 +168,14 @@ function fakes(o) {
     if (+tag[3] !== n) throw new Error(`${l}: tag issue ${tag[3]}`)
     const blocked = o.blocked || {}
     if (deaths[l] > 0) { deaths[l]--; return null }
+    // o.throws: { label: n }, the first n calls reject, as agent() does when structured output never validates.
+    if (throws[l] > 0) { throws[l]--; const e = new Error(`${l}: structured output failed validation five times`); e.fake = true; throw e }
     // o.raw: a step's answer as it is, whatever the label would answer.
     if (o.raw && l in o.raw) return o.raw[l]
     // A payload that doesn't match its sum, or has none, is what the script refuses: exit 65, a dead step.
     if (/^(ask |split |merge #|round$|jev (?!check$))/.test(l) && unsummed(l, prompt, o)) return { exit: 65, out: 'the base64 argument doesn\'t match its --sum' }
     if (l === 'batch id') return o.id === undefined ? { exit: 0, out: '2026-12-05-1' } : o.id
-    if (l === 'panel') return { exit: o.noPanel ? 1 : 0, out: 'http://localhost:8799' }
+    if (l === 'panel') return { exit: o.noPanel ? 1 : 0, out: 'http://127.0.0.1:8799' }
     if (l === 'round') return { exit: 0, out: 'recorded' }
     if (l.startsWith('answers r')) {
       if (o.answersDie) return null
@@ -316,6 +327,13 @@ function fakes(o) {
     }
     if (l === 'parents') return J({ closed: [100], left: [] })
     if (l === 'remove branch') return J({ removed: true, why: '' })
+    // batch-branch remove <branch> --merged <pr>, as its contract gives it: exit 0 and its JSON whether it removed or
+    // refused. It removes only for the round's own branch and PR (GitHub says it merged from that branch at its tip);
+    // o.keepMerged: it refuses anyway, saying this (a dirty worktree, a tip past the merged head).
+    if (l === 'remove merged') {
+      const ok = !o.keepMerged && /\nbatch-branch remove 1-batch-x --merged 9$/.test(prompt)
+      return J({ removed: ok, why: ok ? '' : o.keepMerged || "PR #9 didn't merge from 1-batch-x at its tip: left as it is" })
+    }
     if (l === 'report') return 'ok'
     throw new Error('unmocked agent ' + l)
   }
@@ -329,12 +347,14 @@ function fakes(o) {
 }
 
 const run = (o, args) => runRaw(o, { batch: '2026-12-05-1', parallel: 2, ...args })
-// runRaw: args exactly as the Workflow tool would hand them to the script.
+// runRaw: args exactly as the Workflow tool would hand them to the script. o.body: the script's body to run instead (a
+// mutant). logs: every line the script logged.
 async function runRaw(o, args) {
   const f = fakes(o)
-  const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'return (async () => {' + body + '})()')
-  const r = await fn(args, f.agent, f.parallel, f.pipeline, () => {}, () => {})
-  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen }
+  const logs = []
+  const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'return (async () => {' + (o.body || body) + '})()')
+  const r = await fn(args, f.agent, f.parallel, f.pipeline, () => {}, (m) => logs.push(String(m)))
+  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs }
 }
 
 let checks = 0, failures = 0
@@ -343,7 +363,7 @@ const has = (r, re) => re.test(r.reasons.join(' | '))
 const count2 = (calls, l) => calls.filter((c) => c === l).length
 
 ;(async () => {
-  let { r, calls, prompts, seen } = await run({}, { land: false })
+  let { r, calls, prompts, seen, logs } = await run({}, { land: false })
   check('a clean batch is clean, waiting on the owner', r.outcome === 'clean' && r.reasons.length === 0)
   check('with land off, nothing lands', !calls.includes('land'))
   check('the verdict is reported on the PR', calls.includes('report') && prompts.report.includes(`clean at ${H(1)}`))
@@ -534,7 +554,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   ;({ r, calls } = await run({ order: [1], stuck: 1 }))
   check('when nothing merges, the empty branch is removed and no PR opens', r.outcome === 'nothing' && calls.includes('remove branch') && !calls.includes('pr'))
   ;({ calls } = await run({}))
-  check('a branch with merges is not removed', !calls.includes('remove branch'))
+  check('a branch with merges is not removed as an empty one', !calls.includes('remove branch'))
 
   // Review fails closed.
   ;({ r, calls } = await run({ findings: true }))
@@ -942,6 +962,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
     { label: 'ci', cmd: 'batch-ci 9 --wait', model: 'haiku', n: 1, died: 2 },
     { label: 'round', cmd: /^batch-panel round --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2 },
     { label: 'answers r1', cmd: 'batch-panel answered --issues 2 4', model: 'haiku', o: { escalate: true }, n: 1, died: 2 },
+    { label: 'remove merged', cmd: 'batch-branch remove 1-batch-x --merged 9', model: 'haiku', n: 1, died: 1, no: 1, noOpt: { keepMerged: 'the worktree holds untracked files' }, noBy: 'a refusal' },
   ]
   // The command a prompt holds: the last line that is a batch command, alone on its line.
   const commandOf = (p) => { const own = p.split('\n').filter((x) => /^batch-[\w-]+( |$)/.test(x)); return own.length ? own[own.length - 1] : '' }
@@ -1010,7 +1031,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
     check(`the command role's guard passes every command step's line (${lines.size} lines; refused: ${off.join(', ') || 'none'}; scripts never run: ${unused.join(', ') || 'none'})`, lines.size > 20 && !off.length && !unused.length)
   }
   ;({ r, calls, prompts } = await run({}))
-  check('the steps that wait name the Bash timeout to pass', ['capacity #1', 'ci', 'integration branch', 'land'].every((l) => /in the foreground with a Bash timeout of 600000 ms/.test(prompts[l])))
+  check('the steps that wait name the Bash timeout to pass', ['capacity #1', 'ci', 'integration branch', 'land', 'remove merged'].every((l) => /in the foreground with a Bash timeout of 600000 ms/.test(prompts[l])))
   ;({ r, calls } = await run({ raw: { 'integration branch': J({ branch: '1-batch-x; rm -rf /', worktree: '/w', head: H(1) }) } }))
   check('an integration branch name that is no plain ref is a dead step: the round fails before any build', r.outcome === 'failed' && r.step === 'integration branch' && !calls.some((c) => c.startsWith('capacity')))
   check("the settings' worktree folder reaches the integration branch and each build", /--worktrees '\/wt'$/.test(prompts['integration branch']) && /own worktree, \/wt\/batch-2026-12-05-1-leaf-1, on local branch/.test(prompts['build #1']))
@@ -1119,7 +1140,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   {
     const os = require('os')
     const block = (/\/\/ --- schemas -+\n([\s\S]*?)\n\/\/ --- small concurrency helpers/.exec(src) || [])[1] || ''
-    const W = new Function(`${block}\nreturn { LAND, fits, landWord, holdWord, passedWord }`)()
+    const W = new Function(`${block}\nreturn { LAND, fits, landWord, holdWord, passedWord, jsonHead }`)()
     const landSrc = fs.readFileSync(path.join(plugin, 'bin', 'batch-land'), 'utf8')
     const header = landSrc.split('\n').slice(0, (landSrc.split('\n').findIndex((x) => !x.startsWith('#') && x.trim())) || 0)
     const rows = []
@@ -1171,18 +1192,19 @@ exit 0
     const causes = new Set()
     for (const [args, o, want] of lands) {
       const { exit, out } = landRun(args, o)
-      let v = null
-      try { v = JSON.parse(out.split('\n').pop()) } catch {}
+      // Read as the script reads it: jsonHead on the last line.
+      const v = W.jsonHead(out.split('\n').pop())
       const row = v && LANDS[v.cause]
       const asked = args.length === 2 && /^[0-9a-f]{40}$/.test(args[1])
       const why = !v ? `no JSON (${out.slice(-120)})` : !W.fits(v, W.LAND) ? 'off the LAND schema' : v.cause !== want ? `cause ${v.cause}` : v.exit !== exit ? `exit ${v.exit} printed, ${exit} returned`
         : !row || row[0] !== v.exit || row[1] !== v.next || !row[2].includes(v.merged) ? `not LANDS' ${v.cause}: ${v.exit} ${v.next} ${v.merged}`
           : (v.next === 'done') !== (v.merged === true) ? 'done and merged disagree'
-            : asked !== !!W.landWord(v, 9, sha) ? `landWord ${asked ? 'refuses' : 'takes'} it` : W.landWord(v, 12, sha) || W.landWord(v, 9, OTHER) ? 'landWord takes it for another PR or sha' : ''
+            : asked !== !!W.landWord(v, 9, sha, exit) ? `landWord ${asked ? 'refuses' : 'takes'} it` : W.landWord(v, 12, sha, exit) || W.landWord(v, 9, OTHER, exit) ? 'landWord takes it for another PR or sha'
+              : W.landWord(v, 9, sha, exit === 0 ? 8 : 0) ? 'landWord takes it relayed with another exit' : ''
       if (why) off.push(`${args.join(' ') || '(no args)'} ${want}: ${why}`)
       if (v) causes.add(v.cause)
     }
-    check(`real batch-land lines fit LAND, LANDS and landWord, done with merged (${lands.length} runs; ${off.join(' | ') || 'ok'})`, !off.length && causes.size === 12)
+    check(`real batch-land lines fit LAND, LANDS and landWord, done with merged, at the exit relayed (${lands.length} runs; ${off.join(' | ') || 'ok'})`, !off.length && causes.size === 12)
     const holds = [[{}, 'OPEN', ''], [{ v: { state: 'MERGED' } }, 'MERGED', ''], [{ v: { state: 'MERGED', headRefOid: OTHER } }, 'MERGED', OTHER], [{ v: { state: 'CLOSED' } }, 'CLOSED', '']]
     const hoff = []
     for (const [o, state, head] of holds) {
@@ -1195,6 +1217,226 @@ exit 0
     fs.rmSync(dir, { recursive: true, force: true })
   }
 
+  // A step whose agent() call rejects (structured output that never validated, an agent that kept stalling) is a dead
+  // step: logged, and the round still finishes, holds what it should and records itself.
+  ;({ r, calls, logs } = await run({ throws: { land: 1 } }))
+  check('a Land step that throws is a dead step: logged, held, checked with GitHub, and the round recorded', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1 && calls.includes('landed check') && r.recorded && logs.includes('land failed: land: structured output failed validation five times'))
+  ;({ r } = await run({ throws: { land: 1 }, mergeState: 'MERGED' }))
+  check('and one that merged before it threw is a merge', r.outcome === 'merged' && r.recorded)
+  ;({ r, calls, logs } = await run({ landAlways: 9, throws: { draft: 2 } }))
+  check("a hold that throws twice says don't merge it, and the round is recorded", r.outcome === 'escalated' && count2(calls, 'draft') === 2 && r.reasons.includes("the PR couldn't be turned back into a draft with auto-merge off: don't merge it") && r.recorded && logs.filter((x) => /^draft failed: /.test(x)).length === 2)
+  ;({ r, calls, logs } = await run({ ...boss, throws: { 'answers r1': 2 }, answerSeq: [[2]] }))
+  check('an answers read that throws is a dead read: logged, and the next read still joins what was answered', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,2,3]' && r.recorded && logs.some((x) => /^answers r1 failed: /.test(x)) && logs.some((x) => /^the panel's answers couldn't be read/.test(x)))
+  ;({ r, calls } = await run({ throws: { ledger: 2 } }))
+  check('a ledger that throws escalates, recorded', r.outcome === 'escalated' && has(r, /the ledger step died/) && count2(calls, 'ledger') === 2 && r.recorded)
+  ;({ r, calls } = await run({ landing: [42], throws: { 'hold 42': 2, report: 1 } }))
+  check('a held marker and a report that throw stop nothing', r.outcome === 'merged' && count2(calls, 'hold 42') === 2 && r.recorded)
+  ;({ r } = await run({ throws: { round: 2 } }))
+  check('a round record that throws twice gives the result, unrecorded', r.outcome === 'merged' && r.recorded === false)
+
+  // Reading a relayed line (jsonHead): one JSON object or array starting the last line, then nothing, or whitespace and
+  // a note with no bracket in it. Held three ways: a table, seeded random lines against a brute-force reference, and
+  // through the script itself with a note on each command step's answer.
+  const schemasOf = (text) => new Function(`${(/\/\/ --- schemas -+\n([\s\S]*?)\n\/\/ --- small concurrency helpers/.exec(text) || [])[1] || ''}\nreturn { jsonHead, landWord, prWord, SHA_RE }`)()
+  // headRef: the reference. No string handling of its own: JSON.parse on every prefix that ends in a closing bracket,
+  // the first that parses being where the value ends (a proper prefix of an object or array never parses).
+  const headRef = (line) => {
+    const s = String(line == null ? '' : line).trim()
+    if (s[0] !== '{' && s[0] !== '[') return null
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] !== '}' && s[i] !== ']') continue
+      let v
+      try { v = JSON.parse(s.slice(0, i + 1)) } catch { continue }
+      const tail = s.slice(i + 1)
+      return tail && (!/^\s/.test(tail) || /[[\]{}]/.test(tail)) ? null : v
+    }
+    return null
+  }
+  const ANS = { answered: [12, 15] }, AT = JSON.stringify(ANS)
+  const LV = { merged: true, next: 'done', cause: 'merged', exit: 0, held: false, reason: 'merged at abc', pr: 9, reviewed: 'a'.repeat(40), head: 'a'.repeat(40), base: 'main' }, LT = JSON.stringify(LV)
+  const HEADS = [
+    ['exact line', AT, ANS], ['the lens failure: a note after it', `${AT} Note: 2 of the 3 asked were answered.`, ANS], ['note after a tab', `${AT}\tdone`, ANS],
+    ['trailing spaces', `${AT}   `, ANS], ['trailing CR (CRLF output)', `${AT}\r`, ANS], ['leading spaces', `   ${AT}`, ANS], ['leading BOM', `\uFEFF${AT}`, ANS],
+    ['leading no-break space', `\u00A0${AT}`, ANS], ['land verdict, a note in parentheses', `${LT} (exit 0, merged)`, LV], ['land verdict, a plain note', `${LT} — the PR merged.`, LV],
+    ['text before: $ prompt', `$ ${AT}`, null], ['text before: out:', `out: ${AT}`, null], ['text before: a label', `answers: ${AT}`, null], ['inline code backticks', '`' + AT + '`', null],
+    ['a code fence on the line', '```json ' + AT, null], ['a lone code fence', '```', null], ['two values, adjacent', `${AT}{"answered":[1]}`, null], ['two values, spaced', `${AT} {"answered":[1]}`, null],
+    ['a correction holding JSON', `${AT} Correction: {"answered":[12]}`, null], ['a bracket in the note', `${AT} Note: see [1]`, null], ['a note glued on', `${AT}Note`, null],
+    ['a comma after the value', `${AT}, more`, null], ['an extra closing brace', `${AT}}`, null], ['a string holding }', '{"why":"a } in it","answered":[1]}', { why: 'a } in it', answered: [1] }],
+    ['a string holding } then a note', '{"why":"a } in it"} Note', { why: 'a } in it' }], ['an escaped quote then }', '{"why":"say \\"}\\" here"} x', { why: 'say "}" here' }],
+    ['a string ending in an escaped backslash', '{"p":"C:\\\\"} x', { p: 'C:\\' }], ['an escaped backslash, quote and brace', '{"p":"\\\\\\"}"} x', { p: '\\"}' }],
+    ['\\u escapes', '{"t":"\\u007d\\u0022"} n', { t: '}"' }], ['non-ASCII', '{"why":"conflit résolu ✓ 😀 }"} n', { why: 'conflit résolu ✓ 😀 }' }], ['U+2028 in a string', '{"t":"a\u2028b"}', { t: 'a\u2028b' }],
+    ['nested', '{"a":{"b":[{"c":[[]]}]}} n', { a: { b: [{ c: [[]] }] } }], ['500 deep', '['.repeat(500) + ']'.repeat(500) + ' n', JSON.parse('['.repeat(500) + ']'.repeat(500))],
+    ['a top-level array', '[1,2] n', [1, 2]], ['a top-level number', '42 Note', null], ['a top-level string', '"x" Note', null], ['true', 'true', null], ['null', 'null', null],
+    ['cut short', '{"answered":[12,15', null], ['cut short in a string', '{"why":"half', null], ['mismatched brackets', '{"a":[1}', null], ['a mismatched closer', '{"a":1] n', null],
+    ['a trailing comma', '{"a":1,} n', null], ['single quotes', "{'a':1} n", null], ['NaN', '{"a":NaN} n', null], ['a raw tab in a string', '{"a":"x\ty"}', null],
+    ['empty', '', null], ['only spaces', '   ', null], ['undefined', undefined, null], ['a duplicate key (the last wins)', '{"merged":false,"merged":true}', { merged: true }],
+    ['__proto__ stays an own key', '{"__proto__":{"x":1}} n', JSON.parse('{"__proto__":{"x":1}}')],
+  ]
+  // headFails: how a reader parts from the table and from the reference on seeded random lines, as a list of messages.
+  const same2 = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const headFails = (reader, n = 20000) => {
+    const out = []
+    for (const [name, line, want] of HEADS) {
+      let got
+      try { got = reader(line) } catch (e) { got = `threw ${e.message}` }
+      if (!same2(got, want) || !same2(headRef(line), want)) out.push(`${name}: ${JSON.stringify(got)}`)
+    }
+    let seed = 20261210
+    const rnd = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % k }
+    const CH = ['a', ' ', '"', '\\', '}', '{', '[', ']', ',', ':', 'é', '😀', '\u2028', '\n', '\t', 'u', '0']
+    const rstr = () => Array.from({ length: rnd(8) }, () => CH[rnd(CH.length)]).join('')
+    const rval = (d) => {
+      const k = rnd(d > 3 ? 4 : 7)
+      if (k === 0) return rnd(1000) - 500
+      if (k === 1) return rstr()
+      if (k === 2) return [true, false, null][rnd(3)]
+      if (k === 3) return rnd(2) ? 1.5e-3 : -0
+      if (k === 4) return Array.from({ length: rnd(4) }, () => rval(d + 1))
+      return Object.fromEntries(Array.from({ length: rnd(4) }, () => [rstr(), rval(d + 1)]))
+    }
+    const TAILS = ['', ' ', NOTE, ' Note: {"x":1}', '{}', ' [1]', 'x', '\t(ok)', ' }', ',', ' "q"']
+    const LEADS = ['', ' ', '\uFEFF', '$ ', 'x', '`']
+    let took = 0
+    for (let t = 0; t < n && out.length < 5; t++) {
+      const at = seed
+      const v = rnd(2) ? Object.fromEntries(Array.from({ length: rnd(4) }, () => [rstr(), rval(1)])) : Array.from({ length: rnd(4) }, () => rval(1))
+      let line = LEADS[rnd(LEADS.length)] + JSON.stringify(v) + TAILS[rnd(TAILS.length)]
+      if (rnd(10) === 0) line = line.slice(0, rnd(line.length + 1))
+      if (rnd(10) === 0) { const i = rnd(line.length + 1); line = line.slice(0, i) + CH[rnd(CH.length)] + line.slice(i) }
+      let got
+      try { got = reader(line) } catch (e) { got = `threw ${e.message}` }
+      const want = headRef(line)
+      if (want !== null) took++
+      if (!same2(got, want)) out.push(`seed ${at}: ${JSON.stringify(line)} gave ${JSON.stringify(got)}, the reference ${JSON.stringify(want)}`)
+    }
+    if (n && took < n / 10) out.push(`only ${took} of ${n} random lines were taken: the generator lost its spread`)
+    return out
+  }
+  const SW = schemasOf(src)
+  const headOff = headFails(SW.jsonHead)
+  check(`jsonHead takes what the table says, and agrees with the reference on 20,000 seeded random lines (${HEADS.length} rows; ${headOff.join(' | ') || 'ok'})`, !headOff.length)
+  {
+    let tails = []
+    SW.jsonHead(`${AT}${NOTE}`, (t) => tails.push(t))
+    SW.jsonHead(AT, (t) => tails.push(t))
+    SW.jsonHead(`${AT} [1]`, (t) => tails.push(t))
+    check('it says when it dropped a note, and only then', JSON.stringify(tails) === JSON.stringify([NOTE]))
+  }
+  check("prWord reads gh's JSON with a note after it, over several lines too, and nothing before it", !!SW.prWord(`{"number":9,"state":"MERGED","headRefOid":"${H(1)}","baseRefName":"main"}${NOTE}`, 9) &&
+    !!SW.prWord(`{\n  "number": 9,\n  "state": "OPEN",\n  "headRefOid": "${H(1)}",\n  "baseRefName": "main"\n}\n`, 9) && !SW.prWord(`state: {"number":9,"state":"MERGED","headRefOid":"${H(1)}","baseRefName":"main"}`, 9))
+
+  // Through the script: a note after any command step's JSON (or its id, or a hold's line) changes nothing, not even
+  // the number of calls, and the lenient read is logged. The owner check alone is strict: exit 0 with any text is
+  // unchecked.
+  const JSON_STEPS = new Set(['settings', 'landing', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'landed check'])
+  const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev')
+  {
+    const off = [], logged = new Set(), jsonLabels = new Set(), tried = new Set()
+    const sig = (x) => JSON.stringify([x.r.outcome, x.r.merged, x.r.reasons, x.r.cleanup, x.r.answers_unread, x.calls])
+    for (const [o, args] of [[{}, {}], [{ ...boss, answerSeq: [[2]] }, {}], [{ landSeq: [4, 0], landing: [42], findings: true }, {}], [{ deaths: { land: 1 }, mergeState: 'MERGED' }, {}],
+      [{}, { issues: [100] }], [{ parts: { 1: ['a', 'b'] }, conflict: 2 }, {}], [{ order: [1], stuck: 1 }, {}], [{ landAlways: 9 }, {}], [{}, { land: false }], [{ mainSeq: ['conflict'], ciSeq: ['pending', 'pass'] }, {}]]) {
+      const base = await run(o, args)
+      const labels = [...new Set(base.seen.filter((x) => x.opts.agentType === 'batch:batch-command').map((x) => x.label))].filter((l) => l !== 'owner check')
+      for (const l of labels) {
+        tried.add(kindOf(l))
+        const noted = await run({ ...o, trail: { [l]: NOTE } }, args)
+        if (sig(noted) !== sig(base)) off.push(`${l} in ${JSON.stringify(o)}: ${noted.r.outcome}, ${noted.calls.length} calls, not ${base.r.outcome}, ${base.calls.length}`)
+        if (JSON_STEPS.has(kindOf(l))) jsonLabels.add(l)
+        if (noted.logs.includes(`relay for ${l} carried extra text`)) logged.add(l)
+      }
+    }
+    const missed = [...JSON_STEPS].filter((k) => !tried.has(k))
+    // In some scenario a step is dead (a scenario's deaths): each JSON step's note is logged in at least one other.
+    const unlogged = [...jsonLabels].filter((l) => !logged.has(l))
+    const stray = [...logged].filter((l) => !jsonLabels.has(l))
+    check(`a note after any command step's answer changes nothing, calls included (${tried.size} kinds of step; ${off.slice(0, 3).join(' | ') || 'ok'}; never tried: ${missed.join(', ') || 'none'})`, !off.length && !missed.length)
+    check(`and each JSON read that dropped a note says so, and no other step (${[...unlogged, ...stray.map((l) => `${l} (not JSON)`)].join(', ') || 'ok'})`, !unlogged.length && !stray.length)
+  }
+  ;({ r, calls } = await run({ trail: { 'owner check': NOTE } }))
+  check('the owner check stays strict: exit 0 with a note is unchecked, a draft, no land', r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land'))
+  ;({ r, calls } = await run({ ...boss, answerSeq: [[2]], trail: { 'answers r1': ' Note: see [1]' } }))
+  check('a note with a bracket in it is no answer: a dead read, asked again, and nothing joins on it', count2(calls, 'answers r1') === 2 && calls.includes('answers r2') && JSON.stringify(r.merged) === '[1,3]')
+  ;({ r, calls } = await run({ raw: { settings: { exit: 0, out: `${JSON.stringify({ jev: true, gate: 'make check', worktrees: '/wt', problems: [] })}\nNote: the settings are fine.` } } }))
+  check('a note on a line of its own is no answer: the last line is the contract', r.outcome === 'failed' && r.step === 'settings' && count2(calls, 'settings') === 2)
+  ;({ r, logs } = await run({ id: { exit: 0, out: '2026-12-05-1 Note: claimed.' } }))
+  check('a batch id with a note after it is the id, and the note logged', r.batch === '2026-12-05-1' && r.outcome === 'merged' && logs.includes('relay for batch id carried extra text'))
+  ;({ r } = await run({ id: { exit: 0, out: '2026-12-05-1x' } }))
+  check('an id glued to more is no id', r.outcome === 'failed' && r.step === 'batch id')
+  ;({ r, logs } = await run({}))
+  check('a clean relay logs no extra text', !logs.some((x) => /carried extra text/.test(x)))
+
+  // A land verdict is checked against itself and the exit relayed: a forged or garbled one is no answer, so the PR is
+  // held and GitHub asked, and nothing that follows a merge runs.
+  const verdict = (relayExit, over) => ({ exit: relayExit, out: `log line\n${JSON.stringify({ merged: true, next: 'done', cause: 'merged', exit: 0, held: false, reason: 'merged', pr: 9, reviewed: H(1), head: H(1), base: 'main', ...over })}` })
+  for (const [why, x] of [
+    ['exit 8 claiming a merge', verdict(8, { cause: 'check-failed', exit: 8, held: true, reason: 'check failed', head: null, base: 'not-main' })],
+    ['a merge printed with exit 0, relayed as exit 8', verdict(8, {})],
+    ['a merge at a head that is not the reviewed one', verdict(0, { head: OTHER })],
+    ['merged-unreviewed at the reviewed head', verdict(11, { cause: 'merged-unreviewed', exit: 11 })],
+    ['merged-unreviewed at no full sha', verdict(11, { cause: 'merged-unreviewed', exit: 11, head: 'abc1234' })],
+    ['a merge with exit 11', verdict(11, { exit: 11 })],
+    ['a stop with merged true', verdict(9, { cause: 'blocked', exit: 9, next: 'stop' })],
+  ]) {
+    ;({ r, calls } = await run({ landSeq: [x] }))
+    check(`a land verdict that disagrees (${why}) is no answer: held, read, not merged`, r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1 && calls.includes('landed check') && !calls.includes('parents') && !calls.includes('remove merged'))
+  }
+  ;({ r } = await run({ landSeq: [verdict(0, {})] }))
+  check('the same verdict, true, is a merge', r.outcome === 'merged' && r.merged_unreviewed === null)
+
+  // Mutants: the reader and the land check with one rule taken out, each patched into the script's own text. Each must
+  // be told apart by the checks above, from the table and through a run, or those checks hold nothing.
+  {
+    const settingsRun = (b, problems, trail) => run({ body: b, settings: { problems }, trail: { settings: trail } }).then((x) => JSON.stringify(x.r.reasons))
+    const MUTANTS = [
+      ['whole-line parse', "  if (s[0] !== '{' && s[0] !== '[') return null\n  let depth", "  try { return JSON.parse(s) } catch { return null }\n  let depth",
+        async (b) => (await run({ body: b })).r.outcome === 'merged' && (await run({ body: b, trail: { settings: NOTE } })).r.outcome === 'merged'],
+      ['no string state', `    if (c === '"') str = true\n`, `    if (false) str = true\n`, async (b) => (await settingsRun(b, ['a } in it'], NOTE)) === '["a } in it"]'],
+      ['no escape handling', `if (str) { if (c === '\\\\') i++; else if (c === '"') str = false; continue }`, `if (str) { if (c === '"') str = false; continue }`, async (b) => (await settingsRun(b, ['say "}" here'], NOTE)) === '["say \\"}\\" here"]'],
+      ['any tail accepted', '      if (tail && (!/^\\s/.test(tail) || /[[\\]{}]/.test(tail))) return null\n', '', async (b) => (await settingsRun(b, ['x'], ' Correction: {"problems":[]}')) === '["the settings step died"]'],
+      ['landWord without the relayed exit', '  if (!v || v.pr !== pr || v.reviewed !== sha || v.exit !== exit) return null', '  if (!v || v.pr !== pr || v.reviewed !== sha) return null',
+        async (b) => (await run({ body: b, landSeq: [verdict(8, {})] })).r.outcome === 'escalated'],
+      ['remove merged without --merged', 'batch-branch remove ${setup.branch} --merged ${ship.pr}', 'batch-branch remove ${setup.branch} ${BASE}', async (b) => !(await run({ body: b })).r.cleanup],
+    ]
+    for (const [name, from, to, holds] of MUTANTS) {
+      const mutant = body.replace(from, to)
+      const applied = mutant !== body && body.split(from).length === 2
+      const tableKills = /jsonHead|string|escape|tail|whole/.test(name) ? headFails(schemasOf(mutant).jsonHead, 2000).length > 0 : true
+      const realHolds = await holds(body)
+      const mutantHolds = await holds(mutant)
+      check(`the mutant "${name}" is patched in, and killed (${applied ? '' : 'not applied; '}table ${tableKills ? 'kills' : 'misses'} it; the run ${realHolds ? 'holds' : 'fails'} on the script and ${mutantHolds ? 'holds' : 'fails'} on the mutant)`, applied && tableKills && realHolds && !mutantHolds)
+    }
+  }
+
+  // A dead answers read is reported: logged, and the issues whose answers went unread named in the result and the
+  // round record, never among its reasons (which would hold the PR as a draft).
+  ;({ r, calls, logs, prompts } = await run({ ...boss, deaths: { 'answers r1': 2 }, answerSeq: [[2]] }))
+  check('a dead first read logs that the waiting issues are asked again once the builds start', logs.includes("the panel's answers couldn't be read (the answers step died): #2 #4 stay out for now: they are asked again once the builds start"))
+  check('and the next read still joins what was answered, clearing the unread', JSON.stringify(r.merged) === '[1,2,3]' && calls.includes('answers r2') && JSON.stringify(r.answers_unread) === '[]' && JSON.stringify(JSON.parse(b64(prompts.round)).answers_unread) === '[]')
+  ;({ r, calls, logs, prompts } = await run({ ...boss, order: [2], deaths: { 'answers r1': 2 } }))
+  check('a round of only questions whose read died records the unread, not as a reason', r.outcome === 'nothing' && JSON.stringify(r.answers_unread) === '[2]' && JSON.stringify(JSON.parse(b64(prompts.round)).answers_unread) === '[2]' && JSON.parse(b64(prompts.round)).reasons.length === 0 && logs.some((x) => /^the panel's answers couldn't be read .*: #2 stay out for now/.test(x)))
+  ;({ r, calls, logs } = await run({ ...boss, answerSeq: [[]] }))
+  check('a read that works, with nobody answered, logs nothing of it and records nothing', !logs.some((x) => /answers couldn't be read/.test(x)) && JSON.stringify(r.answers_unread) === '[]' && calls.includes('answers r2'))
+  ;({ r, calls, logs, prompts } = await run({ ...boss, answerSeq: [[]], deaths: { 'answers r2': 2 } }))
+  check('a dead read in the build loop logs that they join a later round, and asks no more', logs.includes("the panel's answers couldn't be read (the answers step died): #2 #4 stay out of this round: they join a later round") && !calls.includes('answers r3') && count2(calls, 'answers r2') === 2)
+  check('its issues are in the result and the round record, and the PR still lands', JSON.stringify(r.answers_unread) === '[2,4]' && JSON.stringify(JSON.parse(b64(prompts.round)).answers_unread) === '[2,4]' && r.outcome === 'merged' && !r.reasons.length && !r.draft)
+
+  // After a land that merged at the reviewed head, the integration worktree and branch go, by batch-branch remove
+  // --merged <pr>; a refusal or a dead step is cleanup's, and the round record's.
+  ;({ r, calls, prompts } = await run({}))
+  check('a clean land removes the merged worktree once, after the parents, waiting, by its PR', count2(calls, 'remove merged') === 1 && calls.indexOf('remove merged') > calls.indexOf('parents') && /\nbatch-branch remove 1-batch-x --merged 9$/.test(prompts['remove merged']) && /Bash timeout of 600000 ms/.test(prompts['remove merged']) && r.cleanup === '')
+  for (const [why, o, args] of [['merged at a head that was not reviewed', { landAlways: 11 }, {}], ['a stop', { landAlways: 9 }, {}], ['land off', {}, { land: false }], ['a dead Land step whose PR merged at another head', { deaths: { land: 1 }, mergeState: { state: 'MERGED', head: OTHER } }, {}], ['nothing merged', { order: [1], stuck: 1 }, {}]]) {
+    ;({ calls } = await run(o, args))
+    check(`no merged worktree is removed after ${why}`, !calls.includes('remove merged'))
+  }
+  ;({ r, calls } = await run({ deaths: { land: 1 }, mergeState: 'MERGED' }))
+  check('a dead Land step whose PR merged at the reviewed head removes it too', count2(calls, 'remove merged') === 1 && r.cleanup === 'the PR merged, but the Land step said the step died')
+  ;({ r, prompts } = await run({ keepMerged: 'the worktree holds untracked files' }))
+  check('a refusal is cleanup, and on the round record, and the round still merged', r.outcome === 'merged' && /^the integration worktree and branch 1-batch-x stay: the worktree holds untracked files; remove them by hand/.test(r.cleanup) && JSON.parse(b64(prompts.round)).reasons.some((x) => /stay: the worktree holds untracked files/.test(x)))
+  ;({ r } = await run({ deaths: { 'remove merged': 1 } }))
+  check('a dead remove step is cleanup too, not tried again', /stay: the remove merged step died/.test(r.cleanup))
+  ;({ r } = await run({ deaths: { land: 1 }, mergeState: 'MERGED', keepMerged: 'a tip past the merged head' }))
+  check("a refusal after a merge the merge check found keeps the check's word beside it", /^the PR merged, but the Land step said the step died; the integration worktree and branch 1-batch-x stay: a tip past the merged head/.test(r.cleanup))
+
   // 65, the scripts' exit for a payload that doesn't match its sum, is no step's answer: such a step is dead.
   check('no command step takes exit 65 as an answer', ![...src.matchAll(/exits: \[([^\]]*)\]/g)].some((m) => /\b65\b/.test(m[1])))
 
@@ -1205,6 +1447,7 @@ exit 0
     !conforms({ ok: true, s: 'a', h: 'a'.repeat(40), n: [1] }, probe).length && conforms({ ok: 'yes', s: 'b', h: 'head', n: [1.5] }, probe).length === 4 &&
     conforms({ s: 'a', h: 'a'.repeat(40), n: [] }, probe).length === 1 && conforms({}, { type: 'object', additionalProperties: false }).length === 1)
 
+  check(`no fake threw what no scenario asked for: an unmocked step, a bad tag, a loop (${[...new Set(broken)].slice(0, 4).join(' | ') || 'none'})`, !broken.length)
   console.log(`test_batch_workflow: ${checks} checks, ${failures} failures`)
   process.exit(failures ? 1 : 0)
 })().catch((e) => { console.error(`test_batch_workflow: FAIL the run stopped: ${e.message}`); process.exit(1) })

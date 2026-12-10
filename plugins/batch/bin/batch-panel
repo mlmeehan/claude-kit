@@ -28,15 +28,21 @@ the JSON on stdin. Exits 1 on JSON they refuse, 2 on usage, 65 when B64 doesn't 
 State is panel.json in the project's state folder (lib/common.py), which batch-scope reads: an issue with
 an unanswered question, or one the owner skipped, isn't built. An answer goes into its issue's Decided section.
 
-The server listens on 127.0.0.1 only, on BATCH_PANEL_PORT (.claude/batch.env): each project its own. It answers only requests addressed to it by that
-name, and changes something only for a request from its own page carrying the token it put there, so no web page the
-owner visits can answer for them. Uses batch-gh (BATCH_GH overrides it, for tests).
+The server listens on 127.0.0.1 only, on BATCH_PANEL_PORT (.claude/batch.env): each project its own. Its address is
+http://127.0.0.1:<port>, never localhost, which may name ::1 first, where another program can listen on the same port.
+It answers only requests addressed to it by that name (or localhost:<port>, for an old bookmark), and changes something
+only for a request from its own page carrying the token it put there, so no web page the owner visits can answer for
+them. The page's project name and remote are escaped into it, and its Content-Security-Policy runs only the page's own
+script. `up` stops an older panel on the port, and nothing else: whatever else answers there, it leaves running and
+exits 1. Uses batch-gh (BATCH_GH overrides it, for tests).
 """
 import argparse
 import contextlib
 import datetime
 import fcntl
 import hashlib
+import html
+import http.client
 import http.server
 import json
 import os
@@ -46,6 +52,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -55,6 +62,8 @@ from common import BATCH_BRANCH, GH, PROJECT, STATE, setting, BIN, LIB, ROOT, pa
 HERE = Path(__file__).resolve().parent
 DIR = STATE
 PORT = int(setting("BATCH_PANEL_PORT", "8790"))
+# The page's address: the IPv4 loopback the server binds, never localhost, which may resolve to ::1 first.
+ADDRESS = f"http://127.0.0.1:{PORT}"
 # Whether `up` opens the page in the owner's browser when it starts the server: 1 or 0.
 OPEN = setting("BATCH_PANEL_OPEN", "1") != "0"
 CLOSE = "Close the issue"
@@ -74,6 +83,19 @@ def repo_url():
 
 
 REPO_URL = repo_url()
+
+
+def js(v):
+    """v as a JavaScript value inside the page's <script>: JSON, with nothing that can end the script or open a tag."""
+    # json.dumps writes U+2028 and U+2029 (and all but ASCII) as \u escapes already.
+    return json.dumps(v).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def page(nonce):
+    """The panel's page, its placeholders filled in one pass, so a value holding a placeholder's name stays as it is."""
+    fill = {"__NONCE__": nonce, "__PROJECT__": html.escape(PROJECT), "__PROJECT_JS__": js(PROJECT), "__TOKEN__": js(TOKEN), "__REPO__": js(REPO_URL)}
+    pat = re.compile("|".join(re.escape(k) for k in sorted(fill, key=len, reverse=True)))
+    return pat.sub(lambda m: fill[m.group(0)], (LIB / "panel.html").read_text())
 
 
 def now():
@@ -371,10 +393,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def send(self, code, body, kind="application/json"):
+    def send(self, code, body, kind="application/json", csp="default-src 'none'; frame-ancestors 'none'"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", kind)
+        self.send_header("Content-Security-Policy", csp)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Frame-Options", "DENY")
@@ -383,14 +406,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def names(self):
+        # localhost too: a page bookmarked before the address was 127.0.0.1 still works.
         return [f"{h}:{self.server.server_address[1]}" for h in ("127.0.0.1", "localhost")]
 
     def do_GET(self):
         if self.headers.get("Host") not in self.names():
             return self.send(403, {"error": "not this address"})
         if self.path == "/":
-            page = (LIB / "panel.html").read_text().replace("__TOKEN__", TOKEN).replace("__PROJECT__", PROJECT).replace("__REPO__", REPO_URL)
-            return self.send(200, page.encode(), "text/html; charset=utf-8")
+            # Only the page's own <style> and <script>, by a nonce new on each load, and fetches to this server.
+            nonce = secrets.token_urlsafe(16)
+            csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; "
+                   "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            return self.send(200, page(nonce).encode(), "text/html; charset=utf-8", csp)
         if self.path == "/api/state":
             return self.send(200, view())
         if self.path == "/api/version":
@@ -430,30 +457,55 @@ def serve():
 
 
 def running():
+    """What answers on the port: None when nothing does, else its /api/version, {} when that isn't a JSON object."""
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/version", timeout=3) as r:
-            return json.loads(r.read())
-    except (OSError, ValueError):
+        with urllib.request.urlopen(f"{ADDRESS}/api/version", timeout=3) as r:
+            v = json.loads(r.read(100_000))
+    except (urllib.error.HTTPError, http.client.HTTPException, ValueError):
+        return {}
+    except OSError:
         return None
+    return v if isinstance(v, dict) else {}
+
+
+def panel_pid(v):
+    """The pid of the batch panel that answered /api/version with v; None when what answered can't be shown to be one.
+    A panel says {"version", "pid"}, and that pid's command is this script's `serve`, whichever code started it."""
+    pid = v.get("pid")
+    if type(pid) is not int or pid <= 1 or not isinstance(v.get("version"), str):
+        return None
+    try:
+        out = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return pid if out.returncode == 0 and re.search(r"(^|/)batch-panel serve$", out.stdout.strip()) else None
 
 
 def up(goal):
     with state() as s:
         s["goal"] = goal
     v = running()
-    if v and v.get("version") != VERSION:
-        os.kill(int(v["pid"]), 15)
+    # A panel of this code is kept as it is; anything else is stopped only once it is shown to be an older panel.
+    if v is not None and v.get("version") != VERSION:
+        pid = panel_pid(v)
+        if not pid:
+            sys.exit(f"panel: another program, not a batch panel, answers on port {PORT}: it is left running. Give this "
+                     "project a free BATCH_PANEL_PORT in .claude/batch.env")
+        try:
+            os.kill(pid, 15)
+        except OSError as e:
+            sys.exit(f"panel: the older panel on port {PORT} (pid {pid}) can't be stopped: {e}")
         for _ in range(50):
-            if not running():
+            if running() is None:
                 break
             time.sleep(0.1)
         v = None
-    if not v:
+    if v is None:
         with open(DIR / "panel.log", "a") as log:
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=ROOT)
         for _ in range(50):
             time.sleep(0.1)
-            if running():
+            if running() is not None:
                 break
         else:
             sys.exit(f"panel: the server didn't start: see {DIR}/panel.log")
@@ -461,8 +513,8 @@ def up(goal):
             # Only on a fresh start, so a round doesn't open another tab on a page the owner already has.
             opener = "open" if sys.platform == "darwin" else "xdg-open"
             with contextlib.suppress(OSError):
-                subprocess.Popen([opener, f"http://localhost:{PORT}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    print(f"http://localhost:{PORT}")
+                subprocess.Popen([opener, ADDRESS], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print(ADDRESS)
 
 
 def json_in(b64, total):

@@ -82,7 +82,7 @@ A batch run makes thousands of GitHub calls: the scope, briefs, the panel's read
 
 ## Starting a run
 
-Run `/batch:batch 48`, or `/batch:batch #48, 50`, to name issues; with no argument it takes the queue. Each uses the defaults below. As soon as the run starts, the owner's session tells the owner the panel's address, `http://localhost:<BATCH_PANEL_PORT>`. For any other setting, give `args` as an object, or as JSON after the command. Words and keys the workflow doesn't know are refused before any agent starts.
+Run `/batch:batch 48`, or `/batch:batch #48, 50`, to name issues; with no argument it takes the queue. Each uses the defaults below. As soon as the run starts, the owner's session tells the owner the panel's address, `http://127.0.0.1:<BATCH_PANEL_PORT>`. For any other setting, give `args` as an object, or as JSON after the command. Words and keys the workflow doesn't know are refused before any agent starts.
 
 The object's keys, all optional:
 
@@ -98,7 +98,7 @@ The object's keys, all optional:
 
 A run goes on, a round at a time, until every issue it was given is closed or waits on the owner. Each round is one workflow run with its own batch id, branch and PR, which keeps a review to ten issues. The owner's session runs the loop; when a round ends:
 
-1. With telemetry on, send the [telemetry](#telemetry) records. Tell the owner the round's verdict in a line or two. After a merge, remove the integration worktree ([After the run](#after-the-run)); for a PR that waits on the owner, delete its worktree's build output. Put each of `unasked` on the panel: `batch-panel ask --issue <n>` with `{"title", "batch", "questions"}` on stdin, as in [Panel](#panel).
+1. With telemetry on, send the [telemetry](#telemetry) records. Tell the owner the round's verdict in a line or two. A round that landed at the reviewed head removed its integration worktree and local branch itself ([Merged branch](#merged-branch)); when the result's `cleanup` says they stay, or for a PR the owner merged later, remove them as in [After the run](#after-the-run). For a PR that waits on the owner, delete its worktree's build output. Put each of `unasked` on the panel: `batch-panel ask --issue <n>` with `{"title", "batch", "questions"}` on stdin, as in [Panel](#panel).
 2. A `failed` round starts no other: say why and stop.
 3. Run the command in the result's `next`, `batch-next --args '<next_args>'`, and do what it prints:
    - `run`: start `/batch:batch` again with its `args`, unchanged.
@@ -113,7 +113,7 @@ How a round starts, and why a run ends:
 
 ## Panel
 
-A page at `http://localhost:<BATCH_PANEL_PORT>` (8790 unless the settings name another; give each project its own), on this computer only, shows the run's issues, what is being worked on, and what waits on the owner. `batch-panel` serves it, the round's `batch-panel up` starts it and opens it in the browser when it wasn't already running (`BATCH_PANEL_OPEN=0` in `.claude/batch.env` only prints its address), and it stays up after the run (its log is `panel.log` in the project's state folder, `~/.local/state/batch/<project>/`). Its steps are command steps ([Command](#command)). `batch-panel ask`, `decided` and `round` take their JSON (an issue's title, questions, answers, a round's reasons) as `--b64 '<base64>' --sum <bytes>:<crc32>`, the UTF-8 JSON in standard base64 and its length and CRC-32, never as plain text: `batch-panel ask --issue 12 --b64 'eyJ0aXRsZSI6...' --sum 214:9c0e51a7`. The script checks the sum first: exit 65 when it doesn't match, or is missing, and nothing changes. Base64 has no space, hyphen, dot, colon or underscore, so an issue's words can't trip the guard or slip a command past it, and the call stays one plain command, which a session isolated in a worktree allows. `ask` takes `{"title", "batch", "questions", "answers"}`: it puts the questions on the panel and saves the Decider's answers on the issue in one call (either list may be empty, not both), and prints `{"asked", "saved", "unsaved"}`; `decided` takes `{"answers": [...]}` alone, and `round` the round's record. With no `--b64`, each reads its JSON on stdin, with no sum: the owner's own way, and the session's.
+A page at `http://127.0.0.1:<BATCH_PANEL_PORT>` (8790 unless the settings name another; give each project its own), on this computer only, shows the run's issues, what is being worked on, and what waits on the owner. `batch-panel` serves it, the round's `batch-panel up` starts it and opens it in the browser when it wasn't already running; it stops an older panel on the port, and nothing else: when another program answers there, `up` exits 1 and leaves it running (`BATCH_PANEL_OPEN=0` in `.claude/batch.env` only prints its address), and it stays up after the run (its log is `panel.log` in the project's state folder, `~/.local/state/batch/<project>/`). Its steps are command steps ([Command](#command)). `batch-panel ask`, `decided` and `round` take their JSON (an issue's title, questions, answers, a round's reasons) as `--b64 '<base64>' --sum <bytes>:<crc32>`, the UTF-8 JSON in standard base64 and its length and CRC-32, never as plain text: `batch-panel ask --issue 12 --b64 'eyJ0aXRsZSI6...' --sum 214:9c0e51a7`. The script checks the sum first: exit 65 when it doesn't match, or is missing, and nothing changes. Base64 has no space, hyphen, dot, colon or underscore, so an issue's words can't trip the guard or slip a command past it, and the call stays one plain command, which a session isolated in a worktree allows. `ask` takes `{"title", "batch", "questions", "answers"}`: it puts the questions on the panel and saves the Decider's answers on the issue in one call (either list may be empty, not both), and prints `{"asked", "saved", "unsaved"}`; `decided` takes `{"answers": [...]}` alone, and `round` the round's record. With no `--b64`, each reads its JSON on stdin, with no sum: the owner's own way, and the session's.
 
 - **Questions** are a decision that is the owner's, information an issue lacks, a task only the owner can do, an issue with nothing to build, or one stuck twice. They are there as soon as the issue's triage ends.
 - **An answer** goes into its issue's `## Decided` section, dated, under the question's id, and can be changed on the page until its issue builds. Once every question on an issue is answered, the issue joins the round if that round hasn't started its review, and otherwise the next round. Either way, its triage reads the answers there ([Owner questions](#owner-questions)).
@@ -127,10 +127,12 @@ A page at `http://localhost:<BATCH_PANEL_PORT>` (8790 unless the settings name a
 Every step that is only a command runs as `batch:batch-command`. The prompt gives the command whole; the script built it and reads what it prints.
 
 - Run exactly that one command, its arguments unchanged, as one Bash call. Add nothing to it: no `; echo $?`, no `2>&1`, no pipe, redirection or second command. The Bash tool reports the exit code, and the guard refuses anything else.
-- When the prompt names a Bash timeout (a command that waits: `batch-capacity --wait`, `batch-branch setup`, `batch-ci --wait`, `batch-land`), run it in the foreground with that timeout.
+- When the prompt names a Bash timeout (a command that waits: `batch-capacity --wait`, `batch-branch setup`, `batch-branch remove --merged`, `batch-ci --wait`, `batch-land`), run it in the foreground with that timeout.
 - Copy a base64 argument (`--b64`, `--state-b64`) and the `--sum` after it character for character: the script checks one against the other and exits 65, doing nothing, when a character differs. That exit is returned like any other.
 - Run it once. Never retry it, fix what it reports, or run another command to check it: the script decides what an exit means, and asks again when it should.
-- Return its exit code as `exit`, and as `out` the last line it printed, exactly as printed (for a script that prints JSON, that line is the JSON), or everything it printed when the prompt asks for all of it.
+- Return its exit code as `exit`, and as `out` the last line it printed, exactly as printed (for a script that prints JSON, that line is the JSON), or everything it printed when the prompt asks for all of it. `out` is that and nothing else: no note, no second line, no code fence. Anything you want to say, leave out.
+
+How the script reads it: the JSON a script prints must start the last line; a note after it on that line, with no bracket in it, is dropped and logged ("relay for <label> carried extra text"). Text before the JSON, a second value, text glued on, a bracket in the note, or a note on a line of its own is a dead step. A step whose agent fails outright (output that never validated, an agent that kept stalling) is a dead step too, logged as "<label> failed: <why>".
 
 ## Triage
 
@@ -171,6 +173,8 @@ Anything else **escalates**: the question, up to four options, your recommendati
 An issue with a question for the owner waits; the rest of the round builds. It holds no place and no files meanwhile.
 
 **Answered in time, it joins this round.** The round asks the panel (`batch-panel answered`) which waiting issues have every question answered: once when triage ends, and again each time its builds run out. That stops when a check adds nothing, before the review, which reads every issue the round built together. Each answered issue is triaged again, and its triage reads the answers in `## Decided`. It then joins if it fits beside what the round already holds: room under `max`, its blockers in the round, and no second migration. If it shares files with issues in the round, it builds after them. An issue already building is never moved out for one that joins. A joiner whose triage asks again goes back on the panel. One that doesn't fit, or is answered after the review starts, joins the next round. Nothing is checked while the run is paused, and a skipped issue never joins.
+
+**A read that dies** joins nothing, and says so in the run log. At the first read, after triage, the waiting issues are asked about again once the builds start. In the build loop, they join a later round. The issues whose last read died are the result's `answers_unread`, and the round's record on the panel carries them. A later read that works clears it. That is no reason to hold the PR.
 
 An answer that bears on something built meanwhile is fixed there.
 
@@ -299,7 +303,7 @@ Before the run claims anything, `batch-scope --landing` lists the open PRs label
 
 ### Batch id
 
-After the settings, the Jev check and the [landing marker](#landing-marker), and the last before the panel. `batch-id` claims the day's next `<date>-<k>`, past every batch branch, PR and earlier claim, under the state folder's `ids/`, so two runs never share one; `--claim <id>` records the id a run was given. It runs once, and a failure ends the run. The board shows it, and the steps before it, under batch `unclaimed`.
+After the settings, the Jev check and the [landing marker](#landing-marker), and the last before the panel. `batch-id` claims the day's next `<date>-<k>`, past every batch branch, PR and earlier claim, under the state folder's `ids/`, so two runs never share one; `--claim <id>` records the id a run was given. It runs once, and a failure ends the run. The id is the first word of the step's last line: a note after it is dropped and logged. The board shows it, and the steps before it, under batch `unclaimed`.
 
 ### Scope
 
@@ -356,7 +360,7 @@ After every build, one command, `batch-ledger <batch> --base <base> --into <inte
 
 ### Nothing merged
 
-Every build was stuck. `batch-branch remove <integration branch> <base>`: when `git rev-list <base>..<integration branch>` is empty, it removes the integration worktree (never forced) and the local branch; if it isn't, it leaves both. It prints `{"removed", "why"}`.
+Every build was stuck. `batch-branch remove <integration branch> <base>`: when `git rev-list <base>..<integration branch>` is empty, it removes the integration worktree (never forced) and the local branch; if it isn't, it leaves both. It prints `{"removed", "why"}`. After a merge it can't apply, because a squash leaves every commit past the base: see [Merged branch](#merged-branch).
 
 ### Jev finding
 
@@ -395,7 +399,7 @@ With `land` true, only for a PR the script found clean, `batch-land <pr> <review
 
 It waits up to 8 minutes (`BATCH_LAND_WAIT_S`, 480 s, counted from its start), counting time GitHub can't be read; each GitHub call is cut off after `BATCH_LAND_CALL_S` (30 s). Anything short of a merge holds the PR: back into a draft, auto-merge off, read back from GitHub (auto-merge turned off once more if it is still on), so nothing pushed later merges unreviewed; so does `batch-land` being stopped (TERM, INT or HUP) once it has written anything. The hold has 50 s of its own past the wait. It reads the PR's state: one that merged meanwhile is a merge, one that was closed is `closed`. The `batch-landing` label comes off on every exit but `unheld` (exit 10): a PR still carrying it was left by a land that never finished, or that couldn't hold it.
 
-Its last line, after anything it says (its stderr goes to stdout), is `{"merged", "next", "cause", "exit", "held", "reason", "pr", "reviewed", "head", "base"}`: `pr` and `reviewed` echo the PR and sha it was given, `head` is the last head it read, `base` the PR's base branch (each null when there is none). `merged` is true only when GitHub said `MERGED`, and null only when the PR may have been made ready and GitHub couldn't be read after. Its header lists each exit with its cause. The script takes it only when `pr` is the PR it asked about and `reviewed` the sha it gave (a relay that mistyped either, or handed back a stale line, is a dead step, never a merge), and `done` goes with `merged` true and nothing else does. Then it acts on `next`:
+Its last line, after anything it says (its stderr goes to stdout), is `{"merged", "next", "cause", "exit", "held", "reason", "pr", "reviewed", "head", "base"}`: `pr` and `reviewed` echo the PR and sha it was given, `head` is the last head it read, `base` the PR's base branch (each null when there is none). `merged` is true only when GitHub said `MERGED`, and null only when the PR may have been made ready and GitHub couldn't be read after. Its header lists each exit with its cause. The script takes it only when `pr` is the PR it asked about and `reviewed` the sha it gave (a relay that mistyped either, or handed back a stale line, is a dead step, never a merge), its `exit` is the exit the step relayed, and it agrees with itself: `merged` is exit 0 at the reviewed head, `merged-unreviewed` exit 11 at another full sha, both `done` with `merged` true, and any other cause neither. A verdict that disagrees (exit 8 claiming a merge) is no answer. Then it acts on `next`:
 
 - `done`: merged. A PR merged at a head that isn't the reviewed one (cause `merged-unreviewed`, exit 11, "merged at <sha>, not the reviewed <sha>") counts as merged, but never as clean: the report's verdict names the head that merged and tells the owner to review it, and the round's record carries the warning.
 - `retry`: not merged yet, or GitHub unreadable at the gate (nothing changed); asked again.
@@ -414,6 +418,10 @@ Each cause counts its own rounds: one that comes back after three stops the roun
 ### Parents
 
 After a merge, `batch-parents <merged issues>` closes each parent whose sub-issues are all closed, and then that parent's own; one labeled `needs-info`, `ready-for-human` or `wontfix`, or with a sub-issue still open, is left.
+
+### Merged branch
+
+After a merge at the reviewed head (never one at a head that wasn't reviewed), `batch-branch remove <integration branch> --merged <pr>` runs once, in the foreground with a Bash timeout of 600000 ms, since removing a large build can take minutes. It reads the PR through `batch-gh` and removes the integration worktree and the local branch only when the PR is `MERGED`, its head branch is the integration branch, and its head sha is the local branch's tip: a squash puts none of the branch's commits on main, so that is the check, and it reads nothing from origin. It never touches the branch on origin, and refuses a worktree outside the settings' `worktrees` folder or the main checkout. `git worktree remove` is never forced: ignored files (build output, an `.env` the setup copied in) go with the worktree; untracked files that aren't ignored, uncommitted changes, or a lock keep it, and that is a refusal. It prints `{"removed", "why"}` and exits 0 either way, a failed GitHub read included; a branch and worktree already gone print `{"removed": true, "why": "already removed"}`, so it is safe to run again. A refusal, or a dead step, goes into the result's `cleanup` and the round's record.
 
 ## Telemetry
 
@@ -443,6 +451,6 @@ A run begun before a plugin update that changes prompts can't be resumed: its st
 ## After the run
 
 - **A PR the owner merged:** `batch-parents <merged issues>` ([Parents](#parents)), which a run that landed has already done.
-- **Any merged PR:** from the main checkout, `git worktree remove <worktrees>/<lead>-batch-<batch>` (`batch-settings` prints `worktrees`) and `git branch -D <lead>-batch-<batch>`; GitHub deleted the branch on origin.
+- **Any merged PR:** a run that landed it at the reviewed head removed the integration worktree and local branch already ([Merged branch](#merged-branch)). When the round's `cleanup` says they stay, or the owner merged the PR, run `batch-branch remove <lead>-batch-<batch> --merged <pr>` from the main checkout. If it refuses, deal with what it names (untracked files, a lock), or remove them by hand: `git worktree remove <worktrees>/<lead>-batch-<batch>` (`batch-settings` prints `worktrees`) and `git branch -D <lead>-batch-<batch>`. GitHub deletes the branch on origin only when the repository has *Automatically delete head branches* on (off by default); otherwise it stays, which is harmless (a batch branch with a PR doesn't mark its lead issue as taken), and the owner may delete it.
 - **A PR the owner closes instead:** remove the worktree and branch the same way, and delete the branch on origin: while it's there, later runs skip the lead issue as taken.
 - **Unfinished work:** a `batch-<batch>/unfinished-<n>` branch stays until the owner deletes it. The next build of its issue starts from it; once the issue is closed, the panel offers to delete it.
