@@ -24,7 +24,7 @@ const LANDS = {
   merged: [0, 'done', [true]], 'merged-unreviewed': [11, 'done', [true]], pending: [3, 'retry', [false]], 'head-moved': [4, 'review', [false]],
   'owner-paths': [5, 'owner', [false]], conflict: [6, 'merge-main', [false]], behind: [7, 'merge-main', [false]], 'check-failed': [8, 'fix', [false]],
   closed: [9, 'stop', [false]], 'wrong-base': [9, 'stop', [false]], 'no-checks': [9, 'stop', [false]], blocked: [9, 'stop', [false]],
-  'not-ready': [9, 'stop', [false]], 'merge-refused': [9, 'stop', [false]], 'bad-pattern': [9, 'stop', [false]], 'too-many-files': [9, 'stop', [false]],
+  'not-batch': [9, 'stop', [false]], 'not-ready': [9, 'stop', [false]], 'merge-refused': [9, 'stop', [false]], 'bad-pattern': [9, 'stop', [false]], 'too-many-files': [9, 'stop', [false]],
   killed: [9, 'stop', [false, null]], unheld: [10, 'stop', [false, null]], usage: [2, 'stop', [null]],
   running: [12, 'wait', [false]], 'command-retry': [13, 'retry', [false]], 'command-fix': [13, 'fix', [false]],
   'command-merge-main': [13, 'merge-main', [false]], 'command-review': [13, 'review', [false]], 'command-owner': [13, 'owner', [false]],
@@ -1468,7 +1468,7 @@ exit 0
       BATCH_LAND_CALL_S: '5', BATCH_LAND_WAIT_S: '60', BATCH_LAND_POLL_S: '1', BATCH_LAND_SETTLE_S: '1' })
     const sha = '0123456789'.repeat(4)
     const check1 = (c) => ({ __typename: 'CheckRun', name: 'build', workflowName: 'ci', status: c === 'RUNNING' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: c === 'RUNNING' ? '' : c, startedAt: '2026-01-01T00:00:00Z' })
-    const view = (o = {}) => ({ number: 9, state: 'OPEN', headRefOid: sha, headRefName: '9-batch-x', baseRefName: 'main', isDraft: true, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', autoMergeRequest: null, statusCheckRollup: [check1(o.check || 'SUCCESS')], ...o.v })
+    const view = (o = {}) => ({ number: 9, state: 'OPEN', headRefOid: sha, headRefName: '9-batch-2026-01-02-1', baseRefName: 'main', isDraft: true, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', autoMergeRequest: null, statusCheckRollup: [check1(o.check || 'SUCCESS')], ...o.v })
     fs.writeFileSync(path.join(dir, 'landcmd'), '#!/usr/bin/env bash\nsleep "$(cat "$FIX/sleep")"\nexit "$(cat "$FIX/exit")"\n', { mode: 0o755 })
     const cmd = (wait) => ({ BATCH_LAND: 'command', BATCH_LAND_CMD: path.join(dir, 'landcmd'), BATCH_LAND_EXITS: '7=fix', BATCH_LAND_WAIT_S: String(wait) })
     const landRun = (args, o = {}) => {
@@ -1485,7 +1485,7 @@ exit 0
       [['9', sha], { v: { headRefOid: OTHER } }, 'head-moved'], [['9', sha], { v: { mergeable: 'CONFLICTING' } }, 'conflict'],
       [['9', sha], { v: { mergeStateStatus: 'BEHIND' } }, 'behind'], [['9', sha], { check: 'FAILURE' }, 'check-failed'],
       [['9', sha], { check: 'RUNNING' }, 'pending'], [['9', sha], { check: 'SKIPPED' }, 'no-checks'],
-      [['9', sha], { files: ['.github/workflows/x.yml'] }, 'owner-paths'],
+      [['9', sha], { files: ['.github/workflows/x.yml'] }, 'owner-paths'], [['9', sha], { v: { headRefName: 'feature/x' } }, 'not-batch'],
       // BATCH_LAND=command, a stub that sleeps $FIX/sleep and exits $FIX/exit: still running at the first call's wait,
       // and at the second's, which reads no PR (head and base null); finished at the third, its exit 7 fix; then one
       // whose exit names nothing.
@@ -1508,7 +1508,7 @@ exit 0
       if (why) off.push(`${args.join(' ') || '(no args)'} ${want}: ${why}`)
       if (v) causes.add(v.cause)
     }
-    check(`real batch-land lines fit LAND, LANDS and landWord, done with merged, at the exit relayed (${lands.length} runs; ${off.join(' | ') || 'ok'})`, !off.length && causes.size === 15)
+    check(`real batch-land lines fit LAND, LANDS and landWord, done with merged, at the exit relayed (${lands.length} runs; ${off.join(' | ') || 'ok'})`, !off.length && causes.size === 16)
     // [scene, args, exit, state, held, head]: the real --hold's last line fits HOLD, and holdWord takes it, at the exit
     // it gave, for that PR and sha only.
     const holds = [[{}, [sha], 0, 'OPEN', true, sha], [{}, [], 0, 'OPEN', true, sha], [{ v: { state: 'MERGED' } }, [sha], 0, 'MERGED', false, sha],

@@ -116,7 +116,7 @@ All are off until set.
 
   The App needs read and write access to issues and pull requests (comments, the PR, and its labels, `batch-landing` and `batch-passed` among them), to actions for reruns, and, for `BATCH_LAND=gh`, to contents: GitHub's merge needs contents write. That also lets the App write any branch through the API, so the default branch's ruleset must give it no bypass ([Safety](#safety)).
 
-  `batch-gh` then runs `gh` as the App, so a run spends the App's API quota and not the owner's. Without it, `batch-gh` runs `gh` as the owner. See the runbook's *The batch App*.
+  `batch-gh` then runs `gh` as the App, so a run spends the App's API quota and not the owner's. Without it, `batch-gh` runs `gh` as the owner. `batch-gh` runs only `gh`'s repository commands (`api`, `issue`, `pr`, `repo`, `run`, `label`, `workflow`, `release`, `search` and `status`), never one that could show the App's token or run a shell with it, such as `auth`, `alias` or `extension`. See the runbook's *The batch App*.
 - **Jev.** TypeSafe's Jev is an outside service that answers typed questions with probabilities. Each step has a rule for running without it.
   - `BATCH_JEV=1` turns it on, to add a second opinion to triage, the Decider and review findings.
   - The key comes from `TYPESAFE_API_KEY`, or from what `BATCH_JEV_KEY_CMD` prints, such as a secret manager's read command.

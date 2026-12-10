@@ -76,6 +76,8 @@
 #   8  check-failed     fix         a check failed on the head (the reason names it): held; repair it
 #   9  closed           stop        closed, unmerged: nothing to hold
 #      wrong-base       stop        its base isn't the repository's default branch: held
+#      not-batch        stop        its branch isn't a batch's integration branch (BATCH_BRANCH_FORMAT): held. Only
+#                                   a batch's own PR lands here, whatever PR the call names
 #      no-checks        stop        every check settled, none failed, and none passed (none at all, or only skipped
 #                                   or neutral ones): held; a skipped check is never a pass
 #      blocked          stop        GitHub calls it BLOCKED on two reads after the settle, its checks passed: likely a
@@ -359,20 +361,20 @@ refuse() {
 # unread WHY: GitHub couldn't be read before anything was written: nothing changed, asked again.
 unread() { out 3 pending false "$([[ ${dr:-} == true && ${au:-} == false ]] && echo true || echo false)" "$1: nothing changed; ask again"; }
 
-# look: one read of the PR into $st (state), $hd (head), $bs (base), $dr (a draft: true|false), $au (auto-merge on),
+# look: one read of the PR into $st (state), $hd (head), $bs (base), $br (its branch), $dr (a draft: true|false), $au (auto-merge on),
 # $ms (mergeStateStatus), $cf (conflicting), $fl (the failed checks' names, empty for none), $pe (a check pending),
 # $wt (the pending checks' names), $ok (a check passed), by BATCH_CHECKS_JQ. Returns 1 when GitHub couldn't be read,
 # or its answer made no sense.
 look() {
     local r
-    ghc "$call_s" pr view "$pr" --json state,baseRefName,headRefOid,isDraft,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup || return 1
+    ghc "$call_s" pr view "$pr" --json state,baseRefName,headRefName,headRefOid,isDraft,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup || return 1
     r=$(jq -er "$BATCH_CHECKS_JQ"'
         select((.state | IN("OPEN", "MERGED", "CLOSED")) and (.headRefOid | type == "string" and test("^[0-9a-f]{40}$"))
             and (.baseRefName | type == "string" and length > 0))
-        | [.state, .headRefOid, .baseRefName, (.isDraft == true), (.autoMergeRequest != null), (.mergeStateStatus // "UNKNOWN"),
+        | [.state, .headRefOid, .baseRefName, (.headRefName // ""), (.isDraft == true), (.autoMergeRequest != null), (.mergeStateStatus // "UNKNOWN"),
            (.mergeable == "CONFLICTING"), (checks_failed | join(", ")), checks_pending, (checks_waiting | join(", ")), checks_passed]
         | map(tostring) | join("\u001f")' <<<"$got" 2>/dev/null) || return 1
-    IFS=$'\x1f' read -r st hd bs dr au ms cf fl pe wt ok <<<"$r"
+    IFS=$'\x1f' read -r st hd bs br dr au ms cf fl pe wt ok <<<"$r"
     head=$hd base=$bs
 }
 # peek: a short read of the PR, its state, head, draft and auto-merge only, into $st, $hd, $dr and $au as look sets
@@ -432,6 +434,9 @@ trap 'out 9 killed false "$([[ $dr == true && $au == false ]] && echo true || ec
 ghc "$call_s" repo view --json defaultBranchRef --jq .defaultBranchRef.name && [[ -n $got ]] ||
     unread "can't read the repository's default branch"
 [[ $bs == "$got" ]] || refuse 9 wrong-base "#$pr's base is $bs, not the repository's default branch $got"
+# Only a batch's own PR: its branch one BATCH_BRANCH_FORMAT names (lib/common.py's BATCH_BRANCH).
+python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; sys.exit(0 if common.BATCH_BRANCH.match(sys.argv[2]) else 1)' \
+    "$here/../lib" "$br" 2>/dev/null || refuse 9 not-batch "#$pr's branch ${br:-(none)} isn't a batch's integration branch"
 [[ $hd == "$sha" ]] || refuse 4 head-moved "#$pr's head $hd isn't the reviewed $sha"
 # The owner's paths come before the PR's merge state and checks: one that touches them waits on the owner whatever
 # those say, so it never goes through rounds of merging main or retrying first (the workflow runs no check of its own
@@ -473,9 +478,8 @@ ghc "$call_s" label create "$LANDING" --color FBCA04 --description "batch-land i
 ghc "$call_s" pr edit "$pr" --add-label "$LANDING" || stop 9 not-ready "#$pr couldn't be labeled $LANDING: ${gerr:-no reason given}"
 ghc "$call_s" pr ready "$pr" || stop 9 not-ready "#$pr couldn't be marked ready: ${gerr:-no reason given}"
 if [[ $BATCH_LAND == command ]]; then
-    ghc "$call_s" pr view "$pr" --json headRefName --jq .headRefName && [[ $got =~ ^[A-Za-z0-9._/-]+$ ]] ||
-        stop 9 not-ready "#$pr's branch couldn't be read to start the land command"
-    rec=$(landrun start "$pr" "$sha" "$got") || stop 9 not-ready "the land command couldn't be started for #$pr"
+    # $br is the gate's, a batch's integration branch: BATCH_BRANCH allows no character a shell reads.
+    rec=$(landrun start "$pr" "$sha" "$br") || stop 9 not-ready "the land command couldn't be started for #$pr"
     [[ $(jq -r .state <<<"$rec") == busy ]] &&
         stop 3 pending "the land command still runs for #$pr at another head, $(jq -r .sha <<<"$rec"): held, so it can't merge"
     watch_run

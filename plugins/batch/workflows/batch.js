@@ -1030,6 +1030,7 @@ const STOP_HELP = {
   'no-checks': "no check passed on it, each one skipped or neutral (does the repository's CI skip draft PRs?): have its CI run on it, or look at it and merge it yourself",
   blocked: "GitHub blocks its merge for something the batch can't give: an approving review, resolved conversations, signed commits or a required check that never reported (the branch's rules say which); give it that and mark it ready, or merge it yourself",
   'merge-refused': "GitHub refused the merge (its error is above): look at the repository's merge settings, then merge it yourself",
+  'not-batch': "its branch isn't the batch's integration branch, so batch-land won't land it: look at which PR the round opened",
   'command-failed': "the project's land command (BATCH_LAND_CMD) didn't merge it, and its exit isn't one BATCH_LAND_EXITS names: its log says why",
 }
 // LAND_WAITS: how many times a land is asked while the project's land command (BATCH_LAND=command) still runs, each

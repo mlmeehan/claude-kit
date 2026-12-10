@@ -102,8 +102,8 @@ view() {
     \[*) ;;
     *) c="[{\"__typename\": \"CheckRun\", \"name\": \"build\", \"workflowName\": \"ci\", \"status\": \"COMPLETED\", \"conclusion\": \"$c\", \"startedAt\": \"2026-01-01T00:00:00Z\"}]" ;;
     esac
-    jq -nc --arg s "$1" --arg h "$2" --arg m "$3" --argjson a "$4" --argjson c "$c" --argjson d "${6:-true}" --arg b "${7:-main}" --arg g "${8:-MERGEABLE}" \
-        '{state: $s, headRefOid: $h, headRefName: "9-batch-x", baseRefName: $b, isDraft: $d, mergeable: $g, mergeStateStatus: $m,
+    jq -nc --arg s "$1" --arg h "$2" --arg m "$3" --argjson a "$4" --argjson c "$c" --argjson d "${6:-true}" --arg b "${7:-main}" --arg g "${8:-MERGEABLE}" --arg br "${9:-9-batch-2026-01-02-1}" \
+        '{state: $s, headRefOid: $h, headRefName: $br, baseRefName: $b, isDraft: $d, mergeable: $g, mergeStateStatus: $m,
           autoMergeRequest: (if $a then {mergeMethod: "SQUASH"} else null end), statusCheckRollup: $c}'
 }
 # The gate's read: a draft at the reviewed head, its checks passed, which GitHub calls BLOCKED, as it calls a draft.
@@ -586,6 +586,29 @@ mkdir -p "$tmp/state"; printf '{"token": "tok123", "expires": %d}' $(($(date +%s
 out=$(BATCH_APP_ENV=$tmp/app.env BATCH_GH_REAL=$tmp/bin/gh "$root/batch-gh" pr list); rc=$?
 check "a cached token is used" test "$out" = "real tok123 pr list"
 
+# Only a batch's own PR: one from another branch (another's, a fork's) is refused at the gate, held, never readied.
+for br in feature/x 9-batch-x 9-batch-2026-01-02-1-extra; do
+    scene "$(view OPEN $sha BLOCKED false SUCCESS true main MERGEABLE "$br")"
+    land 9 $sha
+    check "a PR from $br: not-batch, stop" says false stop not-batch true
+    check "  never marked ready" bash -c "! grep -q '^pr ready 9$' '$tmp/calls'"
+done
+b=12-batch-2026-01-02-1
+scene "$(view OPEN $sha BLOCKED false SUCCESS true main MERGEABLE $b)" "$(view OPEN $sha CLEAN false SUCCESS false main MERGEABLE $b)"
+land 9 $sha
+check "one from another batch's branch is a batch's: it lands" says true "done" merged false
+b=9/batch-2026-01-02-1
+scene "$(view OPEN $sha BLOCKED false SUCCESS true main MERGEABLE $b)" "$(view OPEN $sha CLEAN false SUCCESS false main MERGEABLE $b)"
+BATCH_BRANCH_FORMAT='{lead}/batch-{batch}' land 9 $sha
+check "a branch BATCH_BRANCH_FORMAT names lands" says true "done" merged false
+
+# batch-gh runs only gh's repository commands: never one that can show the App's token or run a shell with it.
+for c in "auth token" "auth status --show-token" "alias set x !env" "extension exec x" "config get x" "x"; do
+    # shellcheck disable=SC2086
+    out=$(BATCH_APP_ENV=$tmp/app.env BATCH_GH_REAL=$tmp/bin/gh "$root/batch-gh" $c 2>&1); rc=$?
+    check "batch-gh $c: refused, gh never run" test "$rc:${out%%(*}" = "2:batch-gh: gh ${c%% *} isn't run with the batch's GitHub App "
+done
+
 # --- BATCH_LAND=command: the project's own merge, run in the background and watched. The stub records its
 # environment, sleeps $FIX/landsleep seconds, merges the PR when $FIX/landmerge is there, and exits $FIX/landexit (0).
 cat >"$tmp/landcmd" <<'CMD'
@@ -608,7 +631,7 @@ cscene "$gate"; touch "$tmp/landmerge"
 cland 9 $sha
 check "command: the gate, ready, then the land command, which merges it: merged" says true "done" merged false
 check "  marked ready before the command ran, the label off after" bash -c "grep -q '^pr ready 9$' '$tmp/calls'" && check "  label off" unlabeled
-check "  the command saw the PR, the reviewed head and the branch" test "$(cat "$tmp/landenv")" = "$(printf 'BATCH_LAND_BRANCH=9-batch-x\nBATCH_LAND_PR=9\nBATCH_LAND_SHA=%s' $sha)"
+check "  the command saw the PR, the reviewed head and the branch" test "$(cat "$tmp/landenv")" = "$(printf 'BATCH_LAND_BRANCH=9-batch-2026-01-02-1\nBATCH_LAND_PR=9\nBATCH_LAND_SHA=%s' $sha)"
 check "  its record set aside" test "$(recorded)" = none
 
 cscene "$gate"; echo 7 >"$tmp/landexit"
