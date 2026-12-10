@@ -6,7 +6,7 @@
 #     owner_paths  BATCH_OWNER_PATHS        jev         whether BATCH_JEV is 1
 #     worktrees    BATCH_WORKTREES          wt_setup    BATCH_WT_SETUP (empty: none)
 #     gate         BATCH_GATE (empty: unset) land       BATCH_LAND
-#     preflight    BATCH_PREFLIGHT (empty: none)
+#     preflight    BATCH_PREFLIGHT (empty: none)  pr_title  BATCH_PR_TITLE (empty: none)
 #     problems     what --check finds, but Jev, which --start asks (jev_ok)
 #   batch-settings --check   checks them without claiming or changing anything: the gate is set, BATCH_OWNER_PATHS is a
 #                            pattern grep -E accepts, the panel port is a port, the land settings are sound (lib/
@@ -55,6 +55,14 @@ while IFS= read -r p; do [[ -n $p ]] && problems+=("$p"); done < <(python3 -I -c
 BATCH_PREFLIGHT_S=${BATCH_PREFLIGHT_S:-120}
 [[ $BATCH_PREFLIGHT_S =~ ^[1-9][0-9]{0,2}$ ]] && ((BATCH_PREFLIGHT_S <= 300)) ||
     problems+=("BATCH_PREFLIGHT_S ($BATCH_PREFLIGHT_S) isn't a whole number of seconds from 1 to 300")
+# The PR title's template: {batch} and {issues} its only fields, printable, and short enough for a title.
+t=${BATCH_PR_TITLE:-}
+if [[ -n $t ]]; then
+    rest=${t//\{batch\}/}
+    rest=${rest//\{issues\}/}
+    [[ $rest != *[{}]* && ${#t} -le 120 && $t =~ ^[[:print:]]+$ && $t != *[\'\`\$\\]* ]] ||
+        problems+=("BATCH_PR_TITLE ($t) must be printable, at most 120 characters, with no quote, backquote, \$ or \\, and {batch} and {issues} its only fields")
+fi
 
 if ((check)); then
     if [[ ${BATCH_JEV:-0} == 1 ]] && ! "$here/batch-jev" --probe >/dev/null 2>&1; then
@@ -64,8 +72,8 @@ if ((check)); then
     exit 0
 fi
 settings=$(jq -nc --arg o "$BATCH_OWNER_PATHS" --arg j "${BATCH_JEV:-0}" --arg w "$BATCH_WORKTREES" --arg s "${BATCH_WT_SETUP:-}" \
-    --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" --arg p "${BATCH_PREFLIGHT:-}" \
-    '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l, preflight: $p, problems: $ARGS.positional}' \
+    --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" --arg p "${BATCH_PREFLIGHT:-}" --arg t "${BATCH_PR_TITLE:-}" \
+    '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l, preflight: $p, pr_title: $t, problems: $ARGS.positional}' \
     --args ${problems[@]+"${problems[@]}"}) || exit 2
 ((start)) || { echo "$settings"; exit 0; }
 # The start's other parts, each its own result: none decides whether another runs.

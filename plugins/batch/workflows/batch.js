@@ -95,7 +95,7 @@ const CMD = S({ exit: INT, out: STR })
 // batch-settings --start's JSON: the settings, and a result for each other part of the start: jev_ok whether Jev
 // answers (null: Jev is off, and nothing was asked), landing the PRs left labeled batch-landing (null: not listed).
 // startWord holds the parts to what the settings say.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {} })
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {} })
 const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) &&
   (v.preflight ? !!v.preflight_ok && typeof v.preflight_ok.ok === 'boolean' && typeof v.preflight_ok.why === 'string' : v.preflight_ok === null) &&
   (v.landing === null || (Array.isArray(v.landing) && v.landing.every((n) => Number.isInteger(n) && n > 0)))
@@ -161,7 +161,7 @@ const LAND = S({
 const HOLD = S({ pr: INT, held: BOOL, state: { enum: ['OPEN', 'MERGED', 'CLOSED', null] }, head: ANY, base: ANY, reviewed: ANY })
 // batch-pr check's JSON: whether the PR is the one asked for (open, a draft, from the branch, to the default branch,
 // closing exactly the merged issues), and why not.
-const PRCHECK = S({ pr: INT, ok: BOOL, draft: ANY, head: ANY, base: ANY, closes: ARR(INT), missing: ARR(INT), extra: ARR(STR), why: STR })
+const PRCHECK = S({ pr: INT, ok: BOOL, draft: ANY, head: ANY, base: ANY, closes: ARR(INT), missing: ARR(INT), extra: ARR(STR), title: ANY, why: STR })
 const PARENTS = S({ closed: ARR(INT), left: ARR(STR) })
 // batch-panel round's last line: the round recorded, and the verdict comment on its PR (none without a PR).
 const ROUND = S({ batch: STR, recorded: BOOL, comment: { type: 'string', enum: ['posted', 'updated', 'none', 'failed'] }, why: STR })
@@ -850,14 +850,17 @@ const gateNames = []
 // whose closing issues are off gets one more PR step, to edit its body; one that isn't a draft is held at once.
 let prWhy = '', prNote = '', prFailed = false, prBad = '', prForeign = false
 const closes = merged.length ? `batch-pr closes ${merged.join(' ')}` : ''
+// The PR's title: the project's template (BATCH_PR_TITLE), its {batch} the id and {issues} the merged ones, when it sets
+// one; else the PR step writes one sentence. A set title is checked like the Closes lines.
+const prTitle = conf.pr_title ? conf.pr_title.split('{batch}').join(id).split('{issues}').join(merged.map((n) => '#' + n).join(', ')) : ''
 const prStep = (note) => twice(() => step(`${ctx()}
-Section: PR. Open the batch PR, as a draft, from ${setup.branch} to main, its title one imperative sentence for the batch, with each issue's Acceptance and the batch's DECISIONS; return the one already open from that branch if there is one. ${closes ? `Its Closes lines are what \`${closes}\` prints, exactly: no other issue.` : 'It closes no issue: no Closes line.'} When it is refused, return pr 0 and the refusal as why.
+Section: PR. Open the batch PR, as a draft, from ${setup.branch} to main, its title ${prTitle ? `exactly ${JSON.stringify(prTitle)}` : 'one imperative sentence for the batch'}, with each issue's Acceptance and the batch's DECISIONS; return the one already open from that branch if there is one. ${closes ? `Its Closes lines are what \`${closes}\` prints, exactly: no other issue.` : 'It closes no issue: no Closes line.'} When it is refused, return pr 0 and the refusal as why.
 Settled decisions: ${JSON.stringify(chosen.filter((c) => merged.includes(c.number)).map((c) => ({ n: c.number, settled: c.settled })))}
 Not merged this batch: ${JSON.stringify(stuck)}${note ? `\n${note}` : ''}`,
   { agentType: 'batch-runner', label: 'pr', phase: 'Ship', schema: SHIP }))
 // A relay's ok is taken only with everything it stands for: no why, a draft from the branch, closing what merged.
-const prCheck = (n) => command('pr check', 'Ship', `batch-pr check ${n} --head ${setup.branch}${merged.length ? ` --closes ${merged.join(' ')}` : ''}`,
-  { json: PRCHECK, check: (v) => v.pr === n && v.ok === (v.why === '') && (!v.ok || (v.draft === true && v.head === setup.branch && !v.missing.length && !v.extra.length && JSON.stringify(v.closes) === JSON.stringify([...new Set(merged)].sort((a, b) => a - b)))) })
+const prCheck = (n) => command('pr check', 'Ship', `batch-pr check ${n} --head ${setup.branch}${prTitle ? ` --title ${sq(prTitle)}` : ''}${merged.length ? ` --closes ${merged.join(' ')}` : ''}`,
+  { json: PRCHECK, check: (v) => v.pr === n && v.ok === (v.why === '') && (prTitle ? typeof v.title === 'boolean' : v.title === null) && (!v.ok || (v.title !== false && v.draft === true && v.head === setup.branch && !v.missing.length && !v.extra.length && JSON.stringify(v.closes) === JSON.stringify([...new Set(merged)].sort((a, b) => a - b)))) })
 const openPr = async () => {
   const s = await prStep(prNote)
   const opened = !!s && s.pr > 0
@@ -874,8 +877,8 @@ const openPr = async () => {
     await holdPr('pr hold', 'Ship', s.pr, '')
     c = await prCheck(s.pr)
   }
-  if (c && !c.ok && (c.missing.length || c.extra.length)) {
-    const t = await prStep(`PR #${s.pr} is open, but ${c.why}. Edit its body (batch-gh pr edit ${s.pr} --body-file -) so its Closes lines are exactly ${closes ? `what \`${closes}\` prints` : 'none'}, and return it.`)
+  if (c && !c.ok && (c.missing.length || c.extra.length || c.title === false)) {
+    const t = await prStep(`PR #${s.pr} is open, but ${c.why}. Edit it with batch-gh pr edit ${s.pr} (--body-file - for its body, --title for its title) so its Closes lines are exactly ${closes ? `what \`${closes}\` prints` : 'none'}${prTitle ? ` and its title is exactly ${JSON.stringify(prTitle)}` : ''}, and return it.`)
     if (t && t.pr === s.pr) c = await prCheck(s.pr)
   }
   prBad = !c ? `the PR's closing issues couldn't be checked (batch-pr check ${s.pr}): look at its Closes lines before merging`

@@ -246,7 +246,7 @@ function fakes(o) {
       // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer) and the PRs
       // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
       // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set.
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, ...o.settings }
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, ...o.settings }
       return o.settings === null ? null : J(v)
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
@@ -396,9 +396,9 @@ function fakes(o) {
     // batch-pr check: the PR its command names, as asked (a draft from the branch to main, closing what it was given),
     // changed by the next of o.prCheckSeq.
     if (l === 'pr check') {
-      const m = /\nbatch-pr check (\d+) --head (\S+)(?: --closes ([\d ]+))?$/.exec(prompt) || []
+      const m = /\nbatch-pr check (\d+) --head (\S+)( --title '[^']*')?(?: --closes ([\d ]+))?$/.exec(prompt) || []
       const over = prCheckSeq.shift() || {}
-      return J({ pr: +m[1], ok: true, draft: true, head: m[2], base: 'main', closes: m[3] ? m[3].split(' ').map(Number) : [], missing: [], extra: [], why: '', ...over })
+      return J({ pr: +m[1], ok: true, draft: true, head: m[2], base: 'main', closes: m[4] ? m[4].split(' ').map(Number) : [], missing: [], extra: [], title: m[3] ? true : null, why: '', ...over })
     }
     // batch-ci --wait: its JSON, the state its rules give.
     if (l === 'ci') { const x = ciSeq.shift() || o.ciAlways || 'pass'; return J({ state: x.state || x, failed: x.failed || (x === 'fail' ? ['rust'] : []), head: typeof x === 'object' && 'head' in x ? x.head : tip() }) }
@@ -908,7 +908,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls, prompts } = await run({}))
   check('the PR step is told the Closes lines batch-pr closes prints, and the PR is checked after it', /Its Closes lines are what `batch-pr closes 1 2 3` prints, exactly: no other issue\./.test(prompts.pr) && calls.indexOf('pr check') === calls.indexOf('pr') + 1 && /\nbatch-pr check 9 --head 1-batch-x --closes 1 2 3$/.test(prompts['pr check']) && r.outcome === 'merged')
   ;({ r, calls, prompts } = await run({ prCheckSeq: [{ ok: false, extra: ['#7'], why: "it closes #7, which the batch didn't merge" }] }))
-  check('a PR closing an issue the batch did not merge gets one more PR step, to edit its body, and checked again goes on', count2(calls, 'pr') === 2 && count2(calls, 'pr check') === 2 && /PR #9 is open, but it closes #7, which the batch didn't merge\. Edit its body \(batch-gh pr edit 9 --body-file -\)/.test(prompts.pr) && r.outcome === 'merged')
+  check('a PR closing an issue the batch did not merge gets one more PR step, to edit its body, and checked again goes on', count2(calls, 'pr') === 2 && count2(calls, 'pr check') === 2 && /PR #9 is open, but it closes #7, which the batch didn't merge\. Edit it with batch-gh pr edit 9 \(--body-file - for its body, --title for its title\)/.test(prompts.pr) && r.outcome === 'merged')
   const wrong = { ok: false, extra: ['#7'], why: "it closes #7, which the batch didn't merge" }
   ;({ r, calls } = await run({ prCheckSeq: [wrong, wrong] }))
   check('one still wrong stops before CI: a draft, never landed, the why in the reasons', r.outcome === 'escalated' && r.draft && has(r, /the PR isn't the one the batch asked for: it closes #7/) && !calls.includes('ci') && !calls.includes('land') && count2(calls, 'pr') === 2)
@@ -923,6 +923,15 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('a PR opened after the round stopped, still wrong, adds its why to the reasons', r.outcome === 'escalated' && has(r, /the PR isn't the one the batch asked for: it closes #7/) && count2(calls, 'pr') === 2 && !calls.includes('land'))
   ;({ r, calls } = await run({ prCheckSeq: [{ ok: true, why: '', closes: [1] }] }))
   check("a relay's ok that doesn't fit what it stands for isn't taken: asked again", count2(calls, 'pr check') === 2 && r.outcome === 'merged')
+  // The project's title template (BATCH_PR_TITLE): the PR step is told it exactly, and the check verifies it.
+  ;({ r, calls, prompts } = await run({ prTitle: 'Batch {batch}: GH {issues}' }))
+  check('a title template is filled in, given to the PR step exactly, and checked', /its title exactly "Batch 2026-12-05-1: GH #1, #2, #3"/.test(prompts.pr) && /\nbatch-pr check 9 --head 1-batch-x --title 'Batch 2026-12-05-1: GH #1, #2, #3' --closes 1 2 3$/.test(prompts['pr check']) && r.outcome === 'merged')
+  ;({ r, calls, prompts } = await run({ prTitle: 'Batch {batch}: GH {issues}', prCheckSeq: [{ ok: false, title: false, why: 'its title is "x", not "y"' }] }))
+  check('a wrong title gets the one edit step, then goes on', count2(calls, 'pr') === 2 && /and its title is exactly "Batch 2026-12-05-1: GH #1, #2, #3"/.test(prompts.pr) && r.outcome === 'merged')
+  ;({ r, calls } = await run({ prTitle: 'Batch {batch}: GH {issues}', prCheckSeq: [{ title: null }] }))
+  check("a check that didn't read the title it was given isn't taken: asked again", count2(calls, 'pr check') === 2 && r.outcome === 'merged')
+  ;({ r, prompts } = await run({}))
+  check('with no template, the PR step writes one sentence and no title is checked', /its title one imperative sentence/.test(prompts.pr) && !/--title/.test(prompts['pr check']))
   ;({ r, calls } = await run({ deaths: { 'pr check': 2 } }))
   check("a check that dies twice leaves it unchecked: a draft, no land", r.outcome === 'escalated' && has(r, /closing issues couldn't be checked/) && !calls.includes('land'))
   // The verdict comment is batch-panel round's: the payload carries the facts, capped, and the comment's fate.

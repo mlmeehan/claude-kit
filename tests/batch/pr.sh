@@ -29,7 +29,7 @@ pr() {
     local d=$1 h=$2 b=$3 s=$4
     shift 4
     jq -nc --argjson d "$d" --arg h "$h" --arg b "$b" --arg s "$s" '
-        {number: 9, state: $s, isDraft: $d, headRefName: $h, baseRefName: $b,
+        {number: 9, state: $s, isDraft: $d, headRefName: $h, baseRefName: $b, title: "Batch 2031-01-01-1: GH #1, #2",
          closingIssuesReferences: [$ARGS.positional[] | if test("#") then split("#") as [$r, $n] | ($r | split("/")) as [$o, $nm]
              | {number: ($n | tonumber), repository: {name: $nm, owner: {login: $o}}}
            else {number: tonumber, repository: {name: "Repo", owner: {login: "own"}}} end]}' --args "$@" >"$tmp/pr.json"
@@ -79,6 +79,15 @@ check "nothing merged, nothing closed: ok" is '.ok and .closes == []'
 pr true 1-batch-x main OPEN 4
 run check 9 --head 1-batch-x
 check "nothing merged, yet it closes one: not ok" is '(.ok | not) and .extra == ["#4"]'
+pr true 1-batch-x main OPEN 1 2
+run check 9 --head 1-batch-x --title 'Batch 2031-01-01-1: GH #1, #2' --closes 1 2
+check "a title given and matched: ok, title true" is '.ok and .title == true'
+run check 9 --head 1-batch-x --title 'Batch 2031-01-01-1: GH #1' --closes 1 2
+check "a title given and not matched: not ok, naming both" is '(.ok | not) and .title == false and (.why | test("its title is \"Batch 2031-01-01-1: GH #1, #2\", not \"Batch 2031-01-01-1: GH #1\""))'
+run check 9 --head 1-batch-x --closes 1 2
+check "no title given: title null" is '.ok and .title == null'
+run check 9 --head 1-batch-x --title
+check "--title with nothing after it is usage" test "$rc" = 2
 rm "$tmp/pr.json"
 run check 9 --head 1-batch-x --closes 1
 check "GitHub unreadable: exit 1, not ok, saying why" bash -c "[[ $rc == 1 ]] && tail -1 '$tmp/out' | jq -e '(.ok | not) and .pr == 9 and .why == \"can'\''t read #9\"' >/dev/null"
