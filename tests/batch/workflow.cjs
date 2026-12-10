@@ -245,7 +245,8 @@ function fakes(o) {
     if (l === 'settings') {
       // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer) and the PRs
       // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], ...o.settings }
+      // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set.
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, ...o.settings }
       return o.settings === null ? null : J(v)
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
@@ -852,10 +853,17 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls, logs } = await run({ landing: [42], markedSays: 'unheld' }))
   check("one found open that can't be held is asked once more, then logged as unheld", count2(calls, 'hold 42') === 2 && logs.some((x) => /#42 is left .*couldn't be held/.test(x)) && r.outcome === 'merged')
   // The start's parts must agree with the settings: Jev asked only when on, the PRs listed as numbers.
-  for (const [why, over] of [['Jev on, not asked', { jev: true, jev_ok: null }], ['Jev off, yet asked', { jev: false, jev_ok: true }], ['PRs that are no numbers', { landing: ['x'] }], ['no landing part', { landing: undefined }]]) {
+  for (const [why, over] of [['Jev on, not asked', { jev: true, jev_ok: null }], ['Jev off, yet asked', { jev: false, jev_ok: true }], ['PRs that are no numbers', { landing: ['x'] }], ['no landing part', { landing: undefined }],
+    ['a preflight set, not run', { preflight: 'check-it' }], ['a preflight run, none set', { preflight_ok: { ok: true, why: '' } }], ['a preflight with no word', { preflight: 'check-it', preflight_ok: { ok: 'yes' } }]]) {
     ;({ r, calls } = await run({ settings: over }))
     check(`a start with ${why} is a dead step, tried again, and the round fails before its claim`, r.outcome === 'failed' && r.step === 'settings' && count2(calls, 'settings') === 2 && !calls.includes('batch id'))
   }
+
+  // The project's preflight (BATCH_PREFLIGHT): a failure stops the run before its claim, naming why.
+  ;({ r, calls } = await run({ preflight: { ok: false, why: 'exit 1: the other system is running' } }))
+  check('a preflight that failed stops the run before its claim, saying why', r.outcome === 'failed' && r.step === 'settings' && r.reasons[0] === "the project's preflight (BATCH_PREFLIGHT) failed: exit 1: the other system is running" && !calls.includes('batch id'))
+  ;({ r } = await run({ preflight: { ok: true, why: '' } }))
+  check('one that passed lets it run', r.outcome === 'merged')
 
   // Up to date with main before each gate, and when the PR conflicts.
   const count = (l) => calls.filter((c) => c === l).length
@@ -1615,7 +1623,7 @@ exit 0
   check('the owner check stays strict: exit 0 with a note is unchecked, a draft, no label', r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land'))
   ;({ r, calls } = await run({ ...boss, answerSeq: [[2]], trail: { 'answers r1': ' Note: see [1]' } }))
   check('a note with a bracket in it is no answer: a dead read, asked again, and nothing joins on it', count2(calls, 'answers r1') === 2 && calls.includes('answers r2') && JSON.stringify(r.merged) === '[1,3]')
-  ;({ r, calls } = await run({ raw: { settings: { exit: 0, out: `${JSON.stringify({ jev: true, gate: 'make check', worktrees: '/wt', problems: [], jev_ok: true, landing: [] })}\nNote: the settings are fine.` } } }))
+  ;({ r, calls } = await run({ raw: { settings: { exit: 0, out: `${JSON.stringify({ jev: true, gate: 'make check', worktrees: '/wt', preflight: '', problems: [], jev_ok: true, landing: [], preflight_ok: null })}\nNote: the settings are fine.` } } }))
   check('a note on a line of its own is no answer: the last line is the contract', r.outcome === 'failed' && r.step === 'settings' && count2(calls, 'settings') === 2)
   ;({ r, logs } = await run({ id: { exit: 0, out: '2026-12-05-1 Note: claimed.' } }))
   check('a batch id with a note after it is the id, and the note logged', r.batch === '2026-12-05-1' && r.outcome === 'merged' && logs.includes('relay for batch id carried extra text'))

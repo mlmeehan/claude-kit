@@ -92,6 +92,7 @@ for r in builder gater reader runner command; do
     check $r 2 'BATCH_OWNER_PATHS=zzz batch-gh pr view 9'
 done
 check runner 2 "env BATCH_OWNER_PATHS='^\$' batch-gh pr view 9"
+check command 2 'BATCH_PREFLIGHT=true batch-settings --start'
 check runner 2 'env -i BATCH_LAND=ready batch-gh pr view 9'
 check runner 2 'env FOO=1 BATCH_LAND=ready batch-gh pr view 9'
 check runner 2 'FOO=1 BATCH_LAND=ready batch-gh pr view 9'

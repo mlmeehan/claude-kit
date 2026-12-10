@@ -6,6 +6,7 @@
 #     owner_paths  BATCH_OWNER_PATHS        jev         whether BATCH_JEV is 1
 #     worktrees    BATCH_WORKTREES          wt_setup    BATCH_WT_SETUP (empty: none)
 #     gate         BATCH_GATE (empty: unset) land       BATCH_LAND
+#     preflight    BATCH_PREFLIGHT (empty: none)
 #     problems     what --check finds, but Jev, which --start asks (jev_ok)
 #   batch-settings --check   checks them without claiming or changing anything: the gate is set, BATCH_OWNER_PATHS is a
 #                            pattern grep -E accepts, the panel port is a port, the land settings are sound (lib/
@@ -20,7 +21,12 @@
 #     jev_ok   with BATCH_JEV=1, whether Jev answers (batch-jev --probe); null when Jev is off, and nothing is asked
 #     landing  the open PRs left labeled batch-landing (batch-scope --landing, asked twice when it fails), or null when
 #              they couldn't be listed
-#                            Changes nothing, and exits 0 whatever it found; the probe can take up to 120 s.
+#     preflight_ok  with BATCH_PREFLIGHT set, {"ok": bool, "why": "..."}: the command run once, as `bash -c`, from the
+#              project's root with no input, cut off after BATCH_PREFLIGHT_S (120) seconds; ok when it exited 0, why
+#              its exit and the last line it printed (300 characters at most) when it didn't. A project's own check
+#              that a run may start (another system that works the same issues is stopped, say). null when unset
+#                            Changes nothing itself, and exits 0 whatever it found; the probe and the preflight can
+#                            take up to 120 s each.
 # Exits 2 when there are no settings to read, or on usage.
 set -uo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
@@ -43,6 +49,9 @@ port=${BATCH_PANEL_PORT:-8790}
 [[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) ||
     problems+=("BATCH_PANEL_PORT ($port) isn't a port number")
 while IFS= read -r p; do problems+=("$p"); done < <(batch_land_problems; batch_gate_problems)
+BATCH_PREFLIGHT_S=${BATCH_PREFLIGHT_S:-120}
+[[ $BATCH_PREFLIGHT_S =~ ^[1-9][0-9]{0,2}$ ]] && ((BATCH_PREFLIGHT_S <= 300)) ||
+    problems+=("BATCH_PREFLIGHT_S ($BATCH_PREFLIGHT_S) isn't a whole number of seconds from 1 to 300")
 
 if ((check)); then
     if [[ ${BATCH_JEV:-0} == 1 ]] && ! "$here/batch-jev" --probe >/dev/null 2>&1; then
@@ -52,8 +61,8 @@ if ((check)); then
     exit 0
 fi
 settings=$(jq -nc --arg o "$BATCH_OWNER_PATHS" --arg j "${BATCH_JEV:-0}" --arg w "$BATCH_WORKTREES" --arg s "${BATCH_WT_SETUP:-}" \
-    --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" \
-    '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l, problems: $ARGS.positional}' \
+    --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" --arg p "${BATCH_PREFLIGHT:-}" \
+    '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l, preflight: $p, problems: $ARGS.positional}' \
     --args ${problems[@]+"${problems[@]}"}) || exit 2
 ((start)) || { echo "$settings"; exit 0; }
 # The start's other parts, each its own result: none decides whether another runs.
@@ -67,4 +76,23 @@ listed() {
         jq -ce 'select(.landing | type == "array" and all(type == "number" and . >= 1 and . == floor)) | .landing' 2>/dev/null
 }
 landing=$(listed) || landing=$(listed) || landing=null
-jq -c --argjson j "$jev_ok" --argjson l "$landing" '. + {jev_ok: $j, landing: $l}' <<<"$settings"
+# The preflight, in the background under a watchdog, so a command that hangs is cut off.
+preflight_ok=null
+if [[ -n ${BATCH_PREFLIGHT:-} ]]; then
+    out=$(mktemp) || exit 2
+    trap 'rm -f "$out"' EXIT
+    (cd "$BATCH_ROOT" && exec bash -c "$BATCH_PREFLIGHT") >"$out" 2>&1 </dev/null &
+    pid=$!
+    (sleep "$BATCH_PREFLIGHT_S" && kill -TERM "$pid") >/dev/null 2>&1 &
+    dog=$!
+    wait "$pid"
+    rc=$?
+    kill "$dog" 2>/dev/null
+    wait "$dog" 2>/dev/null
+    last=$(grep -v '^[[:space:]]*$' "$out" | tail -1 | cut -c1-300)
+    if ((rc == 0)); then why=''
+    elif ((rc == 143)); then why="cut off after ${BATCH_PREFLIGHT_S} s"
+    else why="exit $rc${last:+: $last}"; fi
+    preflight_ok=$(jq -nc --argjson ok "$( ((rc == 0)) && echo true || echo false)" --arg w "$why" '{ok: $ok, why: $w}')
+fi
+jq -c --argjson j "$jev_ok" --argjson l "$landing" --argjson p "$preflight_ok" '. + {jev_ok: $j, landing: $l, preflight_ok: $p}' <<<"$settings"

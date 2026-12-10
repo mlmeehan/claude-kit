@@ -95,8 +95,9 @@ const CMD = S({ exit: INT, out: STR })
 // batch-settings --start's JSON: the settings, and a result for each other part of the start: jev_ok whether Jev
 // answers (null: Jev is off, and nothing was asked), landing the PRs left labeled batch-landing (null: not listed).
 // startWord holds the parts to what the settings say.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {} })
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {} })
 const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) &&
+  (v.preflight ? !!v.preflight_ok && typeof v.preflight_ok.ok === 'boolean' && typeof v.preflight_ok.why === 'string' : v.preflight_ok === null) &&
   (v.landing === null || (Array.isArray(v.landing) && v.landing.every((n) => Number.isInteger(n) && n > 0)))
 const SCOPE = S({
   order: ARR(S({ number: INT, title: STR, blocked_by: ARR(INT) })),
@@ -303,6 +304,8 @@ const conf = await command('settings', 'Select', 'batch-settings --start', { jso
 if (!conf) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the settings step died'] }
 if (conf.problems.length) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: conf.problems }
 if (!conf.gate) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the project sets no gate: set BATCH_GATE in .claude/batch.env to the command its CI runs'] }
+// The project's own check that a run may start (BATCH_PREFLIGHT): a failure stops it before anything is claimed.
+if (conf.preflight && !conf.preflight_ok.ok) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: [`the project's preflight (BATCH_PREFLIGHT) failed: ${conf.preflight_ok.why}`] }
 // Jev is optional and off unless the settings turn it on: then the start checked it answers.
 JEV = conf.jev_ok === true
 if (conf.jev && !JEV) log('Jev is unavailable: this run follows each section\'s no-Jev rule')

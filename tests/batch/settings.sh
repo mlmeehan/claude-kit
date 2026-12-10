@@ -143,6 +143,22 @@ check "--start whose listing fails once asks again: listed" bash -c "jq -e '.lan
 echo '[{"number": "x"}]' >"$tmp/landing"
 start
 check "--start with a listing that isn't PR numbers: null" sj '.landing == null'
+check "  no preflight set: preflight_ok null" sj '.preflight == "" and .preflight_ok == null'
+# BATCH_PREFLIGHT: run from the project's root, its exit and last line the result.
+# shellcheck disable=SC2016 # the preflight itself expands $FIX
+printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT=pwd >"$FIX/ran"; exit 0\n' >"$file"
+start
+check "a preflight that exits 0: ok, run from the project's root" bash -c "jq -e '.preflight_ok == {ok: true, why: \"\"}' <(tail -1 '$tmp/out') >/dev/null && [[ \$(cat '$tmp/ran') == \$(cd '$BATCH_ROOT' && pwd -P) || \$(cat '$tmp/ran') == '$BATCH_ROOT' ]]"
+printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT=echo checking; echo the other system is running; exit 3\n' >"$file"
+start
+check "one that fails: not ok, its exit and last line the why" sj '.preflight_ok == {ok: false, why: "exit 3: the other system is running"}'
+printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT=sleep 30\nBATCH_PREFLIGHT_S=1\n' >"$file"
+SECONDS=0
+start
+check "one that hangs is cut off at BATCH_PREFLIGHT_S" bash -c "(( $SECONDS < 10 )) && jq -e '.preflight_ok == {ok: false, why: \"cut off after 1 s\"}' <(tail -1 '$tmp/out') >/dev/null"
+printf 'BATCH_GATE=make check\nBATCH_PREFLIGHT_S=0\n' >"$file"
+start
+check "a BATCH_PREFLIGHT_S out of range is a problem" sj '.problems | any(test("BATCH_PREFLIGHT_S"))'
 printf 'BATCH_OWNER_PATHS=^(oops\n' >"$file"
 echo '[{"number": 42}]' >"$tmp/landing"
 start
