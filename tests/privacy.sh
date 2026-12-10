@@ -2,13 +2,15 @@
 # tests/privacy.sh [-C DIR] [--staged] [--untracked] [-- PATHSPEC...]: fail (exit 1) when a file git would publish holds
 # personal data (CLAUDE.md: nothing personal or private), printing file:line and the kind of each hit, never the text.
 #   - an absolute home-directory path (/Users/<name>/, /home/<name>/, C:\Users\<name>), placeholders such as "you",
-#     "user" or "runner" aside; a Claude session's temp folder (/tmp/claude-<uid>/); an encoded ~/.claude/projects name;
+#     "user" or "runner" aside; a Claude session's temp folder (/tmp/claude-<uid>/, but one naming a placeholder
+#     project such as -Users-you-my-project); an encoded ~/.claude/projects name;
 #   - on a developer's machine only (not when CI is set): this machine's host name and git user.email, read at run time,
 #     so this file names nobody;
 #   - secrets, by gitleaks with the repo's .gitleaks.toml, when gitleaks is installed.
 # By default it checks the tracked files (working tree and index), so untracked files are skipped until staged.
 # --staged checks only the index (the commit guard); --untracked adds untracked files that aren't ignored. -C DIR scans
-# the repository at DIR (default: this one), PATHSPECs relative to DIR. Exit 0 clean, 1 hits, 2 usage or not a repo.
+# the repository at DIR (default: this one), PATHSPECs relative to DIR; with none, all but the docs mirror,
+# docs/claude-code/. Exit 0 clean, 1 hits, 2 usage or not a repo.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$here/.. staged=0 untracked=0
@@ -24,7 +26,10 @@ done
 if ! cd "$dir" 2>/dev/null || ! top=$(git rev-parse --show-toplevel 2>/dev/null); then
   echo "privacy: not a git repository: $dir" >&2; exit 2
 fi
-(($#)) || set -- ':/'
+# docs/claude-code/ is a byte-for-byte mirror of Claude Code's public docs (.claude/skills/claude-code-docs), checked by
+# its manifest: its example home paths and tokens are Anthropic's, and editing them would break the
+# manifest, so it is left out here and in .gitleaks.toml. A PATHSPEC given names its own scope.
+(($#)) || set -- ':/' ':(top,exclude)docs/claude-code/'
 # Tools outside a non-login PATH (a hook's), found the same way on any machine.
 PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
 
@@ -41,7 +46,8 @@ hits=$({ grepin -E -e "$wide" -- "$@" 2>/dev/null || :; } | perl -ne '
   chomp; my ($f, $n, $t) = /^(.*?):(\d+):(.*)$/ or next;
   print "$f:$n: home directory path\n" if $t =~ m#(?<![\w.}\$-])/(?:Users|home)/(?!$ph/)[\w.-]+/#;
   print "$f:$n: Windows home directory path\n" if $t =~ m#(?<!\w)[A-Za-z]:\\+Users\\+(?!(?:$ph|public|default)\b)[\w.-]#i;
-  print "$f:$n: Claude session temp folder\n" if $t =~ m#/tmp/claude-\d+/#;
+  # One followed by a placeholder project (-Users-you-my-project, as Claude Code'"'"'s own docs write it) is an example.
+  print "$f:$n: Claude session temp folder\n" if $t =~ m#/tmp/claude-\d+/(?!-(?:Users|home)-$ph(?:-|\b))#;
   print "$f:$n: encoded ~/.claude/projects path\n" if $t =~ m#\.claude/projects/-(?!(?:Users|home)-$ph(?:-|\b))[A-Za-z0-9]#;
 ') || { echo "privacy: the path scan failed" >&2; exit 2; }
 # This machine's host name and git email, as whole words, on a developer's machine only: on CI they are the runner's.

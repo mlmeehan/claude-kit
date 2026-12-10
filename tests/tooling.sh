@@ -59,9 +59,20 @@ git -C "$repo" add leak.txt
 CI=1 "$priv" -C "$repo" --staged >/dev/null; status=$?
 check "a staged file is scanned" test $status = 1
 git -C "$repo" rm -q --cached leak.txt
-printf '/home/runner/work\n/Users/you/repo\n"$tmp/home/.claude"\n' >"$repo/fine.txt"; git -C "$repo" add fine.txt
+# A temp folder naming a placeholder project is the docs' example; built at run time so this file holds none.
+ex=/private/tmp/claude"-501/-Users-you-my-project/tasks"
+printf '/home/runner/work\n/Users/you/repo\n"$tmp/home/.claude"\n%s\n' "$ex" >"$repo/fine.txt"; git -C "$repo" add fine.txt
 CI=1 "$priv" -C "$repo" --staged >/dev/null; status=$?
 check "placeholders and \$tmp/home pass" test $status = 0
+mkdir -p "$repo/docs/claude-code"
+printf 'see %s/x\n' "$home_path" >"$repo/docs/claude-code/page.md"; cp "$repo/docs/claude-code/page.md" "$repo/docs/review.md"
+git -C "$repo" add docs/claude-code/page.md
+CI=1 "$priv" -C "$repo" --staged >/dev/null; status=$?
+check "the Claude Code docs mirror isn't scanned" test $status = 0
+git -C "$repo" add docs/review.md
+out=$(CI=1 "$priv" -C "$repo" --staged); status=$?
+check "  the rest of docs/ is" test "$status:$(grep -c docs/ <<<"$out")" = "1:1"
+git -C "$repo" rm -rq --cached docs; rm -r "$repo/docs"
 "$priv" -C "$tmp/none" >/dev/null 2>&1; status=$?
 check "not a repository: 2" test $status = 2
 win='C:\Us''ers\jdoe\proj' linux=/ho"me/jdoe/proj" encoded=.claude/proj"ects/-Users-jdoe-proj"

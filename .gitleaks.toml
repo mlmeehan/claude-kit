@@ -7,6 +7,12 @@ title = "claude-kit"
 [extend]
 useDefault = true
 
+# docs/claude-code/ mirrors Claude Code's public docs byte for byte (its manifest checks them): their placeholder
+# tokens and paths are Anthropic's examples, not this repo's.
+[allowlist]
+description = "The Claude Code docs mirror"
+paths = ['''^docs/claude-code/''']
+
 [[rules]]
 id = "home-directory-path"
 description = "An absolute path into someone's home directory"
@@ -24,6 +30,10 @@ id = "claude-session-temp-path"
 description = "A Claude Code session's temp folder, which names the machine's user id and session"
 regex = '''(?:/private)?/tmp/claude-[0-9]+/'''
 keywords = ["/tmp/claude-"]
+[[rules.allowlists]]
+description = "A placeholder project, as Claude Code's own docs write it, names nobody"
+regexTarget = "line"
+regexes = ['''(?i)/tmp/claude-[0-9]+/-(?:Users|home)-(?:you|user|username|runner|example|someone|me|name)(?:-|\b)''']
 
 [[rules]]
 id = "claude-encoded-project-path"
