@@ -161,6 +161,7 @@ function fakes(o) {
   const mainSeq = [...(o.mainSeq || [])], ciSeq = [...(o.ciSeq || [])], gateSeq = [...(o.gateSeq || [])], landSeq = [...(o.landSeq || [])], repairSeq = [...(o.repairSeq || [])], deaths = { ...(o.deaths || {}) }, throws = { ...(o.throws || {}) }
   // The PR step: each call takes the next of o.prSeq ('refused' or 'open'), then o.prAlways, else it opens.
   const prSeq = [...(o.prSeq || [])]
+  const prCheckSeq = [...(o.prCheckSeq || [])]
   // The gate's runs by sha, each run started (its sha, " again" for --again), the gate's calls, the pushes it found, and
   // the gate repairs.
   const gates = { runs: {}, starts: [], calls: 0, moves: 0, repairs: 0 }
@@ -391,6 +392,13 @@ function fakes(o) {
       const x = prSeq.shift() || o.prAlways || 'open'
       return x === 'refused' ? { pr: 0, url: '', why: 'check_x fails at f1:2' } : { pr: 9, url: 'u', why: '' }
     }
+    // batch-pr check: the PR its command names, as asked (a draft from the branch to main, closing what it was given),
+    // changed by the next of o.prCheckSeq.
+    if (l === 'pr check') {
+      const m = /\nbatch-pr check (\d+) --head (\S+)(?: --closes ([\d ]+))?$/.exec(prompt) || []
+      const over = prCheckSeq.shift() || {}
+      return J({ pr: +m[1], ok: true, draft: true, head: m[2], base: 'main', closes: m[3] ? m[3].split(' ').map(Number) : [], missing: [], extra: [], why: '', ...over })
+    }
     // batch-ci --wait: its JSON, the state its rules give.
     if (l === 'ci') { const x = ciSeq.shift() || o.ciAlways || 'pass'; return J({ state: x.state || x, failed: x.failed || (x === 'fail' ? ['rust'] : []), head: typeof x === 'object' && 'head' in x ? x.head : tip() }) }
     if (l === 'ci repair' || l === 'land repair' || l === 'pr repair') { const x = repairSeq.shift() || 'fixed'; if (x === 'fixed') push('repair'); return { action: x, why: 'because' } }
@@ -408,6 +416,7 @@ function fakes(o) {
     }
     // batch-land --hold after a land (holdJson): o.holdSays what the hold finds, o.draftFails that it can't hold the PR,
     // o.holdAnswer the step's answer as it is.
+    if (l === 'pr hold') return holdJson(+/\nbatch-land --hold (\d+)$/.exec(prompt)[1], '', o.holdSays)
     if (l === 'draft') {
       if (o.holdAnswer !== undefined) return o.holdAnswer
       const [, pr, sha] = /\nbatch-land --hold (\d+) ([0-9a-f]{40})$/.exec(prompt) || []
@@ -885,6 +894,29 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('and the round record carries the warning', JSON.parse(b64(prompts.round)).reasons.some((x) => /merged at a head that wasn't reviewed/.test(x)))
   ;({ r, prompts } = await run({}))
   check('a clean merge says clean, at the reviewed head', commentOf(prompts.round).includes(`**Batch 2026-12-05-1:** merged, clean at ${H(1)}`) && r.merged_unreviewed === null && JSON.parse(b64(prompts.round)).reasons.length === 0)
+  // The PR is the runner's to open (its own pr create, which the project's hooks see); its Closes lines are batch-pr
+  // closes', and batch-pr check reads back from GitHub that it is a draft from the branch to main closing exactly the
+  // merged issues.
+  ;({ r, calls, prompts } = await run({}))
+  check('the PR step is told the Closes lines batch-pr closes prints, and the PR is checked after it', /Its Closes lines are what `batch-pr closes 1 2 3` prints, exactly: no other issue\./.test(prompts.pr) && calls.indexOf('pr check') === calls.indexOf('pr') + 1 && /\nbatch-pr check 9 --head 1-batch-x --closes 1 2 3$/.test(prompts['pr check']) && r.outcome === 'merged')
+  ;({ r, calls, prompts } = await run({ prCheckSeq: [{ ok: false, extra: ['#7'], why: "it closes #7, which the batch didn't merge" }] }))
+  check('a PR closing an issue the batch did not merge gets one more PR step, to edit its body, and checked again goes on', count2(calls, 'pr') === 2 && count2(calls, 'pr check') === 2 && /PR #9 is open, but it closes #7, which the batch didn't merge\. Edit its body \(batch-gh pr edit 9 --body-file -\)/.test(prompts.pr) && r.outcome === 'merged')
+  const wrong = { ok: false, extra: ['#7'], why: "it closes #7, which the batch didn't merge" }
+  ;({ r, calls } = await run({ prCheckSeq: [wrong, wrong] }))
+  check('one still wrong stops before CI: a draft, never landed, the why in the reasons', r.outcome === 'escalated' && r.draft && has(r, /the PR isn't the one the batch asked for: it closes #7/) && !calls.includes('ci') && !calls.includes('land') && count2(calls, 'pr') === 2)
+  const ready = { ok: false, draft: false, why: "it isn't a draft" }
+  ;({ r, calls } = await run({ prCheckSeq: [ready] }))
+  check('a PR that opened ready is held at once, checked again, and goes on as a draft', count2(calls, 'pr hold') === 1 && calls.indexOf('pr hold') > calls.indexOf('pr check') && count2(calls, 'pr check') === 2 && r.outcome === 'merged' && count2(calls, 'pr') === 1)
+  ;({ r, calls } = await run({ prCheckSeq: [ready, ready] }))
+  check('one the hold leaves ready stops before CI, named', r.outcome === 'escalated' && has(r, /isn't the one the batch asked for: it isn't a draft/) && !calls.includes('ci') && !calls.includes('land'))
+  ;({ r, calls, prompts } = await run({ prCheckSeq: [{ ok: false, draft: false, head: '2-batch-y', why: 'its branch is 2-batch-y, not 1-batch-x' }] }))
+  check("a PR from another branch isn't the batch's: never held, edited, landed or commented on, the round stopped on it", count2(calls, 'pr') === 1 && !calls.includes('pr hold') && !calls.includes('draft') && !calls.includes('land') && !calls.includes('pr repair') && has(r, /returned #9, which isn't the batch's: its branch is 2-batch-y/) && JSON.parse(b64(prompts.round)).pr !== 9)
+  ;({ r, calls } = await run({ findings: true, sticky: true, prCheckSeq: [wrong, wrong] }))
+  check('a PR opened after the round stopped, still wrong, adds its why to the reasons', r.outcome === 'escalated' && has(r, /the PR isn't the one the batch asked for: it closes #7/) && count2(calls, 'pr') === 2 && !calls.includes('land'))
+  ;({ r, calls } = await run({ prCheckSeq: [{ ok: true, why: '', closes: [1] }] }))
+  check("a relay's ok that doesn't fit what it stands for isn't taken: asked again", count2(calls, 'pr check') === 2 && r.outcome === 'merged')
+  ;({ r, calls } = await run({ deaths: { 'pr check': 2 } }))
+  check("a check that dies twice leaves it unchecked: a draft, no land", r.outcome === 'escalated' && has(r, /closing issues couldn't be checked/) && !calls.includes('land'))
   // The verdict comment is batch-panel round's: the payload carries the facts, capped, and the comment's fate.
   ;({ r, calls, prompts } = await run({ findings: true, landAlways: 9 }))
   {
@@ -1555,13 +1587,13 @@ exit 0
   // Through the script: a note after any command step's JSON (or its id) changes nothing, not even
   // the number of calls, and the lenient read is logged. The owner check alone is strict: exit 0 with any text is
   // unchecked.
-  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'round', 'slices', 'slices r', 'gate'])
+  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'round', 'slices', 'slices r', 'gate', 'pr check', 'pr hold'])
   const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev').replace(/^hold \d+$/, 'hold')
   {
     const off = [], logged = new Set(), jsonLabels = new Set(), tried = new Set()
     const sig = (x) => JSON.stringify([x.r.outcome, x.r.merged, x.r.reasons, x.r.cleanup, x.r.answers_unread, x.calls])
     for (const [o, args] of [[{}, {}], [{ ...boss, answerSeq: [[2]] }, {}], [{ landSeq: [4, 0], landing: [42], findings: true }, {}], [{ deaths: { land: 1 }, holdSays: 'MERGED' }, {}],
-      [{}, { issues: [100] }], [{ parts: { 1: ['a', 'b'] }, conflict: 2 }, {}], [{ order: [1], stuck: 1 }, {}], [{ landAlways: 9 }, {}], [{}, { land: false }], [{ mainSeq: ['conflict'], ciSeq: ['pending', 'pass'] }, {}]]) {
+      [{}, { issues: [100] }], [{ parts: { 1: ['a', 'b'] }, conflict: 2 }, {}], [{ order: [1], stuck: 1 }, {}], [{ landAlways: 9 }, {}], [{}, { land: false }], [{ mainSeq: ['conflict'], ciSeq: ['pending', 'pass'] }, {}], [{ prCheckSeq: [{ ok: false, draft: false, why: "it isn't a draft" }] }, {}]]) {
       const base = await run(o, args)
       const labels = [...new Set(base.seen.filter((x) => x.opts.agentType === 'batch:batch-command').map((x) => x.label))].filter((l) => l !== 'owner check')
       for (const l of labels) {

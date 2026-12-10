@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# The batch workflow's PR helpers (the runbook, PR): the lines that close the batch's issues, and the check that the PR
+# the PR step opened is the one the batch asked for. The PR itself is the runner's, opened by its own `batch-gh pr
+# create`, so the project's hooks see that command.
+#
+#   batch-pr closes <n>...    prints a "Closes #<n>" line for each issue, in order, once each: the lines the PR's body
+#                             carries, as printed (the PR step runs it). Exits 2 on usage, or with no issue.
+#   batch-pr check <pr> --head <branch> [--closes <n>...]
+#                             changes nothing. Reads the PR and the repository and prints, as its last line, one JSON
+#                             object:
+#       {"pr": N, "ok": bool, "draft": bool|null, "head": "<branch>"|null, "base": "<branch>"|null,
+#        "closes": [n], "missing": [n], "extra": ["#n" | "<owner>/<repo>#n"], "why": "..."}
+#                             closes: the issues of this repository GitHub says a merge of the PR closes
+#                             (closingIssuesReferences); missing: those given that it doesn't close; extra: what it
+#                             closes that wasn't given, another repository's issues among them. ok only when the PR is
+#                             open, a draft, from <branch>, to the repository's default branch, and closes exactly the
+#                             issues given; why says what isn't so (empty when ok). Exits 0 either way; 1 when GitHub
+#                             couldn't be read (ok false, the rest null or empty, why the reason); 2 on usage.
+# Every gh call goes through batch-gh.
+set -uo pipefail
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
+usage() { echo "usage: batch-pr closes <n>... | check <pr> --head <branch> [--closes <n>...]" >&2; exit 2; }
+num='^[1-9][0-9]{0,9}$'
+
+case ${1:-} in
+closes)
+    shift
+    (($#)) || usage
+    seen=' '
+    for n in "$@"; do
+        [[ $n =~ $num ]] || usage
+        [[ $seen == *" $n "* ]] && continue
+        seen+="$n "
+        echo "Closes #$n"
+    done
+    exit 0 ;;
+check) shift ;;
+*) usage ;;
+esac
+
+[[ ${1:-} =~ $num ]] || usage
+pr=$1 head='' closes=()
+shift
+while (($#)); do
+    case $1 in
+    --head) [[ ${2:-} =~ ^[A-Za-z0-9._/-]+$ ]] || usage; head=$2; shift 2 ;;
+    --closes)
+        shift
+        while (($#)) && [[ $1 != --* ]]; do [[ $1 =~ $num ]] || usage; closes+=("$1"); shift; done ;;
+    *) usage ;;
+    esac
+done
+[[ -n $head ]] || usage
+# shellcheck source=../lib/common.sh
+. "$here/../lib/common.sh" || exit 2
+gh=$BATCH_GH
+
+unread() {
+    jq -nc --argjson p "$pr" --arg w "$1" \
+        '{pr: $p, ok: false, draft: null, head: null, base: null, closes: [], missing: [], extra: [], why: $w}'
+    exit 1
+}
+v=$("$gh" pr view "$pr" --json number,state,isDraft,headRefName,baseRefName,closingIssuesReferences 2>/dev/null) ||
+    unread "can't read #$pr"
+repo=$("$gh" repo view --json nameWithOwner,defaultBranchRef 2>/dev/null) || unread "can't read the repository"
+jq -ce --argjson p "$pr" --arg h "$head" --argjson repo "$repo" '
+    ($repo.nameWithOwner | ascii_downcase) as $me
+    | ($repo.defaultBranchRef.name // "") as $main
+    | [$ARGS.positional[] | tonumber] as $want
+    | select(.number == $p and (.state | type == "string") and (.closingIssuesReferences | type == "array"))
+    # A reference whose repository is named and is another is another repository'"'"'s issue, whatever its number.
+    | [.closingIssuesReferences[]
+        | {n: .number, at: (if (.repository.owner.login // "") != "" and (.repository.name // "") != ""
+                            then "\(.repository.owner.login)/\(.repository.name)" else "" end)}
+        | .own = (.at == "" or (.at | ascii_downcase) == $me)] as $refs
+    | ([$refs[] | select(.own) | .n] | unique) as $have
+    | ([$want[] | select(. as $n | $have | index($n) | not)] | unique) as $missing
+    | ([$refs[] | select((.own | not) or (.n as $n | $want | index($n) | not))
+        | if .own then "#\(.n)" else "\(.at)#\(.n)" end] | unique) as $extra
+    | [ (if .state != "OPEN" then "it is \(.state)" else empty end),
+        (if .isDraft != true then "it isn'"'"'t a draft" else empty end),
+        (if .headRefName != $h then "its branch is \(.headRefName), not \($h)" else empty end),
+        (if $main == "" or .baseRefName != $main then "its base is \(.baseRefName), not the default branch \($main)" else empty end),
+        (if ($missing | length) > 0 then "it doesn'"'"'t close \($missing | map("#\(.)") | join(", "))" else empty end),
+        (if ($extra | length) > 0 then "it closes \($extra | join(", ")), which the batch didn'"'"'t merge" else empty end)
+      ] as $why
+    | {pr: $p, ok: ($why | length == 0), draft: (.isDraft == true), head: .headRefName, base: .baseRefName,
+       closes: $have, missing: $missing, extra: $extra, why: ($why | join("; "))}' --args ${closes[@]+"${closes[@]}"} <<<"$v" 2>/dev/null ||
+    unread "#$pr's answer from GitHub made no sense"

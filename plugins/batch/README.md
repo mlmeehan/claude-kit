@@ -44,7 +44,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
 
   They act only inside the five agents, and inside any other subagent of a session while one of the five is running in it (such as one a builder starts), which the two guards hold to the rules every role keeps. The owner's own thread, and every session running no batch step, pass at once. See [Safety](#safety) for what the guards can and can't stop.
 - **Commands on the Bash `PATH`:**
-  - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-split`, `batch-leaf`, `batch-branch`, `batch-capacity`, `batch-wt-setup`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-gate`, `batch-ci`, `batch-land`, `batch-parents` and `batch-next`;
+  - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-split`, `batch-leaf`, `batch-branch`, `batch-capacity`, `batch-wt-setup`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-gate`, `batch-ci`, `batch-pr`, `batch-land`, `batch-parents` and `batch-next`;
   - the owner's view: `batch-panel` and `batch-runbook`;
   - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-jev`, `batch-record` and `batch-telemetry`.
 
