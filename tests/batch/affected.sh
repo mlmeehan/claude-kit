@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# tests/batch/affected.sh [--list] [FILE...]: run only the tests that cover FILEs (default: what `git diff HEAD` names,
+# plus new files under plugins/ and tests/), instead of all of tests/run.sh. --list prints the choice without running it.
+#   workflows/*.js, agents/*, reference/*, tests/batch/workflow.cjs    node tests/batch/workflow.cjs
+#   plugins/batch/README.md                                            workflow.cjs and capacity.sh, which read it
+#   bin/batch-<x>, hooks/batch-<x>.sh                                  tests/batch/<x>.sh, else every batch test;
+#                                                                      plus workflow.cjs for the scripts it runs
+#   tests/batch/<x>.sh                                                 that test
+#   lib/*, hooks/hooks.json, env.sh, run.sh, any other batch file       every batch test (tests/batch/run.sh)
+#   plugins/<p>/.claude-plugin/*, .claude-plugin/*                     claude plugin validate on it
+#   the other plugins, tests/hooks.sh                                  tests/hooks.sh
+#   .claude/hooks/*, tests/privacy.sh, .gitleaks.toml                  tests/tooling.sh
+# A batch script with no test of its own runs them all, since other tests call it. Finish a round with tests/run.sh.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+top=$(cd "$here/../.." && pwd)
+list=0
+if [[ ${1:-} == --list ]]; then list=1; shift; fi
+if (($# == 0)); then
+  while IFS= read -r f; do set -- "$@" "$f"; done < <(cd "$top" && {
+    git diff --name-only HEAD
+    git ls-files --others --exclude-standard -- plugins tests
+  } 2>/dev/null)
+fi
+picks=()
+add() {
+  local p
+  for p in ${picks[@]+"${picks[@]}"}; do [[ $p == "$1" ]] && return; done
+  picks+=("$1")
+}
+for f in "$@"; do
+  f=${f#"$top"/} f=${f#./}
+  case $f in
+    tests/batch/affected.sh) ;;
+    plugins/batch/workflows/*.js | plugins/batch/agents/* | plugins/batch/reference/* | tests/batch/workflow.cjs) add workflow.cjs ;;
+    plugins/batch/README.md) add workflow.cjs; add capacity.sh ;;
+    plugins/batch/bin/batch-* | plugins/batch/hooks/batch-*.sh)
+      b=${f##*/} t=${f##*/batch-} t=${t%.sh}.sh
+      if [[ $t != env.sh && $t != run.sh && -f $here/$t ]]; then add "$t"; else add ALL; fi
+      case $b in batch-land | batch-runbook | batch-guard.sh) add workflow.cjs ;; esac ;;
+    plugins/*/.claude-plugin/*) add "validate:${f%%/.claude-plugin/*}" ;;
+    .claude-plugin/*) add validate:. ;;
+    tests/batch/env.sh | tests/batch/run.sh | plugins/batch/*) add ALL ;;
+    tests/batch/*.sh) [[ -f $here/${f##*/} ]] && add "${f##*/}" ;;
+    plugins/* | tests/hooks.sh) add hooks.sh ;;
+    .claude/hooks/* | tests/privacy.sh | tests/tooling.sh | .gitleaks.toml) add tooling.sh ;;
+  esac
+done
+if ((${#picks[@]} == 0)); then echo "affected: no test covers: ${*:-nothing changed}"; exit 0; fi
+# Every batch test covers the single ones.
+if [[ " ${picks[*]} " == *" ALL "* ]]; then
+  keep=(ALL)
+  for p in "${picks[@]}"; do case $p in validate:* | hooks.sh | tooling.sh) keep+=("$p") ;; esac; done
+  picks=("${keep[@]}")
+fi
+if ((list)); then printf '%s\n' "${picks[@]}" | sed 's|^ALL$|tests/batch/run.sh|; s|^validate:|claude plugin validate |'; exit 0; fi
+fail=0
+for p in "${picks[@]}"; do
+  echo "== $p"
+  case $p in
+    ALL) "$here/run.sh" || fail=1 ;;
+    validate:*)
+      if command -v claude >/dev/null; then (cd "$top" && claude plugin validate "${p#validate:}") || fail=1
+      else echo "claude not installed: validate skipped"; fi ;;
+    hooks.sh | tooling.sh) "$top/tests/$p" || fail=1 ;;
+    *.cjs) node "$here/$p" || fail=1 ;;
+    *) "$here/$p" || fail=1 ;;
+  esac
+done
+exit $fail
