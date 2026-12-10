@@ -127,6 +127,10 @@ function fakes(o) {
   // The integration branch's tip, which each step that pushes moves.
   let k = 1
   const tip = () => H(k)
+  // kinds[j]: what the push that made H(j) was, which batch-slices reads: 'main' a merge of origin/main that resolved
+  // cleanly (it adds nothing to review), anything else a change.
+  const kinds = {}
+  const push = (kind) => { k++; kinds[k] = kind }
   let lastMain = 'same' // what the last merge main met: a 'main conflict' step resolves it, or (blocked) can't
   // Every answer, the overrides a scenario passes in included, is checked against opts.schema. o.trail: { label: text },
   // text appended to the last line of that label's answer (its out), after the fake answered as it would, so its state
@@ -240,16 +244,36 @@ function fakes(o) {
     // can't be fast-forwarded (exit 1).
     if (l.startsWith('sync r')) {
       if (o.syncRefused) return J({ ok: false, head: tip(), why: "1-batch-x isn't behind origin/1-batch-x: it diverged from it, so it can't be fast-forwarded" }, 1)
-      k++
+      push('push') // someone else's push, which the sync brings in
       return J({ ok: true, head: tip(), why: '' })
     }
-    if (l === 'slices') {
-      if (o.badSliceHead && !died.slices) { died.slices = 1; return { slices: [], changed_paths: ['f1'], head: 'head1' } }
-      if (o.noSlices) return { slices: [], changed_paths: ['f1'], head: tip() }
-      return { slices: [{ id: 's1', paths: ['f1'], issues: [1], lines: 10 }], changed_paths: ['f1', ...(o.ownerPaths || []), ...(o.uncovered ? ['f9'] : [])], head: tip() }
+    // batch-slices <branch> --base <base> [--since <sha>] [--at <sha>], as its contract gives it: the tip is --at, which
+    // must be origin's (else exit 1), or origin's; round 1 slices the branch against the base, a later round only what
+    // the pushes since --since changed, and a merge of main that resolved cleanly (kinds 'main') changes nothing. crc is
+    // the --sum of {head, slices}, by the test's own CRC-32 (zlib's). o.noChanges: round 1 finds no change.
+    // o.slicePaths: more paths in round 1's slice (a directory prefix, a non-ASCII name). Relays that go wrong, each on
+    // the first call of the label only: o.badSliceHead, a head that isn't a sha; o.badCrc, a crc a character off;
+    // o.countOff, slices [] with changed 3. o.staleSlice: every later round answers the tip before the last push.
+    if (l === 'slices' || l.startsWith('slices r')) {
+      const m = /\nbatch-slices 1-batch-x --base (\S+)(?: --since ([0-9a-f]{40}))?(?: --at ([0-9a-f]{40}))?$/.exec(prompt)
+      if (!m) throw new Error(`${l}: command ${prompt.split('\n').pop()}`)
+      if (m[3] && m[3] !== tip()) return J({ error: `--at ${m[3]} isn't origin/1-batch-x` }, 1)
+      const from = m[2] ? +m[2].slice(-4) : 0
+      if (m[2] && (m[2] !== H(from) || from > k)) return J({ error: `${m[2]} isn't an ancestor of the tip` }, 1)
+      const first = !died[`slices ${l}`]
+      died[`slices ${l}`] = 1
+      let slices
+      if (!m[2]) slices = o.noChanges ? [] : [{ id: 's1', paths: ['f1', ...(o.ownerPaths || []), ...(o.slicePaths || [])], issues: [1], lines: 10 }]
+      else slices = Array.from({ length: k - from }, (_, i) => kinds[from + 1 + i]).some((x) => x !== 'main') ? [{ id: 's1', paths: ['f1', ...(o.latePaths || [])], issues: [1], lines: 5 }] : []
+      if (o.countOff && first) slices = []
+      const changed = o.countOff && first ? 3 : slices.reduce((n, x) => n + x.paths.length, 0)
+      const head = o.badSliceHead && first ? 'head1' : o.staleSlice && m[2] ? H(k - 1) : tip()
+      let crc = sumOf(Buffer.from(JSON.stringify({ head, slices })))
+      if (o.badCrc && first) crc = crc.replace(/.$/, (c) => (c === '0' ? '1' : '0'))
+      // o.headOff: the relay miscopied one hex character of the head; it is still a full sha, and only the crc catches it.
+      if (o.headOff && first) return J({ head: head.replace(/.$/, (c) => (c === '0' ? '1' : '0')), slices, changed, crc })
+      return J({ head, slices, changed, crc })
     }
-    // o.staleSlice: a later slicer that reads the tip before the sync, not the synced one.
-    if (l.startsWith('slices r')) return { slices: [{ id: 's1', paths: ['f1'], issues: [1], lines: 5 }], changed_paths: ['f1', ...(o.latePaths || [])], head: o.staleSlice ? H(k - 1) : tip() }
     if (l.startsWith('spec') || l.startsWith('standards')) {
       if (o.lensDies && l.startsWith('spec')) return null
       const round = +l.split(' r').pop()
@@ -267,28 +291,28 @@ function fakes(o) {
       if (o.fixDies) return null
       const ids = JSON.parse(prompt.split('Findings: ')[1]).map((x) => x.id)
       if (o.disputes) return { fixed: [], not_fixed: ids.map((id) => ({ id, why: 'it is fine' })) }
-      k++
+      push('fix')
       return { fixed: ids, not_fixed: [] }
     }
     if (l === 'gate') {
       const g = gateSeq.shift() || o.gateAlways || {}
-      if (g.fixes) k++
+      if (g.fixes) push('gate')
       const head = tip()
-      if (g.ahead) k++ // it pushed again after it read its head: the review reads a later tip than the gate passed
+      if (g.ahead) push('gate') // it pushed again after it read its head: the review reads a later tip than the gate passed
       return { passed: !g.failed && !g.blocked, lines: [], failed: g.failed || [], blocked: g.blocked || '', fixes: g.fixes || 0, notes: '', head: 'head' in g ? g.head : head }
     }
     // batch-main: 'same' (nothing to merge), 'moved' (merged and pushed), 'conflict' (exit 3: the gater's main conflict
     // step resolves it, moving the tip), 'blocked' (exit 3, and the gater can't), 'failed' (exit 1), 'badhead'.
     if (l === 'merge main') {
       const x = lastMain = mainSeq.shift() || 'same'
-      if (x === 'moved') k++
+      if (x === 'moved') push('main')
       if (x === 'conflict' || x === 'blocked') return J({ ok: false, conflict: true, why: 'conflicts with origin/main in: Cargo.lock', head: tip() }, 3)
       if (x === 'failed') return J({ ok: false, conflict: false, why: 'origin/1-batch-x has diverged', head: '' }, 1)
       return J({ ok: true, conflict: false, why: '', head: x === 'badhead' ? 'HEAD' : tip() })
     }
     if (l === 'main conflict') {
       if (lastMain === 'blocked') return { ok: false, why: 'too tangled', head: '' }
-      k++
+      push('resolve')
       return { ok: true, why: '', head: tip() }
     }
     if (l === 'pr') {
@@ -298,7 +322,7 @@ function fakes(o) {
     }
     // batch-ci --wait: its JSON, the state its rules give.
     if (l === 'ci') { const x = ciSeq.shift() || o.ciAlways || 'pass'; return J({ state: x.state || x, failed: x.failed || (x === 'fail' ? ['rust'] : []), head: typeof x === 'object' && 'head' in x ? x.head : tip() }) }
-    if (l === 'ci repair' || l === 'land repair' || l === 'pr repair') { const x = repairSeq.shift() || 'fixed'; if (x === 'fixed') k++; return { action: x, why: 'because' } }
+    if (l === 'ci repair' || l === 'land repair' || l === 'pr repair') { const x = repairSeq.shift() || 'fixed'; if (x === 'fixed') push('repair'); return { action: x, why: 'because' } }
     // batch-land --passed and --hold: the lines they print, for the PR their command names (o.passedPr: another).
     // o.holdSays: what the hold finds instead of an open PR it held: 'MERGED', 'MERGED other' (at OTHER), 'CLOSED'.
     if (l === 'passed' || l === 'draft') {
@@ -361,6 +385,10 @@ let checks = 0, failures = 0
 function check(desc, ok) { checks++; if (!ok) { failures++; console.error('test_batch_workflow: FAIL ' + desc) } }
 const has = (r, re) => re.test(r.reasons.join(' | '))
 const count2 = (calls, l) => calls.filter((c) => c === l).length
+// relayed: a command step's prompt, its board tag and then its command, with no runbook section to read (the relay's
+// rules are its agent definition's). cmdLine: the command, the prompt's last line when no note follows it.
+const relayed = (p) => /^\[batch-step [^\]\n]*\]\nRun exactly this one command/.test(p || '') && !/runbook|Section:/i.test(p || '')
+const cmdLine = (p) => String(p || '').split('\n').pop()
 
 ;(async () => {
   let { r, calls, prompts, seen, logs } = await run({}, { land: false })
@@ -565,7 +593,8 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   // Readers read the commit the round reviews, by the sha the slicer returned, never a branch, HEAD, the worktree or the
   // session's checkout.
   ;({ r, calls, prompts } = await run({ findings: true }))
-  check("the slicer reads origin's tip by its sha, and nothing in the session's checkout", /git rev-parse origin\/1-batch-x\).*every diff and log range ends at that sha, never HEAD or the branch name/.test(prompts.slices) && /Read nothing in the session's checkout/.test(prompts.slices))
+  check('round 1 slices the branch against the base by batch-slices, with no --since or --at', cmdLine(prompts.slices) === 'batch-slices 1-batch-x --base origin/main' && relayed(prompts.slices))
+  check('a later round slices only what came since the reviewed head, with no --at when nothing was synced', cmdLine(prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)}`)
   for (const l of ['spec s1 r1', 'standards s1 r1', 'refute s1.0 r1']) {
     check(`${l} reads the sha the slicer returned, and nothing else`, prompts[l] && prompts[l].includes(`Read the code at ${H(1)} only: git show ${H(1)}:<path>`) && /never the worktree's files, a branch name, HEAD or the session's checkout/.test(prompts[l]))
   }
@@ -599,10 +628,28 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   check('a step dead once is run again', r.outcome === 'merged')
   ;({ r } = await run({ deaths: { slices: 2 } }))
   check('a slicer dead twice leaves a draft', r.outcome === 'escalated' && r.draft && has(r, /could not slice/))
-  ;({ r, calls } = await run({ noSlices: true }))
-  check('no slices for a changed diff reviews the paths anyway', r.outcome === 'merged' && calls.includes('spec rest r1'))
-  ;({ r, prompts } = await run({ uncovered: true }))
-  check('a changed path no slice covers gets a slice', r.outcome === 'merged' && /"f9"/.test(prompts['standards rest r1']) && !/"f1"/.test(prompts['standards rest r1']))
+  // batch-slices covers every changed path (its own tests hold that): what its JSON says is what the round reads, once
+  // the relay's copy is checked against the crc, and no slice means nothing to read.
+  ;({ r, calls, logs } = await run({ noChanges: true }))
+  check('no slices (nothing changed against the base) starts no lens, and the round is clean at the head the script read', r.outcome === 'merged' && !calls.some((c) => /^(spec|standards) /.test(c)) && r.review.rounds === 1 && r.reviewed_head === H(1) && logs.includes('review round 1: nothing changed against origin/main, so no slice to read'))
+  ;({ r, calls, logs } = await run({ mainSeq: ['moved'] }))
+  check('a clean merge of main adds nothing: its round reads no slice, starts no lens, and the gate runs once, at its head', r.outcome === 'merged' && count2(calls, 'slices r2') === 1 && !calls.some((c) => /^(spec|standards) .* r2$/.test(c)) && r.review.rounds === 2 && r.reviewed_head === H(2) && count2(calls, 'gate') === 1 && logs.includes(`review round 2: nothing changed since ${H(1)}, so no slice to read`))
+  ;({ r, calls } = await run({ findings: true, many: 8, disputes: true, fixerRight: true }))
+  check('a round with no slices still reads again a slice whose lens hit its limit', calls.includes('spec s1again r2') && !calls.includes('spec s1 r2') && r.outcome === 'merged')
+  ;({ r, calls } = await run({ countOff: true }))
+  check('no slices with paths changed is a dead step: asked again, then read', count2(calls, 'slices') === 2 && r.outcome === 'merged' && calls.includes('spec s1 r1'))
+  ;({ r, calls } = await run({ badCrc: true }))
+  check("slices that don't match their crc (a character the relay miscopied) are a dead step: asked again, then read", count2(calls, 'slices') === 2 && r.outcome === 'merged' && calls.includes('spec s1 r1'))
+  {
+    const { r, calls } = await run({ headOff: true })
+    check('a head a character off, still a full sha, fails the crc: a dead step, asked again, and the reviewed head is the real one', count2(calls, 'slices') === 2 && r.outcome === 'merged' && r.reviewed_head === H(1))
+  }
+  ;({ r, calls } = await run({ badCrc: true, deaths: { slices: 1 } }))
+  check('a dead slicer, then a crc mismatch, stops the round: a draft, no lens', count2(calls, 'slices') === 2 && r.outcome === 'escalated' && r.draft && has(r, /review round 1 could not slice the diff/) && !calls.some((c) => /^(spec|standards) /.test(c)))
+  ;({ r, calls, prompts } = await run({ slicePaths: ['src/', 'docs/café ✓ 😀.md'] }))
+  check('a directory prefix and a non-ASCII path pass the crc, and reach the lenses as given', r.outcome === 'merged' && count2(calls, 'slices') === 1 && prompts['spec s1 r1'].includes('"src/"') && prompts['spec s1 r1'].includes('café ✓ 😀'))
+  ;({ prompts } = await run({}, { base: 'origin/7-batch-z' }))
+  check("a round on another batch's branch slices against it", cmdLine(prompts.slices) === 'batch-slices 1-batch-x --base origin/7-batch-z')
   ;({ r, calls, prompts } = await run({ findings: true, many: 8 }))
   check('a lens at its findings limit reads the slice again in full', r.outcome === 'merged' && calls.includes('spec s1again r2') && /against origin\/main/.test(prompts['spec s1again r2']) && prompts['spec s1 r2'].includes(`since ${H(1)}`))
   ;({ r, calls } = await run({ findings: true, fixDies: true }))
@@ -654,7 +701,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   // worktree is fast-forwarded to it, and the round reads exactly the sha that sync returned.
   ;({ r, calls, prompts } = await run({ landSeq: [4, 0] }))
   check('a moved head is synced before the next review', calls.indexOf('sync r2') > calls.indexOf('land') && calls.indexOf('sync r2') < calls.indexOf('slices r2') && count2(calls, 'sync r2') === 1)
-  check('the slicer is told the synced sha, and returns it as head', prompts['slices r2'].includes(`Read 1-batch-x at ${H(2)}, origin's tip, which its worktree now holds`) && r.reviewed_head === H(2))
+  check('the slicer is given the synced sha as --at, after --since the reviewed head, and its head is the reviewed one', cmdLine(prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)} --at ${H(2)}` && r.reviewed_head === H(2))
   check('every reader of that round reads the synced sha', ['spec s1 r2', 'standards s1 r2'].every((l) => prompts[l].includes(`at ${H(2)}, since ${H(1)} (git diff ${H(1)}..${H(2)})`) && prompts[l].includes(`git show ${H(2)}:<path>`)))
   check('and lands at it', prompts.land.includes(`\nbatch-land 9 '${H(2)}'\n`))
   ;({ r, calls, prompts } = await run({ landSeq: [4, 0], findings: true, findIn: [2] }))
@@ -874,8 +921,20 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   ;({ r, calls, seen } = await run({ jevDown: true }))
   check('the steps before the claim are tagged batch=unclaimed, though the run was given an id', ['settings', 'jev check', 'landing', 'batch id'].every((l) => seen.find((x) => x.label === l).prompt.startsWith('[batch-step batch=unclaimed ')) && seen.find((x) => x.label === 'panel').prompt.startsWith('[batch-step batch=2026-12-05-1 '))
   check('a Jev check that fails turns Jev off, and the run goes on', r.outcome === 'merged' && !calls.some((c) => c.startsWith('jev ') && c !== 'jev check') && /Jev is off this run/.test(seen.find((x) => x.label === 'triage #1').prompt))
-  ;({ prompts } = await run({}))
-  check('every step reads its section of the runbook through batch-runbook', /batch-runbook/.test(prompts['triage #1']) && /batch-runbook/.test(prompts['batch id']))
+  // A command step's prompt is its tag and its command: the relay's rules are its agent definition's, and it reads no
+  // runbook. Every other step reads its section through batch-runbook, and its prompt names the section.
+  {
+    const off = [], kinds = new Set()
+    for (const [o, args] of [[{}, {}], [{ findings: true, disputes: true }, {}], [{ landAlways: 4 }, {}], [{ ciSeq: ['fail'] }, {}], [{ conflict: 1 }, {}], [{ parts: { 1: ['a', 'b'] } }, {}],
+      [{ mainSeq: ['conflict'] }, {}], [{}, { issues: [100] }], [{ prSeq: ['refused'] }, {}], [{ landSeq: [8, 0] }, {}], [{ escalate: true, answerSeq: [[2]] }, {}]]) {
+      for (const s of (await run(o, args)).seen) {
+        kinds.add(s.opts.agentType)
+        if (s.opts.agentType === 'batch:batch-command') { if (!relayed(s.prompt)) off.push(`${s.label} (a relay asked to read the runbook)`) }
+        else if (!/batch-runbook/.test(s.prompt) || !/\nSection: [^.\n]+\./.test(s.prompt)) off.push(`${s.label} (no section to read)`)
+      }
+    }
+    check(`command prompts read no runbook, and every judging step's prompt still names its section to read with batch-runbook (${[...new Set(off)].slice(0, 4).join(', ') || 'ok'})`, !off.length && kinds.size === ROLES.length)
+  }
 
   // Paths the tests above leave out, each with the reason it gives. The failure messages are pinned word for word where
   // the refactors move the code that writes them.
@@ -920,11 +979,11 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   ;({ r, calls } = await run({ order: [], queueEmpty: true }))
   check('an empty order is nothing to do, the queue empty, and the round still recorded', r.outcome === 'nothing' && r.queue_empty === true && !calls.some((c) => c.startsWith('triage')) && !calls.includes('leftovers') && calls[calls.length - 1] === 'round' && /batch-next/.test(r.next))
   ;({ r, calls, prompts } = await run({}, { issues: [100] }))
-  check('named issues build and land like the queue', r.outcome === 'merged' && !calls.includes('select') && /Section: Command\./.test(prompts.scope))
+  check('named issues build and land like the queue', r.outcome === 'merged' && !calls.includes('select') && relayed(prompts.scope))
   ;({ r, calls, prompts } = await run({ parts: { 1: ['a', 'b'] } }))
-  check('a split is filed by a command step, and the rest builds', /Section: Command\./.test(prompts['split #1']) && r.outcome === 'merged' && JSON.stringify(r.merged) === '[2,3]')
+  check('a split is filed by a command step, and the rest builds', relayed(prompts['split #1']) && r.outcome === 'merged' && JSON.stringify(r.merged) === '[2,3]')
   ;({ r, calls, prompts } = await run({ order: [1], stuck: 1 }))
-  check('nothing merged removes the branch by a command step, and records the stuck issue', /Section: Command\./.test(prompts['remove branch']) && r.stuck[0].number === 1 && calls.includes('ledger') && calls[calls.length - 1] === 'round')
+  check('nothing merged removes the branch by a command step, and records the stuck issue', relayed(prompts['remove branch']) && r.stuck[0].number === 1 && calls.includes('ledger') && calls[calls.length - 1] === 'round')
 
   // The steps that run one command: each as the command role, by the runbook's Command section, its command exactly,
   // alone on its own line, the model and effort it runs with (the role's haiku and low, or the model the step names),
@@ -963,6 +1022,9 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
     { label: 'round', cmd: /^batch-panel round --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2 },
     { label: 'answers r1', cmd: 'batch-panel answered --issues 2 4', model: 'haiku', o: { escalate: true }, n: 1, died: 2 },
     { label: 'remove merged', cmd: 'batch-branch remove 1-batch-x --merged 9', model: 'haiku', n: 1, died: 1, no: 1, noOpt: { keepMerged: 'the worktree holds untracked files' }, noBy: 'a refusal' },
+    { label: 'slices', cmd: 'batch-slices 1-batch-x --base origin/main', model: 'sonnet', n: 1, died: 2, no: 2, noOpt: { badCrc: true }, noBy: 'a crc a character off' },
+    { label: 'slices r2', cmd: `batch-slices 1-batch-x --base origin/main --since ${H(1)}`, model: 'sonnet', o: { findings: true }, n: 1, died: 2 },
+    { label: 'slices r2', cmd: `batch-slices 1-batch-x --base origin/main --since ${H(1)} --at ${H(2)}`, model: 'sonnet', o: { landSeq: [4, 0] }, n: 1, died: 2, no: 2, noOpt: { staleSlice: true }, noBy: 'a head not the synced one' },
   ]
   // The command a prompt holds: the last line that is a batch command, alone on its line.
   const commandOf = (p) => { const own = p.split('\n').filter((x) => /^batch-[\w-]+( |$)/.test(x)); return own.length ? own[own.length - 1] : '' }
@@ -970,7 +1032,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   const tableOk = (x, seen) => {
     const bad = []
     for (const s of seen.filter((y) => y.label === x.label)) {
-      if (sectionOf(s.prompt) !== 'Command') bad.push(`section ${sectionOf(s.prompt)}`)
+      if (!relayed(s.prompt)) bad.push(`section ${sectionOf(s.prompt)} or a runbook read`)
       const c = commandOf(s.prompt)
       if (typeof x.cmd === 'string' ? c !== x.cmd : !x.cmd.test(c)) bad.push(`command ${JSON.stringify(c)}`)
       if (s.model !== x.model || s.effort !== 'low') bad.push(`model ${s.model} effort ${s.effort}`)
@@ -982,7 +1044,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   for (const x of CMD_STEPS) {
     const res = await run(x.o || {}, x.args || {})
     const bad = tableOk(x, res.seen)
-    check(`${x.label}: the command role, section Command, its command, ${x.model}/low, { exit, out } (${bad.join('; ') || 'ok'})`, !bad.length)
+    check(`${x.label}: the command role, no runbook read, its command, ${x.model}/low, { exit, out } (${bad.join('; ') || 'ok'})`, !bad.length)
     const n = (cs) => cs.filter((c) => c === x.label).length
     check(`${x.label}: ${x.n} call in its scenario`, n(res.calls) === x.n)
     const d = await run({ ...(x.o || {}), deaths: { [x.label]: 1 } }, x.args || {})
@@ -1004,7 +1066,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
       const like = res.seen.filter((s) => s.label.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev') === x.label.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev'))
       for (const s of like) {
         const sec = sectionOf(s.prompt)
-        if (sec !== 'Command' || s.opts.agentType !== 'batch:batch-command' || s.model !== x.model || s.effort !== 'low' || Object.keys(s.opts.schema.properties).sort().join() !== 'exit,out') wide.push(`${s.label}: ${sec} ${s.model}/${s.effort}`)
+        if (!relayed(s.prompt) || s.opts.agentType !== 'batch:batch-command' || s.model !== x.model || s.effort !== 'low' || Object.keys(s.opts.schema.properties).sort().join() !== 'exit,out') wide.push(`${s.label}: ${sec} ${s.model}/${s.effort}`)
       }
     }
   }
@@ -1026,7 +1088,7 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
     }
     const off = [...lines].filter(([c]) => !c || !guardPasses(c)).map(([c, l]) => `${l}: ${JSON.stringify(c)}`)
     const scripts = new Set([...lines.keys()].map((c) => c.split(' ')[0]))
-    const allowed = ['batch-id', 'batch-settings', 'batch-jev', 'batch-panel', 'batch-scope', 'batch-leaf', 'batch-split', 'batch-branch', 'batch-capacity', 'batch-merge', 'batch-ledger', 'batch-main', 'batch-ci', 'batch-land', 'batch-parents', 'batch-gh']
+    const allowed = ['batch-id', 'batch-settings', 'batch-jev', 'batch-panel', 'batch-scope', 'batch-leaf', 'batch-split', 'batch-branch', 'batch-capacity', 'batch-merge', 'batch-ledger', 'batch-main', 'batch-ci', 'batch-land', 'batch-parents', 'batch-gh', 'batch-slices']
     const unused = allowed.filter((x) => !scripts.has(x))
     check(`the command role's guard passes every command step's line (${lines.size} lines; refused: ${off.join(', ') || 'none'}; scripts never run: ${unused.join(', ') || 'none'})`, lines.size > 20 && !off.length && !unused.length)
   }
@@ -1073,11 +1135,11 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
   // Every section a prompt names is in the runbook, as batch-runbook finds it (the part before a comma), and every
   // runbook section is named by some prompt or is one only the owner reads (What each command does: the command steps
   // all read Command).
-  const OWNER_ONLY = ['Setup', 'The batch App', 'Starting a run', 'Rounds', 'Panel', 'Owner questions', 'Jev', 'Until green', 'Telemetry', 'Board', 'Stopping and resuming', 'After the run', 'Contents', 'What each command does']
+  const OWNER_ONLY = ['Setup', 'The batch App', 'Starting a run', 'Rounds', 'Panel', 'Owner questions', 'Jev', 'Until green', 'Telemetry', 'Board', 'Stopping and resuming', 'After the run', 'Contents', 'What each command does', 'Command']
   const heads = new Set(fs.readFileSync(path.join(plugin, 'reference', 'batch-workflow.md'), 'utf8').split('\n').filter((x) => x.startsWith('## ')).map((x) => x.slice(3).trim().toLowerCase()))
   const named = new Set()
   for (const [o, args] of [[{}, {}], [{ findings: true, disputes: true }, {}], [{ landAlways: 4 }, {}], [{ ciSeq: ['fail'] }, {}], [{ conflict: 1 }, {}],
-    [{ deaths: { 'integration branch': 1 } }, {}], [{ noSlices: true }, {}], [{}, { issues: [100] }], [{ order: [1], stuck: 1 }, {}],
+    [{ deaths: { 'integration branch': 1 } }, {}], [{ noChanges: true }, {}], [{}, { issues: [100] }], [{ order: [1], stuck: 1 }, {}],
     [{ parts: { 1: ['a', 'b'] } }, {}], [{ deaths: { land: 1 } }, {}], [{ landAlways: 9 }, {}], [{}, { land: false }], [{ mainSeq: ['conflict'] }, {}]]) {
     const { trace } = await run(o, { land: true, ...args })
     trace.forEach((t) => { for (const m of t.matchAll(/Section: ([^.\n]+)\./g)) named.add(m[1].split(',')[0].trim().toLowerCase()) })
@@ -1102,6 +1164,16 @@ const count2 = (calls, l) => calls.filter((c) => c === l).length
     const roles = [...new Set([...Object.keys(ROLE), ...Object.keys(FRONT), ...ROLES.map((x) => x.split(':')[1])])].sort()
     const off = roles.filter((k) => !ROLE[k] || !FRONT[k] || ROLE[k][0] !== FRONT[k].model || ROLE[k][1] !== FRONT[k].effort)
     check(`each agents/batch-*.md frontmatter model and effort match ROLE (${roles.length} roles; off: ${off.join(', ') || 'none'})`, roles.length === 5 && !off.length)
+  }
+  // The command role reads no runbook: its agent definition holds every rule of the runbook's Command section (the
+  // owner's copy), and asks for no runbook read. The other four roles still read their section.
+  {
+    const def = (r) => fs.readFileSync(path.join(plugin, 'agents', `${r}.md`), 'utf8')
+    const cmdDef = def('batch-command'), cmdSec = spawnSync(path.join(plugin, 'bin', 'batch-runbook'), ['Command'], { encoding: 'utf8' }).stdout
+    const RULES = ['as a single Bash call|as one Bash call', 'no `; echo \\$\\?`, no `2>&1`, no pipe', 'in the foreground with that timeout', 'character for character', 'exits 65', 'Run it once', 'everything it printed', 'no note, no second line, no code fence', 'How the script reads it', 'a note on a line of its own']
+    const miss = RULES.filter((x) => !new RegExp(x).test(cmdDef) || !new RegExp(x).test(cmdSec))
+    const reading = ['batch-reader', 'batch-builder', 'batch-gater', 'batch-runner'].filter((r) => !/batch-runbook '<section>'/.test(def(r)))
+    check(`the command role's definition holds the Command section's rules and reads no runbook; the other roles read theirs (missing: ${[...miss, ...reading.map((r) => `${r} reads none`)].join(', ') || 'none'})`, !miss.length && !reading.length && !/batch-runbook|Section:/.test(cmdDef) && /owner's copy/.test(cmdSec))
   }
 
   // The README's commands list is the plugin's bin/, both ways.
@@ -1328,7 +1400,7 @@ exit 0
   // Through the script: a note after any command step's JSON (or its id, or a hold's line) changes nothing, not even
   // the number of calls, and the lenient read is logged. The owner check alone is strict: exit 0 with any text is
   // unchecked.
-  const JSON_STEPS = new Set(['settings', 'landing', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'landed check'])
+  const JSON_STEPS = new Set(['settings', 'landing', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'landed check', 'slices', 'slices r'])
   const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev')
   {
     const off = [], logged = new Set(), jsonLabels = new Set(), tried = new Set()
@@ -1396,6 +1468,16 @@ exit 0
       ['landWord without the relayed exit', '  if (!v || v.pr !== pr || v.reviewed !== sha || v.exit !== exit) return null', '  if (!v || v.pr !== pr || v.reviewed !== sha) return null',
         async (b) => (await run({ body: b, landSeq: [verdict(8, {})] })).r.outcome === 'escalated'],
       ['remove merged without --merged', 'batch-branch remove ${setup.branch} --merged ${ship.pr}', 'batch-branch remove ${setup.branch} ${BASE}', async (b) => !(await run({ body: b })).r.cleanup],
+      // The slicer as a command step, and the relays' bare prompts.
+      ['slices without the crc check', ' && v.crc === sumOf({ head: v.head, slices: v.slices })', '', async (b) => count2((await run({ body: b, badCrc: true })).calls, 'slices') === 2],
+      ['slices at a head not the synced one', '(!synced || v.head === synced) && ', '', async (b) => { const x = await run({ body: b, landSeq: [4, 0], staleSlice: true }); return x.r.outcome === 'escalated' && count2(x.calls, 'slices r2') === 2 }],
+      ['slices and changed unchecked', ' && (v.slices.length === 0) === (v.changed === 0)', '', async (b) => { const x = await run({ body: b, countOff: true }); return count2(x.calls, 'slices') === 2 && x.calls.includes('spec s1 r1') }],
+      ['lenses on empty slices', 'const slices = [...scope.slices.map(', "const slices = [...(scope.slices.length ? scope.slices : [{ id: 'all', paths: ['.'], issues: merged, lines: 0 }]).map(",
+        async (b) => { const x = await run({ body: b, mainSeq: ['moved'] }); return x.r.outcome === 'merged' && !x.calls.some((c) => /^(spec|standards) .* r2$/.test(c)) }],
+      ['slices with no --since', "${reviewedHead ? ` --since ${reviewedHead}` : ''}", '', async (b) => cmdLine((await run({ body: b, findings: true })).prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)}`],
+      ['slices with no --at', "${synced ? ` --at ${synced}` : ''}", '', async (b) => cmdLine((await run({ body: b, landSeq: [4, 0] })).prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)} --at ${H(2)}`],
+      ['command prompts read the runbook', '    const r = await step(`Run exactly this one command', '    const r = await step(`${ctx()}\nSection: Command. Run exactly this one command',
+        async (b) => (await run({ body: b, findings: true })).seen.filter((x) => x.opts.agentType === 'batch:batch-command').every((x) => relayed(x.prompt))],
     ]
     for (const [name, from, to, holds] of MUTANTS) {
       const mutant = body.replace(from, to)

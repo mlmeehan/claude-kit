@@ -165,6 +165,18 @@ check command 0 'batch-gh pr view 9 --json state --jq .state'
 check command 0 'batch-settings'
 check command 0 'batch-capacity --wait --reserve 1'
 check command 0 'batch-parents 12 14'
+# batch-slices is read-only: the command role runs it (the Review slices step); every other role may too, and its
+# rules for the others are unchanged.
+sl='batch-slices 1-batch-2031-02-03-1 --base origin/main --since 0123456789012345678901234567890123456789 --at 0123456789012345678901234567890123456789 --lines 1500'
+check command 0 "$sl"
+check command 0 'batch-slices 1-batch-2031-02-03-1 --base origin/main'
+for r in builder gater reader runner; do check $r 0 "$sl"; done
+for c in 'batch-slice 1-batch-2031-02-03-1 --base origin/main' 'batch-slicesx 1-batch-2031-02-03-1' "$sl | tail -1" "$sl; batch-land 9 1" \
+    "$sl > /tmp/s" '/x/bin/batch-slices 1-batch-2031-02-03-1 --base origin/main'; do
+    check command 2 "$c"
+done
+check reader 2 "$sl; git push origin 1-batch-2031-02-03-1:main"
+check runner 2 "$sl && batch-land 9 1"
 # shellcheck disable=SC2016 # the commands are the text the guard reads
 for c in 'batch-id; ls' 'batch-id && batch-id' 'batch-ci 9 --wait | tail -1' 'batch-land 9 1 2>&1' 'batch-id > /tmp/id' \
     'batch-scope --queue --max 10 < /dev/null' 'batch-land 9 1 &' "$(printf 'batch-id\nls')" 'batch-panel up $(id)' \

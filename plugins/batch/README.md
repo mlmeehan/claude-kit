@@ -16,7 +16,7 @@ Issues the owner answers while the round builds join it. An issue too large for 
 /batch:batch              # the queue: open issues labeled ready-for-agent or needs-triage
 ```
 
-The workflow's rules live in its runbook, [`reference/batch-workflow.md`](reference/batch-workflow.md). Its agents read their section with `batch-runbook '<section>'`.
+The workflow's rules live in its runbook, [`reference/batch-workflow.md`](reference/batch-workflow.md). The agents that judge or write read their section with `batch-runbook '<section>'`; the command role reads none, its rules being in its own definition.
 
 ## What it needs
 
@@ -36,7 +36,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
   - `batch:batch-builder` edits: builds, resolves merge conflicts and fixes findings;
   - `batch:batch-gater` resolves a conflict with `main`, runs the gate and repairs CI;
   - `batch:batch-runner` writes the PR and the verdict on it;
-  - `batch:batch-command` (haiku, Bash only) runs each step that is only a command, and relays what it printed.
+  - `batch:batch-command` (haiku, Bash only) runs each step that is only a command, such as `batch-slices`, which splits the branch's changes for the review, and relays what it printed.
 - **Three hooks:**
   - `hooks/batch-guard.sh` refuses a role the commands its steps never run, such as a reader's commit or a builder's PR, and lets the command role run nothing but one plain `batch-*` command. Every role is refused a merge or a ready, a push to the default branch, a PR's base changed, a write into a `.claude` folder or the settings, and the App's token.
   - `hooks/batch-files.sh` refuses the Edit and Write tools a `.claude` folder (but a build worktree's own), the settings file and the state folder.
@@ -44,7 +44,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
 
   They act only inside the five agents, and inside any other subagent of a session while one of the five is running in it (such as one a builder starts), which the two guards hold to the rules every role keeps. The owner's own thread, and every session running no batch step, pass at once. See [Safety](#safety) for what the guards can and can't stop.
 - **Commands on the Bash `PATH`:**
-  - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-split`, `batch-leaf`, `batch-branch`, `batch-capacity`, `batch-wt-setup`, `batch-merge`, `batch-ledger`, `batch-main`, `batch-gate`, `batch-ci`, `batch-land`, `batch-parents` and `batch-next`;
+  - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-split`, `batch-leaf`, `batch-branch`, `batch-capacity`, `batch-wt-setup`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-gate`, `batch-ci`, `batch-land`, `batch-parents` and `batch-next`;
   - the owner's view: `batch-panel` and `batch-runbook`;
   - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-jev`, `batch-record` and `batch-telemetry`.
 

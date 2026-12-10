@@ -52,7 +52,7 @@ const PAR = A.parallel || 3
 const BASE = A.base || 'origin/main'
 const ON = BASE === 'origin/main' ? '' : ` --on ${BASE}` // a round on an open PR's branch takes only what needs it
 const NAMED = Array.isArray(A.issues) && A.issues.length > 0
-// Each step's agent reads its section of the plugin's runbook first.
+// Each judging step's agent reads its section of the plugin's runbook first; a command step reads none (command()).
 const RB = "your section of the batch runbook (run batch-runbook '<section>', with the section named below)"
 // The owner's paths (BATCH_OWNER_PATHS: a batch touching one passes, stays a draft and waits on the owner) are
 // batch-land's alone to match, against the PR's files on GitHub: batch-land --owner before the PR passes or lands, and
@@ -123,7 +123,9 @@ const LEAVES = S({ removed: ARR(STR), kept: ARR(S({ issue: INT, branch: STR })),
 const LEDGER = S({ merged: ARR(INT), head: STR, removed: ARR(STR), kept: ARR(S({ issue: INT, branch: STR })), base_open_issues: ARR(INT), base_merged: BOOL }) // batch-ledger's JSON
 const SYNC = S({ ok: BOOL, head: STR, why: STR }) // batch-branch sync's JSON
 const LANDING = S({ landing: ARR(INT) }) // batch-scope --landing's JSON
-const SLICES = S({ slices: ARR(S({ id: STR, paths: ARR(STR), issues: ARR(INT), lines: INT })), changed_paths: ARR(STR), head: STR })
+// batch-slices' JSON: the tip it read, its slices (a path ending / covers every changed path under it), how many paths
+// changed, and crc, the --sum of {head, slices} as printed, which the Review step checks against what was relayed.
+const SLICES = S({ head: STR, slices: ARR(S({ id: STR, paths: ARR(STR), issues: ARR(INT), lines: INT })), changed: INT, crc: STR })
 const FINDINGS = S({ findings: ARR(S({ file: STR, line: INT, issue: INT, finding: STR, why: STR })) })
 const VERDICT = S({ refuted: BOOL, why: STR })
 const JEVF = S({ answers: { type: 'object' }, route: S({ keep: { type: 'string', enum: ['yes', 'no', 'unsettled'] }, kind: STR }) })
@@ -234,23 +236,25 @@ const twice = async (go) => (await go()) || go()
 
 // --- Select ------------------------------------------------------------------
 phase('Select')
-// What every prompt opens with, built when its step runs: before the claim it names no batch, and before the Jev check
-// it says nothing of Jev.
+// What every judging step's prompt opens with, built when its step runs: before the claim it names no batch, and before
+// the Jev check it says nothing of Jev. A command step's prompt has none of it (command()).
 const ctx = () => `You are one agent in the batch workflow${id ? `, batch ${id}` : ''}. Read ${RB} first: it holds the rules for your step, and the section to follow is named below. Run GitHub's CLI as batch-gh, never plain gh. Never merge to main yourself, never push main.${JEV === false ? ' Jev is off this run: skip every Jev call and follow your section\'s no-Jev rule.' : ''}`
 
-// command: a step that runs one command, given exactly, as the batch-command role (the runbook's Command section). It
-// answers { exit, out }: the command's exit, and the last line it printed, exactly as printed (all: everything it
-// printed). exits: the exits that are answers (null: any); json: the shape of the JSON that last line holds, which comes
-// back parsed, read by jsonHead: a note the relay put after the JSON on that line is dropped, and logged. Another exit,
-// or a last line that isn't JSON of that shape, counts as a dead step: the agent relays, the script reads. check: a
-// further test of the parsed JSON, given the relay ({ exit, out }) too, which it must pass or the step is dead (the
-// land verdict's exit is held to the relayed one). retry: a dead step gets one more try (false: one try, whatever it
-// answers). wait: the command waits, so the prompt names the Bash timeout to pass. once: the prompt says to run it once.
-// The model and effort are the role's (haiku, low), unless the step names a model.
+// command: a step that runs one command, given exactly, as the batch-command role. Its rules are all in its agent
+// definition (agents/batch-command.md; the runbook's Command section is the owner's copy), so the prompt is the board's
+// tag and the command, with no ctx() and no runbook read: one turn fewer for every relay. The batch id reaches the
+// board and telemetry in the tag, and nothing else ctx() says is a relay's to act on. It answers { exit, out }: the
+// command's exit, and the last line it printed, exactly as printed (all: everything it printed). exits: the exits that
+// are answers (null: any); json: the shape of the JSON that last line holds, which comes back parsed, read by jsonHead:
+// a note the relay put after the JSON on that line is dropped, and logged. Another exit, or a last line that isn't JSON
+// of that shape, counts as a dead step: the agent relays, the script reads. check: a further test of the parsed JSON,
+// given the relay ({ exit, out }) too, which it must pass or the step is dead (the land verdict's exit is held to the
+// relayed one). retry: a dead step gets one more try (false: one try, whatever it answers). wait: the command waits, so
+// the prompt names the Bash timeout to pass. once: the prompt says to run it once. The model and effort are the role's
+// (haiku, low), unless the step names a model.
 const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, all = false, wait = false, once = false, note = '', check = null } = {}) => {
   const one = async () => {
-    const r = await step(`${ctx()}
-Section: Command. Run exactly this one command, its arguments unchanged${wait ? ', in the foreground with a Bash timeout of 600000 ms' : ''}${once ? ', once' : ''}, and return its exit code as exit and ${all ? 'everything it printed' : 'the last line it printed, exactly as printed,'} as out:
+    const r = await step(`Run exactly this one command, its arguments unchanged${wait ? ', in the foreground with a Bash timeout of 600000 ms' : ''}${once ? ', once' : ''}, and return its exit code as exit and ${all ? 'everything it printed' : 'the last line it printed, exactly as printed,'} as out:
 ${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: ph, schema: CMD, ...(model ? { model } : {}) })
     if (!r || (exits && !exits.includes(r.exit))) return null
     if (!json) return r
@@ -663,25 +667,24 @@ const reviewOnce = async () => {
     moved = false
     synced = s.head
   }
-  const what = !reviewedHead ? `Split the diff of ${setup.branch} against ${BASE} into slices of about 1,500 changed lines by area, and list every changed path.`
-    : `Split only what ${setup.branch} gained since ${reviewedHead}, as for round 1, and list every path that changed: the section says how to read a merge of origin/main.`
-  const tip = synced ? `Read ${setup.branch} at ${synced}, origin's tip, which its worktree now holds: every diff and log range ends at that sha, and you return it as head.`
-    : `Read origin's tip of ${setup.branch} (git fetch origin, then git rev-parse origin/${setup.branch}): every diff and log range ends at that sha, never HEAD or the branch name, and you return it, its full sha, as head.`
-  // The tip it read becomes the sha every reader reads and the reviewed head batch-land pins: one that isn't a full sha,
-  // or after a sync isn't the synced one, is a dead step.
-  const scope = await twice(async () => {
-    const v = await step(`${ctx()}
-Section: Review slices. ${what} ${tip} Read nothing in the session's checkout, which is another branch.`,
-      { agentType: 'batch-reader', label: round === 1 ? 'slices' : `slices r${round}`, phase: ph, schema: SLICES, model: 'sonnet', effort: 'medium' })
-    return v && SHA_RE.test(v.head) && (!synced || v.head === synced) ? v : null
-  })
+  // batch-slices reads the tip from git (origin's, or the synced sha with --at) and slices what the round reads: round 1
+  // the branch against the base, later rounds only what it gained since the reviewed head, of a merge of origin/main only
+  // what resolving it changed (the runbook's Slices). Its head becomes the sha every reader reads and the reviewed head
+  // batch-land pins. A relayed answer whose head isn't a full sha, or after a sync isn't the synced one, whose slices
+  // don't match their crc (a character of the head or a path the relay miscopied), or whose slices and changed count disagree is a dead step:
+  // asked once more (command's retry), then the round stops.
+  // Sonnet relays it, as it does the scope step: the line is as long as the branch's change makes it (every path a
+  // directory prefix doesn't cover, at 10,000 changed paths tens of KB), a miscopy is a dead step, and two stop the round.
+  const scope = await command(round === 1 ? 'slices' : `slices r${round}`, ph,
+    `batch-slices ${setup.branch} --base ${BASE}${reviewedHead ? ` --since ${reviewedHead}` : ''}${synced ? ` --at ${synced}` : ''}`,
+    { json: SLICES, model: 'sonnet', check: (v) => SHA_RE.test(v.head) && (!synced || v.head === synced) && v.crc === sumOf({ head: v.head, slices: v.slices }) && (v.slices.length === 0) === (v.changed === 0) })
   if (!scope) return { why: `review round ${round} could not slice the diff` }
   const at = scope.head
-  // A path no slice covers is reviewed in a slice of its own.
-  const sliced = new Set(scope.slices.flatMap((x) => x.paths))
-  const rest = scope.changed_paths.filter((p) => !sliced.has(p) && !scope.slices.some((x) => x.paths.some((q) => q.endsWith('/') && p.startsWith(q))))
   const since = reviewedHead
-  const slices = [...scope.slices.map((x) => ({ ...x, since })), ...(rest.length ? [{ id: 'rest', paths: rest, issues: merged, since }] : []), ...redo.map((x) => ({ ...x, id: `${x.id}again` }))]
+  // No slices: the round has nothing to read (a merge of main that resolved cleanly adds nothing), so no lens starts, and
+  // the round is clean at its head. A slice read again in full (redo) still is.
+  if (!scope.slices.length) log(`review round ${round}: nothing changed${since ? ` since ${since}` : ` against ${BASE}`}, so no slice to read`)
+  const slices = [...scope.slices.map((x) => ({ ...x, since })), ...redo.map((x) => ({ ...x, id: `${x.id}again` }))]
   redo = []
   let dead = false
   const found = await pipeline(

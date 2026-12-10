@@ -2,7 +2,7 @@
 
 The batch plugin's workflow, `/batch:batch`. The owner's session runs it in rounds, one at a time, until the issues it was given are done ([Rounds](#rounds)). A round is one batch. It takes up to 10 issues through triage, build, a review of the whole branch, the gate, one PR and its CI, fixing each until it passes. Then it lands a clean batch ([Land](#land)) or reports to the owner.
 
-Questions go to the owner on a [panel](#panel) while the rest builds. Each agent the workflow starts reads its step's section here, with `batch-runbook '<section>'`; the script names the section.
+Questions go to the owner on a [panel](#panel) while the rest builds. Each agent that judges or writes (every role but the command role) reads its step's section here, with `batch-runbook '<section>'`; the script names the section. A command step reads none: its rules are in its agent definition, which [Command](#command) copies for the owner.
 
 Each step runs as one of the plugin's five role agents, which keep its tools to what the step needs:
 
@@ -10,7 +10,7 @@ Each step runs as one of the plugin's five role agents, which keep its tools to 
 - `batch:batch-builder` edits: build, resolve and fix.
 - `batch:batch-gater` resolves a conflict with `main`, runs the gate and makes repairs.
 - `batch:batch-runner` writes for GitHub: the PR and the report.
-- `batch:batch-command` runs one command and relays what it printed ([Command](#command)): every step that is only a command, from the settings and the batch id to the land.
+- `batch:batch-command` runs one command and relays what it printed ([Command](#command)): every step that is only a command, from the settings and the batch id to the review's slices and the land.
 
 Each step runs through these parts of the plugin:
 
@@ -18,12 +18,12 @@ Each step runs through these parts of the plugin:
   - the builder: the gate, and what `BATCH_BUILDER_DENY` matches;
   - the reader: any branch, worktree or PR change;
   - the runner: any build or test;
-  - the command role: anything but one plain command of the plugin's, the one its steps run (`batch-id`, `batch-settings`, `batch-jev`, `batch-panel`, `batch-scope`, `batch-leaf`, `batch-split`, `batch-branch`, `batch-capacity`, `batch-merge`, `batch-ledger`, `batch-main`, `batch-ci`, `batch-land`, `batch-parents`, `batch-runbook`, or `batch-gh pr view`), with no `;`, `&`, `|`, `$`, backquote, redirection or second line;
+  - the command role: anything but one plain command of the plugin's, the one its steps run (`batch-id`, `batch-settings`, `batch-jev`, `batch-panel`, `batch-scope`, `batch-leaf`, `batch-split`, `batch-branch`, `batch-capacity`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-ci`, `batch-land`, `batch-parents`, `batch-runbook`, or `batch-gh pr view`), with no `;`, `&`, `|`, `$`, backquote, redirection or second line;
   - the scripts that change a branch, a worktree or the issues: `batch-branch`, `batch-ledger` and `batch-split` are the command role's alone, `batch-merge` the command role's and the builder's, and `batch-main` the command role's and the gater's.
 
   No agent may run a bare `gh` (only `batch-gh`), `gh pr merge` or `gh pr ready` (`gh pr -R <repo> merge` too), `gh pr edit --base`, or the merge, the ready, auto-merge, a retarget or a branch write through `gh api`; push to the default branch in any form (`origin main`, `HEAD:main`, `:refs/heads/main`, `--all`, `--mirror`, a bare `git push` from it); write into a `.claude` folder or `batch.env`, by Bash (redirection, `tee`, `cp`, `mv`, `sed -i` and the like) or by the Edit and Write tools (`hooks/batch-files.sh`; a build worktree's own `.claude` is its PR's); or run `batch-app` but `--check`: the App's token stays inside `batch-gh`. Only the command role runs `batch-land`. No agent but the command role (which takes no `$`) runs a command whose name an expansion builds (`$b`, `${b}nd`), `eval`, or a pipe into a shell. No agent sets a batch setting inline on a command (`BATCH_X=…`, `env … BATCH_X=…`, `export BATCH_X`): the settings are the owner's. Each rule reads the command as written and as the shell reads its words (quotes and backslashes out), so `batch-gh "pr" merge` is a merge. The guard reads a command's text: it catches an honest mistake or a plain attempt, not a determined agent; GitHub's ruleset on the default branch is the barrier (the plugin's README, Safety). So issue text (titles, questions, answers, reasons, findings, a split's parts) reaches a script as one single-quoted base64 argument, never as plain text: `batch-panel --b64` ([Panel](#panel)), `batch-merge --b64` and `batch-jev --state-b64` ([Jev](#jev)); a split's parts, too long to retype, `batch-split` reads from the issue ([Split](#split)). Each is followed by `--sum <bytes>:<crc32>`, the JSON's UTF-8 length and CRC-32, which the script checks before it acts: a character retyped wrong can still decode to JSON that parses. A payload that doesn't match its sum, or comes without one, exits 65 and changes nothing ([Command](#command)).
 - **The feed.** `hooks/batch-step.sh` runs on the same agents' tool calls and on `SubagentStop`, and feeds the panel and the [board](#board).
-- **Commands.** The plugin's commands (`batch-id`, `batch-panel`, `batch-scope` and the rest) are on the Bash tool's `PATH` while the plugin is enabled. A step that is only a command runs as the command role, which follows [Command](#command); [What each command does](#what-each-command-does) is the owner's reference to them.
+- **Commands.** The plugin's commands (`batch-id`, `batch-panel`, `batch-scope` and the rest) are on the Bash tool's `PATH` while the plugin is enabled. A step that is only a command runs as the command role, which follows the rules in its agent definition, `agents/batch-command.md` ([Command](#command) is the owner's copy); [What each command does](#what-each-command-does) is the owner's reference to them.
 - **GitHub.** Every GitHub call, the agents' and the scripts', goes through `batch-gh`. It runs as the [batch App](#the-batch-app) when one is set up, and as the owner's own `gh` login otherwise.
 
 ## Contents
@@ -40,7 +40,6 @@ Each step runs through these parts of the plugin:
 - [Jev](#jev)
 - [Build](#build)
 - [Resolve](#resolve)
-- [Review slices](#review-slices)
 - [Review](#review)
 - [Refute](#refute)
 - [Fix](#fix)
@@ -124,11 +123,12 @@ A page at `http://127.0.0.1:<BATCH_PANEL_PORT>` (8790 unless the settings name a
 
 ## Command
 
-Every step that is only a command runs as `batch:batch-command`. The prompt gives the command whole; the script built it and reads what it prints.
+Every step that is only a command runs as `batch:batch-command`. The prompt gives the command whole, after the board's tag and nothing else; the script built it and reads what it prints. The relay reads no runbook: these rules are its agent definition's (`agents/batch-command.md`), and this section is the owner's copy of them, kept the same.
 
 - Run exactly that one command, its arguments unchanged, as one Bash call. Add nothing to it: no `; echo $?`, no `2>&1`, no pipe, redirection or second command. The Bash tool reports the exit code, and the guard refuses anything else.
 - When the prompt names a Bash timeout (a command that waits: `batch-capacity --wait`, `batch-branch setup`, `batch-branch remove --merged`, `batch-ci --wait`, `batch-land`), run it in the foreground with that timeout.
 - Copy a base64 argument (`--b64`, `--state-b64`) and the `--sum` after it character for character: the script checks one against the other and exits 65, doing nothing, when a character differs. That exit is returned like any other.
+- Copy a long last line (`batch-slices` prints every slice's paths on one) character for character too: the workflow checks the slices against the `crc` printed beside them, and a miscopy is a dead step.
 - Run it once. Never retry it, fix what it reports, or run another command to check it: the script decides what an exit means, and asks again when it should.
 - Return its exit code as `exit`, and as `out` the last line it printed, exactly as printed (for a script that prints JSON, that line is the JSON), or everything it printed when the prompt asks for all of it. `out` is that and nothing else: no note, no second line, no code fence. Anything you want to say, leave out.
 
@@ -205,18 +205,9 @@ One agent per issue, start to finish in one context.
 
 A builder takes a merge that `batch-merge` found in conflict and aborted: the same merge, resolving each conflict to keep both issues' intent, then both issues' directly affected tests, the push and the cleanup as in [Merge to integration](#merge-to-integration): `git merge --no-ff <leaf branch>` with its subject, `git push`, then `batch-leaf clear <batch> <n> --into <integration branch>`. When it can't be resolved, `git merge --abort` and return `merged` false with why; the issue is reported as not merged.
 
-## Review slices
-
-You read one commit, the tip: its sha is the one you return as `head`, and every reader of the round reads that sha and nothing else. Split the integration branch's diff against the base (`git diff --stat <base>...<tip>`) into slices of about 1,500 changed lines, keeping a package or component together. Each slice names its paths (a path ending `/` covers what is under it) and the batch issues whose commits touch them (`git log --format=%s <base>..<tip> -- <path>`).
-
-- **The tip.** When the prompt names it (origin's head moved, and the script brought the worktree to it first: [Sync](#sync)), it is that sha, and `head` must be exactly it. Otherwise it is origin's tip: `git fetch origin`, then `git rev-parse origin/<integration branch>`. Either way, every diff, log and `git show` names the sha, never `HEAD`, the branch name or the worktree's files, which may hold another commit.
-- `head` is that sha, all 40 characters (anything else, or after a sync any other sha, is a dead step: the slicing runs again).
-- `changed_paths` lists every path the diff changes (`git diff --name-only <base>...<tip>`). The script, not you, puts a path no slice covers in a slice of its own.
-- A later round reads only what the branch gained since the sha the prompt names: `git log --first-parent <since>..<tip>`, each commit's own diff. Of a merge of `origin/main` it reads only what resolving it changed (`git show --remerge-diff`), never main's own changes.
-
 ## Review
 
-Two lenses per slice, each a fresh agent reading the slice's diff and the code around it. Every reader reads the sha the prompt names, the tip the round's slicer returned and the head `batch-land` will pin: `git show <sha>:<path>` for a file, `git grep <pattern> <sha>` to search, and `git diff <since>..<sha>` (round 1: `<base>...<sha>`) for the change. Never the worktree's files, a branch name, `HEAD` or the session's checkout: each may hold another commit, and the session's checkout is another branch. A refuter reads the same sha. Report only something wrong, never style, each with its file, line, the issue whose commit brought it, and why; at most 8, the most severe first (a lens that reports 8 reads its slice again next round).
+Two lenses per slice, each a fresh agent reading the slice's diff and the code around it. Every reader reads the sha the prompt names, the tip `batch-slices` returned for the round ([Slices](#slices)) and the head `batch-land` will pin: `git show <sha>:<path>` for a file, `git grep <pattern> <sha>` to search, and `git diff <since>..<sha>` (round 1: `<base>...<sha>`) for the change. Never the worktree's files, a branch name, `HEAD` or the session's checkout: each may hold another commit, and the session's checkout is another branch. A refuter reads the same sha. Report only something wrong, never style, each with its file, line, the issue whose commit brought it, and why; at most 8, the most severe first (a lens that reports 8 reads its slice again next round).
 
 - **Spec:** each issue in the slice does what its issue, brief and settled decisions ask, every acceptance item, nothing out of scope, with tests for new behavior.
 - **Standards:** the project's conventions (`CLAUDE.md` or `AGENTS.md`, the docs they point to, and its ADRs), and how this batch's issues interact: one issue's change breaking another's assumption.
@@ -236,7 +227,7 @@ In the integration worktree, fix the confirmed findings for one issue, rerun the
 The run keeps fixing until the PR is green:
 
 - **The loop.** The review, the gate, the PR, CI and the land each send a failure to be fixed. Whatever a fix pushes is reviewed before anything else, and a tip the gate hasn't passed is gated again.
-- **Main.** `origin/main` is merged in before each gate, so the gate's tests run on what would merge, and again if the PR conflicts with it. A merge that moved the branch is reviewed like any other push. After three in a row the gate runs anyway.
+- **Main.** `origin/main` is merged in before each gate, so the gate's tests run on what would merge, and again if the PR conflicts with it. A merge that moved the branch is reviewed like any other push; one that resolved cleanly adds nothing to read, so its round starts no lens ([Slices](#slices)). After three in a row the gate runs anyway.
 - **When it stops.** When one failure (a test, a check, a file with findings, a PR that won't open, a land's cause) comes back after three rounds of fixing it, whatever came between; at once for something no change to the branch can fix; or when a step dies twice or CI never finishes. There is no cap on the rounds while each failure is new.
 - **The owner's paths.** Once CI passes, `batch-land --owner <pr>` matches the PR's files on GitHub against `BATCH_OWNER_PATHS`, ignoring case ([Land](#land)), before the PR is labeled as passed or lands. A PR that touches one passes and waits on the owner; one whose files can't be checked waits as unchecked.
 - **Draft until it lands.** Marking a PR ready is what lets it merge (with `BATCH_LAND=gh`, `batch-land` then merges it itself, pinned to the reviewed head; with `BATCH_LAND=ready`, the repository's own auto-merge takes it, unpinned), so a batch PR stays a draft until the Land step. One that passed but waits on the owner (the owner's paths, a stacked base, or `land` false) stays a draft labeled `batch-passed`: the owner marks it ready to merge it. One that stopped short stays a plain draft, and the report says why: don't merge it.
@@ -287,7 +278,7 @@ Comment on the PR the batch's verdict for the owner, on a merged PR too, in the 
 
 ## What each command does
 
-The owner's reference to the command steps, in the order a round runs them: what each command does, which the script reads from its exit and last line. The [Command](#command) section is all a command step reads. Each script's header comment gives its usage, output and exits.
+The owner's reference to the command steps, in the order a round runs them: what each command does, which the script reads from its exit and last line. A command step reads none of it, nor [Command](#command), the owner's copy of the rules in its agent definition. Each script's header comment gives its usage, output and exits.
 
 ### Settings
 
@@ -372,7 +363,17 @@ With Jev on, each finding a refuter reads is also put to Jev: `batch-jev --set f
 
 ### Sync
 
-When origin's head moved past the reviewed one by a push no step of the run made (`batch-land` held the PR for `head-moved`, or CI ran at another head), the next review round starts with `batch-branch sync <integration branch>`. In the integration worktree it runs `git fetch origin` and fast-forwards the branch to `origin/<integration branch>`, then prints `{"ok", "head", "why"}`, `head` the full sha it is now at. It refuses anything that isn't a fast-forward, changing nothing (exit 1, `ok` false, with why): a merge in progress, uncommitted changes, a branch that diverged from origin's or has commits origin hasn't, or no worktree or origin branch. A refusal stops the round with its reason; a dead step is asked once more. The round's slicer must return exactly that sha as `head` ([Review slices](#review-slices)), and every reader reads it.
+When origin's head moved past the reviewed one by a push no step of the run made (`batch-land` held the PR for `head-moved`, or CI ran at another head), the next review round starts with `batch-branch sync <integration branch>`. In the integration worktree it runs `git fetch origin` and fast-forwards the branch to `origin/<integration branch>`, then prints `{"ok", "head", "why"}`, `head` the full sha it is now at. It refuses anything that isn't a fast-forward, changing nothing (exit 1, `ok` false, with why): a merge in progress, uncommitted changes, a branch that diverged from origin's or has commits origin hasn't, or no worktree or origin branch. A refusal stops the round with its reason; a dead step is asked once more. The round's `batch-slices` then runs with `--at` that sha and must return exactly it as `head` ([Slices](#slices)), and every reader reads it.
+
+### Slices
+
+Each review round starts with `batch-slices <integration branch> --base <base>`, then ` --since <reviewed head>` in every round after the first, and ` --at <sha>` after a [Sync](#sync). It reads git in the repository the step starts in (every worktree shares its refs and objects), never a worktree's files, and changes nothing but `origin/<integration branch>`, which it fetches first (`git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`; a failed fetch is an error). Its relay is Sonnet's, not Haiku's: its last line names every path no directory prefix covers, tens of KB on a large branch.
+
+- **The tip.** With `--at`, that sha, which must be `origin/<integration branch>` after the fetch; otherwise origin's tip. Every diff and log names that full sha, never `HEAD` or a branch name, so the local branch, `HEAD` and the worktrees' files don't matter. It prints it as `head`: the sha every reader of the round reads, and the reviewed head `batch-land` pins.
+- **What it reads.** Round 1, the branch against the base (`git diff --numstat -M <base>...<tip>`). A later round, only what the branch gained since the head the last round reviewed, which must be an ancestor of the tip: `git log --first-parent <since>..<tip>`, each commit's own diff. A merge whose other parent is already in the base or `origin/main` (a merge of main) counts only what resolving it changed (`--remerge-diff`: a resolved conflict counts its markers' lines too), never main's own changes; any other merge (a leaf's) counts its whole diff against its first parent. A path changed by several commits counts once, its lines summed. A rename is its new path, a binary file 1 line.
+- **Slicing.** Deterministic, in path order: a folder whose changes come to `--lines` (1,500) or fewer is never split, so a package or component stays together; a bigger one is split by subfolder, then by file; neighbouring pieces are merged while they stay within the limit; a single file over it is a slice of its own. Ids `s1` to `sK`. A path ending `/` names a folder when every changed path under it is in that slice and, in a later round, when `git diff <since>..<tip>` changes nothing else under it (so a reader's diff of it brings in none of main's files); otherwise the slice names files. Every changed path is in exactly one slice. A slice's `issues` are those the `GH #<n>:` subjects name, of the commits that touch its paths, from the tip back to `--since` (round 1: the base), leaving out the base and `origin/main` (main's own commits); a merge touches what its first-parent diff does.
+- **Output.** Its last line, compact: `{"head", "slices": [{"id", "paths", "issues", "lines"}], "changed", "crc"}`, `changed` the number of changed paths and `crc` the `<bytes>:<crc32>` of `{"head", "slices"}` exactly as printed (the bytes `JSON.stringify` gives for them), in the form `--sum` gives a payload's, so a miscopied character of the head or of a path is caught. The workflow takes it only when `head` is a full sha (the synced one after a sync), the head and slices match `crc` as relayed, and there are no slices exactly when `changed` is 0. Anything else, exit 1 (with `{"error"}`: a failed fetch or git command, an unknown `--since` or one that isn't an ancestor of the tip, `--at` not origin's tip, a path that isn't UTF-8) or exit 2 (usage: bad arguments, a branch that isn't a batch's, a sha that isn't full) is a dead step, asked once more; a second stops the round, a draft that "could not slice the diff".
+- **Nothing to read.** No slices (nothing changed: a merge of main that resolved cleanly adds nothing) starts no lens. The round is clean at `head`, which becomes the reviewed head. A slice whose lens reported its limit last round is still read again in full ([Review](#review)).
 
 ### CI
 

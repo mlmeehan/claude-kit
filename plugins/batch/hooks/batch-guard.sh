@@ -18,7 +18,8 @@
 #   runner   no build, test or package command (cargo, npm, npx, pnpm, yarn, docker, make)
 #   command  an allow-list: exactly one plain command, one of the plugin's that the workflow's command steps run
 #            (batch-id, batch-settings, batch-jev, batch-panel, batch-scope, batch-leaf, batch-split, batch-branch,
-#            batch-capacity, batch-merge, batch-ledger, batch-main, batch-ci, batch-land, batch-parents, batch-runbook)
+#            batch-capacity, batch-merge, batch-ledger, batch-main, batch-ci, batch-land, batch-parents, batch-runbook,
+#            batch-slices)
 #            or batch-gh pr view; no newline, ;, &, |, $, backquote or redirection. The rules below hold for it too
 #   agent    another subagent in a session running a batch step (one a builder started): the rules below, but for the
 #            bare gh
@@ -113,7 +114,7 @@ command)
     # One plain command: the Bash tool reports its exit, so nothing is appended to it.
     one="a command step runs the one batch command its prompt gives, as given, with nothing added (the Bash tool reports the exit)"
     [[ $cmd != *$'\n'* && $cmd != *[\;\&\|\$\`\<\>]* ]] || refuse "$one"
-    [[ $cmd =~ ^[[:space:]]*(batch-(id|settings|jev|panel|scope|leaf|split|branch|capacity|merge|ledger|main|ci|land|parents|runbook)|batch-gh[[:space:]]+pr[[:space:]]+view)([[:space:]]|$) ]] || refuse "$one"
+    [[ $cmd =~ ^[[:space:]]*(batch-(id|settings|jev|panel|scope|leaf|split|branch|capacity|merge|ledger|main|ci|land|parents|runbook|slices)|batch-gh[[:space:]]+pr[[:space:]]+view)([[:space:]]|$) ]] || refuse "$one"
     ;;
 esac
 # The plugin's scripts that change a branch, a worktree or the issues, run as a command (not mentioned in an argument).
