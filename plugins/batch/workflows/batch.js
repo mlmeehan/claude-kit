@@ -1008,7 +1008,8 @@ const waits = () => [...reasons, ...yours]
 // A batch PR stays a draft until it lands: marking it ready is what lets it merge (batch-land then merges it itself,
 // pinned to the reviewed head, with BATCH_LAND=gh; the repository's own auto-merge takes it, unpinned, with
 // BATCH_LAND=ready), so only batch-land does that. One that passed but waits on the owner stays a draft too, labeled
-// as passed (batch-land --passed); the owner marks it ready to merge it.
+// as passed (batch-land --passed); the owner marks it ready to merge it. With BATCH_PASSED_READY=1 batch-land marks it
+// ready itself, auto-merge off, for a project whose owner merges ready PRs.
 let passed = false, landTried = false
 const markPassed = async () => {
   const r = await command('passed', 'Ship', `batch-land --passed ${ship.pr}`)

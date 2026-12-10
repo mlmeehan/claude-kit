@@ -67,7 +67,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, GH, PROJECT, STATE, app_bot, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
+from common import BATCH_BRANCH, GH, PROJECT, STATE, batch_authors, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DIR = STATE
@@ -538,9 +538,11 @@ ITEM_MAX, LIST_MAX, BODY_MAX = 300, 20, 60000
 
 
 def inert(x):
-    """Issue text as one line that can't mention anyone, link an issue, close the marker or start markup."""
-    # One pass, each character to its entity, so an entity's own & or # is never escaped again.
-    return re.sub(r"[&<>@#`\[\]*_|\\]", lambda m: f"&#{ord(m.group())};", " ".join(str(x).split())[:ITEM_MAX])
+    """Issue text as one line that can't mention anyone, link an issue or a URL, close the marker or start markup."""
+    # One pass, each character to its entity, so an entity's own & or # is never escaped again. Then a zero-width
+    # non-joiner inside every :// and after every www, which GitHub would autolink: an entity can be decoded first.
+    t = re.sub(r"[&<>@#`\[\]*_|\\]", lambda m: f"&#{ord(m.group())};", " ".join(str(x).split())[:ITEM_MAX])
+    return re.sub(r"(?i)(:)(//)|(www)(\.)", lambda m: (m.group(1) or m.group(3)) + "\u200c" + (m.group(2) or m.group(4)), t)
 
 
 def verdict(r):
@@ -607,10 +609,10 @@ def pages(text):
 
 
 def post(pr, marker, body):
-    """One try at the comment: the newest one with the marker as its first line, by the repository's owner or the batch
-    App (the rule Triage's brief and Split go by), updated; else a new one. A stranger's comment carrying the marker is
+    """One try at the comment: the newest one with the marker as its first line, by the repository's owner, or the batch
+    App, else batch-gh's login (lib/common.py's batch_authors, the rule Split goes by too), updated; else a new one. A stranger's comment carrying the marker is
     never edited: anyone can post one on a public PR, and the owner's login could edit it."""
-    who = {json.loads(gh("api", "repos/{owner}/{repo}"))["owner"]["login"]} | ({app_bot()} - {""})
+    who = batch_authors(lambda path: json.loads(gh("api", path)))
     mine = [c for c in pages(gh("api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments"))
             if isinstance(c, dict) and (c.get("user") or {}).get("login") in who
             and str(c.get("body") or "").split("\n", 1)[0].strip() == marker]

@@ -59,13 +59,14 @@ BATCH_PREFLIGHT_S=${BATCH_PREFLIGHT_S:-120}
     problems+=("BATCH_PREFLIGHT_S ($BATCH_PREFLIGHT_S) isn't a whole number of seconds from 1 to 300")
 BATCH_LAND_ASKS=${BATCH_LAND_ASKS:-12}
 [[ $BATCH_LAND_ASKS =~ ^[1-9][0-9]?$ ]] || problems+=("BATCH_LAND_ASKS ($BATCH_LAND_ASKS) isn't a whole number from 1 to 99")
-# The PR title's template: {batch} and {issues} its only fields, printable, and short enough for a title.
+# The PR title's template: {batch} and {issues} its only fields, printable, and short enough for a title. A command
+# step carries it to batch-pr check, and the command role takes no ; & | < > there, quoted or not.
 t=${BATCH_PR_TITLE:-}
 if [[ -n $t ]]; then
     rest=${t//\{batch\}/}
     rest=${rest//\{issues\}/}
-    [[ $rest != *[{}]* && ${#t} -le 120 && $t =~ ^[[:print:]]+$ && $t != *[\'\`\$\\]* ]] ||
-        problems+=("BATCH_PR_TITLE ($t) must be printable, at most 120 characters, with no quote, backquote, \$ or \\, and {batch} and {issues} its only fields")
+    [[ $rest != *[{}]* && ${#t} -le 120 && $t =~ ^[[:print:]]+$ && $t != *[\'\`\$\\\;\&\|\<\>\"]* ]] ||
+        problems+=("BATCH_PR_TITLE ($t) must be printable, at most 120 characters, with no quote, backquote, \$, \\, ;, &, |, < or >, and {batch} and {issues} its only fields")
 fi
 
 if ((check)); then

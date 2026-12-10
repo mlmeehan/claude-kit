@@ -59,7 +59,9 @@ elif a[0] == "api":
     # comments_down fails every call, patch_refused only the PATCH.
     if os.path.exists(fix + "/comments_down"): sys.exit("HTTP 502")
     if a[1] == "repos/{owner}/{repo}":
-        print(json.dumps({"owner": {"login": "own"}})); sys.exit()
+        print(json.dumps({"owner": {"login": os.environ.get("OWNER", "own")}})); sys.exit()
+    if a[1] == "user":
+        print(json.dumps({"login": "me"})); sys.exit()
     if os.path.exists(fix + "/comments_flaky"):
         os.remove(fix + "/comments_flaky"); sys.exit("HTTP 502")
     p = fix + "/comments.json"
@@ -186,15 +188,16 @@ rnd failed "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": 
 check "any other outcome: don't merge" verdict_is "don't merge"
 # Issue text, made inert: no mention, issue link, closed marker, code span, list break or table.
 # shellcheck disable=SC2016 # the backquotes are the text under test
-evil='@someone see #12 --> `x` *b* [l](u) | t'
+evil='@someone see #12 --> `x` *b* [l](u) | t https://evil.example/x WWW.evil.example'
 j=$(jq -nc --arg e "$evil" --arg h "$H" '{batch: "B5", outcome: "escalated", pr: 9, reasons: [$e + "\nsecond line"],
     stuck: [{number: 4, why: $e, branch: "batch-B5/unfinished-4"}],
     report: {reviewed_head: $h, merged_unreviewed: null, draft: true, jev_dropped: [{file: "a.rs", line: 3, finding: $e}],
              disputed: [range(25) | {file: "b.rs", line: ., finding: "d"}], more: {jev_dropped: 2, disputed: 0}}}')
 rm -f "$tmp/comments.json"
 panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
-inert_ok() { ! body | sed 1d | grep -qE '@|(^|[^&])#12|-->|`|\*b\*|\[l\]|\| t'; }
+inert_ok() { ! body | sed 1d | grep -qiE '@|(^|[^&])#12|-->|`|\*b\*|\[l\]|\| t|://|www\.'; }
 check "issue text can't mention, link, close the marker or mark up" inert_ok
+check "  its URLs broken by a zero-width non-joiner, not lost" grep -qF "https:$(printf '\342\200\214')//evil.example/x" <(body)
 check "  and stays one line an item" has '^- .*second line'
 check "  a stuck issue keeps its own number and branch" has '^- #4 (its work: batch-B5/unfinished-4): '
 check "  a long list is cut, saying how many more" has '^- and 5 more$'
@@ -218,6 +221,12 @@ printf 'BATCH_APP_SLUG=batch-bot\n' >"$tmp/app.env"
 printf '%s\n' '[{"id": 8, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "batch-bot[bot]"}}]' >"$tmp/comments.json"
 BATCH_APP_ENV=$tmp/app.env panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
 check "the batch App's comment is updated too" last '.comment == "updated"'
+printf '%s\n' '[{"id": 8, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "me"}}]' >"$tmp/comments.json"
+OWNER=acme panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "an organization's repository with no App: batch-gh's own login's comment is updated" last '.comment == "updated"'
+printf '%s\n' '[{"id": 8, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "me"}}]' >"$tmp/comments.json"
+OWNER=acme BATCH_APP_ENV=$tmp/app.env panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "  with an App, only the App and the owner: a new one is posted" last '.comment == "posted"'
 echo '[]' >"$tmp/comments.json"; touch "$tmp/comments_flaky"
 panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
 check "a GitHub call that fails once is tried once more, and posts once" last '.comment == "posted"'

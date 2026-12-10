@@ -86,6 +86,21 @@ def app_bot():
     return ""
 
 
+def batch_authors(read):
+    """Who speaks for the batch on GitHub: the repository's owner; and the batch App's bot when one is set up, else the
+    login batch-gh runs as (on an organization's repository the owner is the organization, which posts nothing).
+    read(path) is gh api's JSON for path; a login that can't be read is left out."""
+    who = {read("repos/{owner}/{repo}")["owner"]["login"]}
+    bot = app_bot()
+    if bot:
+        return who | {bot}
+    try:
+        me = read("user").get("login")
+    except Exception:  # noqa: BLE001 - an unread login only narrows who counts
+        me = None
+    return who | ({me} if isinstance(me, str) and me else set())
+
+
 def gate_problems():
     """The gate's wait settings' problems, one string each; [] when they are sound."""
     out = []

@@ -49,6 +49,9 @@
 # Every rule matches the command as written and as normalised: quotes and backslashes taken out (a backslash-newline
 # joined first) and runs of spaces and tabs made one, so batch-gh "pr" merge, pr 'ready' or b\atch-land read as what
 # the shell runs. The normalised text only adds refusals; the command role's allow-list reads the text as written.
+# "As written" leaves out what is only text, never run (lib/guard_views.py): a heredoc's body, unless an interpreter
+# (bash, python, …) reads it, and the quoted text after -m, --title, --body and the like, unless it holds a command
+# substitution. A PR body or a merge subject that names .claude, batch-land or cargo is no command.
 #
 # Issue text (titles, questions, answers, reasons, findings) reaches a script as one base64 argument (batch-panel --b64,
 # batch-jev --state-b64), never as plain text, so an issue's words neither trip nor fool this guard: standard base64
@@ -77,16 +80,15 @@ cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 . "$here/../lib/common.sh" 2>/dev/null
 
 refuse() { echo "batch-guard ($role): $1 (batch-runbook)" >&2; exit 2; }
-# The command as the shell reads its words: a backslash-newline joined, $'…' and $"…" as plain quotes, quotes and
-# backslashes out, spaces and tabs one space.
-norm=${cmd//\\$'\n'/ }
-norm=${norm//\$\'/\'}
-norm=${norm//\$\"/\"}
-norm=${norm//[\'\"\\]/}
-norm=${norm//$'\t'/ }
-while [[ $norm == *'  '* ]]; do norm=${norm//  / }; done
-has() { grep -Eq -- "$1" <<<"$cmd" || grep -Eq -- "$1" <<<"$norm"; }
-hasi() { grep -Eqi -- "$1" <<<"$cmd" || grep -Eqi -- "$1" <<<"$norm"; }
+# The views the rules read (lib/guard_views.py, one linear pass): text, the command with what is only text out (a
+# heredoc's body but an interpreter's, a commit's or PR's message); norm, text as the shell reads its words (quotes and
+# backslashes out, spaces one); shell, text split as the shell splits commands (quoted ; & | ( ) as text). Without
+# python3, every view is the command as written: more refusals, never fewer.
+text=$cmd norm=$cmd shell=$cmd
+{ IFS= read -r -d '' t1 && IFS= read -r -d '' t2 && IFS= read -r -d '' t3 && text=$t1 norm=$t2 shell=$t3; } < <(
+    python3 -I "$here/../lib/guard_views.py" <<<"$cmd" 2>/dev/null)
+has() { grep -Eq -- "$1" <<<"$text" || grep -Eq -- "$1" <<<"$norm"; }
+hasi() { grep -Eqi -- "$1" <<<"$text" || grep -Eqi -- "$1" <<<"$norm"; }
 
 leaf_push='git[[:space:]]+push[^;&|]*leaf-'
 # gh pr <sub>, with -R/--repo before the subcommand too.
@@ -136,16 +138,6 @@ has "${start}(export|declare|typeset|readonly)[[:space:]]+(-[^[:space:]]+[[:spac
 # one keeps its words ("$x" is $x) but its ; & | ( and ) are text too, so grep -E '(a|b)$' or jq '$v | .a' is no
 # command start.
 if [[ $role != command ]]; then
-    shell='' q=''
-    for ((i = 0; i < ${#cmd}; i++)); do
-        c=${cmd:i:1}
-        if [[ $q == "'" ]]; then [[ $c == "'" ]] && q=''; continue; fi
-        if [[ $q == '"' ]]; then
-            if [[ $c == '"' ]]; then q=''; elif [[ $c == [\;\&\|\(\)] ]]; then shell+=' '; else shell+=$c; fi
-            continue
-        fi
-        case $c in "'" | '"') q=$c ;; *) shell+=$c ;; esac
-    done
     sh_has() { grep -Eq -- "$1" <<<"$shell"; }
     sh_has "${start}"'([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*([^[:space:]=]*/)?[^[:space:]/=]*\$[{(A-Za-z_][^[:space:]/]*([[:space:]]|$)' &&
         refuse "run a command by its name, not one built from a variable"

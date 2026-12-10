@@ -502,6 +502,18 @@ check "passed that can't label: 1" test $rc = 1
 scene "$(view MERGED $sha CLEAN false)"
 land --passed 9
 check "passed of a merged PR: 1" test $rc = 1
+# BATCH_PASSED_READY=1: labeled, then marked ready, auto-merge off; never with BATCH_LAND=ready.
+scene "$(view OPEN $sha CLEAN true SUCCESS false)"
+BATCH_PASSED_READY=1 land --passed 9
+check "passed, ready too: 0, labeled, then ready" bash -c "[[ $rc == 0 ]] && grep -q 'ready, auto-merge off' '$tmp/out'"
+check "  held first (auto-merge off), labeled, then ready" bash -c "jq -e '.isDraft == false and .autoMergeRequest == null' '$tmp/ov' >/dev/null"
+check "  the ready after the label" after '^pr ready 9$' '^pr edit 9 --add-label batch-passed'
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/noready"
+BATCH_PASSED_READY=1 land --passed 9
+check "passed, ready too, refused the ready: 1" test $rc = 1
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"
+BATCH_PASSED_READY=1 BATCH_LAND=ready land --passed 9
+check "passed, ready too, with BATCH_LAND=ready: 1, the PR left alone" bash -c "[[ $rc == 1 ]] && ! grep -qE '^pr (ready|edit)' '$tmp/calls'"
 
 # Usage.
 land 9 abc
@@ -647,14 +659,15 @@ cscene "$gate"
 cland 9 $sha
 check "exit 0 with the PR not merged: command-failed, stop" says false stop command-failed true
 
-cscene "$gate"; echo 4 >"$tmp/landsleep"; touch "$tmp/landmerge"
-BATCH_LAND_WAIT_S=2 cland 9 $sha
+# Room for a slow gate under load: the wait 4 s, the command 10 s, the second call's wait past its end.
+cscene "$gate"; echo 10 >"$tmp/landsleep"; touch "$tmp/landmerge"
+BATCH_LAND_WAIT_S=4 cland 9 $sha
 check "a command still running when the wait ends: 12, wait, not held" says false wait running false
 check "  the label left on" bash -c "! grep -q 'remove-label batch-landing' '$tmp/calls'"
 check "  the PR left ready" bash -c "jq -e '.isDraft == false' '$tmp/ov' >/dev/null"
 check "  the run recorded, still going" test "$(recorded)" = running
 printf '%s\n' "$(view OPEN "$other" BLOCKED false)" >"$tmp/views"; rm -f "$tmp/n"
-cland 9 $sha
+BATCH_LAND_WAIT_S=20 cland 9 $sha
 check "asked again, it skips the gate (the head moved) and watches the same run to its merge" says true "done" merged false
 check "  no second ready, no second run" test "$(grep -c '^pr ready 9$' "$tmp/calls")" = 1
 

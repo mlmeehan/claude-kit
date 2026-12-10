@@ -53,6 +53,9 @@ batch_land_problems() {
     local k v ok=1
     [[ $BATCH_LAND == gh || $BATCH_LAND == ready || $BATCH_LAND == command ]] || echo "BATCH_LAND ($BATCH_LAND) is none of gh, ready and command"
     [[ $BATCH_LAND != command || -n ${BATCH_LAND_CMD:-} ]] || echo "BATCH_LAND is command, but BATCH_LAND_CMD is unset: set it to the command that merges a PR"
+    [[ ${BATCH_PASSED_READY:-0} == [01] ]] || echo "BATCH_PASSED_READY (${BATCH_PASSED_READY}) is neither 0 nor 1"
+    [[ ${BATCH_PASSED_READY:-0} != 1 || $BATCH_LAND != ready ]] ||
+        echo "BATCH_PASSED_READY is 1 with BATCH_LAND ready: the repository's auto-merge would merge a PR that waits on the owner"
     local w seen=' '
     for w in ${BATCH_LAND_EXITS:-}; do
         if [[ $w =~ ^([1-9][0-9]{0,2})=(retry|fix|merge-main|review|owner)$ ]] && ((BASH_REMATCH[1] <= 255)) && [[ $seen != *" ${BASH_REMATCH[1]} "* ]]; then

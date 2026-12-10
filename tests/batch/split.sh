@@ -29,6 +29,10 @@ if path == "repos/{owner}/{repo}":
     print(json.dumps({"owner": {"login": "own"}})); sys.exit()
 if m := re.fullmatch(r"repos/\{owner\}/\{repo\}/issues/(\d+)/comments", path):
     print(json.dumps(st.get("comments", {}).get(m[1], []))); sys.exit()
+if a[:2] == ["api", "user"]:
+    print(json.dumps({"login": "me"})); sys.exit()
+if path.startswith("repos/{owner}/{repo}/issues?"):
+    print(json.dumps([dict(x, user={"login": x.get("by", "me")}) for x in iss.values() if "needs-triage" in x["labels"]])); sys.exit()
 if a[:2] == ["issue", "view"] and a[3:] == ["--json", "labels"]:
     print(json.dumps({"labels": [{"name": l} for l in iss[a[2]]["labels"]]}))
 elif m := re.fullmatch(r"repos/\{owner\}/\{repo\}/issues/(\d+)/sub_issues", path):
@@ -83,7 +87,7 @@ check "exits 0" test $? = 0
 check "creates each part, in order" is "d['created']" "[7, 8, 9]"
 same() { F="$1" V="$2" python3 -c 'import json,os; s=json.load(open(os.environ["FIX"] + "/state.json")); exit(s["issues"]["7"][os.environ["F"]] != os.environ["V"])'; }
 check "the hostile title reaches GitHub intact" same title "$evil_t"
-check "the hostile body too" same body "$evil_b"
+check "the hostile body too, its last line the split's mark" same body "$evil_b"$'\n\n<!-- batch-split of #5 -->'
 check "no title or body is on any command line" bash -c "! grep -qE 'rm -rf|second|three|nïcode' '$tmp/argv.log'"
 check "labels: needs-triage and the issue's own, not its triage ones" sis "[s['issues'][n]['labels'] for n in ('7', '8', '9')]" "[['needs-triage', 'area:ui'], ['needs-triage', 'area:ui'], ['needs-triage', 'area:ui']]"
 check "each is a sub-issue of the issue" sis "s['subs']" "{'5': [7, 8, 9]}"
@@ -161,7 +165,7 @@ comment own "$other"; comment own "$posted"; comment someone "$other"
 run 5 --from-issue --sum "$(wsum "$posted")"
 check "--from-issue files the owner's latest Agent Split, past a stranger's" is "d['created']" "[7, 8, 9]"
 check "its hostile title intact" same title "$evil_t"
-check "and body" same body "$evil_b"
+check "and body" same body "$evil_b"$'\n\n<!-- batch-split of #5 -->'
 
 fresh
 comment someone "$posted"
@@ -194,6 +198,26 @@ GH_REFUSE=4 run 5 --b64 "$(b64 <"$tmp/parts.json")" --sum "$(sumof <"$tmp/parts.
 check "a refusing gh exits 1" test $? = 1
 check "naming the parts made so far" grep -q "made so far: #7, #8" "$tmp/err"
 check "in the JSON too" is "d['created']" "[7, 8]"
+
+# A part filed whose sub-issue link failed: a rerun links it, creating nothing again.
+fresh
+GH_REFUSE=2 run 5 --b64 "$(b64 <"$tmp/parts.json")" --sum "$(sumof <"$tmp/parts.json")"
+check "a link refused after the first part is filed: exit 1" test $? = 1
+check "  #7 filed, not a sub-issue" sis "(sorted(s['issues']), s['subs'])" "(['5', '6', '7'], {})"
+run 5 --b64 "$(b64 <"$tmp/parts.json")" --sum "$(sumof <"$tmp/parts.json")"
+check "the rerun takes #7 as the first part, links it, and files the rest" is "d['created']" "[7, 8, 9]"
+check "  no duplicate" sis "sorted(s['issues'])" "['5', '6', '7', '8', '9']"
+check "  every part a sub-issue" sis "s['subs']" "{'5': [7, 8, 9]}"
+fresh
+python3 -c 'import json; s=json.load(open("'"$tmp"'/state.json")); s["issues"]["7"]={"id": 9007, "number": 7, "title": "second", "body": "x\n\n<!-- batch-split of #5 -->", "labels": ["needs-triage"], "by": "stranger"}; json.dump(s, open("'"$tmp"'/state.json","w"))'
+run 5 --parts-file "$tmp/parts.json"
+check "a stranger's issue carrying the mark is never taken: the part is filed anew" is "d['created']" "[8, 9, 10]"
+
+# An organization's repository with no App: the Agent Split comment by batch-gh's own login counts.
+fresh
+comment me "$posted"
+run 5 --from-issue --sum "$(wsum "$posted")"
+check "the split by batch-gh's login (no App) is filed" is "d['created']" "[7, 8, 9]"
 
 echo "test split: $checks checks, $failures failures"
 [[ $failures == 0 ]]

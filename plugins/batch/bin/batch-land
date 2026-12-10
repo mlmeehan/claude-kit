@@ -31,8 +31,10 @@
 #                                    true), or isn't open (merged or closed: nothing to hold; given the reviewed sha, a
 #                                    merge at another head says so), 1 when it couldn't be held
 #   batch-land --passed <pr>         marks it as passed and waiting on the owner: a draft, labeled
-#                                    BATCH_PASSED_LABEL, which the owner marks ready to merge. Prints one line; exits
-#                                    0, or 1 when it couldn't be made a draft (or isn't open) or labeled
+#                                    BATCH_PASSED_LABEL, which the owner marks ready to merge; with BATCH_PASSED_READY=1,
+#                                    marked ready once labeled, auto-merge off (never with BATCH_LAND=ready, whose
+#                                    auto-merge would take it). Prints one line; exits 0, or 1 when it couldn't be made
+#                                    a draft (or isn't open), labeled or, with BATCH_PASSED_READY=1, marked ready
 #   batch-land --owner <pr>          changes nothing: prints the PR's files (a file's name, or a renamed file's old
 #                                    name) that BATCH_OWNER_PATHS matches, one a line. Exits 0 none, 5 some, 1 GitHub
 #                                    couldn't be read, 9 the pattern isn't one grep -E accepts or the PR lists 3,000
@@ -293,6 +295,11 @@ case ${1:-} in
     say "#$2 couldn't be turned back into a draft with auto-merge off: don't merge it"; held false "$2" "${3:-}"; exit 1 ;;
 --passed)
     [[ ${2:-} =~ ^[0-9]+$ && $# -le 2 ]] || usage
+    ready_too=0
+    if [[ ${BATCH_PASSED_READY:-0} == 1 ]]; then
+        [[ $BATCH_LAND != ready ]] || { say "BATCH_PASSED_READY is 1 with BATCH_LAND ready: #$2 left alone, since auto-merge would take it"; exit 1; }
+        ready_too=1
+    fi
     hold "$2"
     case $? in
     1) say "#$2 couldn't be turned back into a draft with auto-merge off"; exit 1 ;;
@@ -302,6 +309,11 @@ case ${1:-} in
     label=${BATCH_PASSED_LABEL:-batch-passed}
     ghc "$call_s" label create "$label" --color 0E8A16 --description "A batch PR that passed and waits on the owner: mark it ready to merge" || true
     ghc "$call_s" pr edit "$2" --add-label "$label" || { say "#$2 couldn't be labeled $label"; exit 1; }
+    if ((ready_too)); then
+        # Held first, so auto-merge is off: ready, it waits on the owner's merge, never GitHub's.
+        ghc "$call_s" pr ready "$2" || { say "#$2 couldn't be marked ready: ${gerr:-no reason given}"; exit 1; }
+        say "#$2 passed and waits on the owner (ready, auto-merge off, labeled $label)"; exit 0
+    fi
     say "#$2 passed and waits on the owner (a draft, labeled $label)"; exit 0 ;;
 --owner)
     [[ ${2:-} =~ ^[0-9]+$ && $# -le 2 ]] || usage

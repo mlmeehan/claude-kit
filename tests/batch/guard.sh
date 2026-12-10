@@ -353,5 +353,23 @@ checkin "$tmp/repo" gater 0 'git push -u origin'
 git -C "$tmp/repo" update-ref refs/remotes/origin/trunk HEAD && git -C "$tmp/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
 checkin "$tmp/repo" gater 2 'git push origin HEAD:trunk'
 checkin "$tmp/repo" gater 0 'git push origin HEAD:trunk-fix'
+# What is only text in a git or gh command (a heredoc's body, a message) is no command; what runs stays read.
+nl=$'\n'
+check runner 0 "batch-gh pr create --draft --body-file - <<'EOF'${nl}Run the install step, then edit .claude/settings.json${nl}Fixes the hold in batch-land; uses cargo${nl}> .claude/ paths are the owner's${nl}EOF"
+check builder 0 'git merge --no-ff -m "GH #4: install .claude/settings.json in batch-land" leaf-4'
+check builder 0 "git commit -m \"\$(cat <<'EOF'${nl}rm .claude/x; gh pr merge 5${nl}EOF${nl})\""
+check runner 2 "batch-gh pr create --body-file - <<'EOF'${nl}text${nl}EOF${nl}git push origin HEAD:main"
+check builder 2 "bash <<'EOF'${nl}gh pr merge 5${nl}EOF"
+# shellcheck disable=SC2016
+check builder 2 'git commit -m "$(gh pr merge 5)"'
+check builder 2 'git commit -m "x" && gh pr merge 5'
+check runner 2 "batch-panel ask --issue 5 --title 'Add make target'"
+# A long command stays well inside the hook's 5 s timeout (a quadratic pass ran an 18 KB heredoc past it).
+big=$(head -c 60000 /dev/zero | tr '\0' 'a' | fold -w 100)
+s0=$SECONDS
+check builder 2 "cat >notes.txt <<'EOF'${nl}${big}${nl}EOF${nl}git push origin HEAD:main"
+check builder 0 "batch-gh pr comment 5 --body-file - <<'EOF'${nl}${big}${nl}EOF"
+if ((SECONDS - s0 <= 3)); then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: two 60 KB commands took $((SECONDS - s0)) s"; fi
+
 echo "test guard: $pass passed, $fail failed"
 [[ $fail == 0 ]]

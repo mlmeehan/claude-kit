@@ -5,8 +5,9 @@
   batch-split N [--b64 B64 --sum SUM | --parts-file FILE]
 
 The parts come as JSON, {"parts": [{"title", "body", "after": [places in the list, from 0]}]} or the bare list:
-  --from-issue   from N's latest comment that opens "## Agent Split", posted by the repository's owner or the batch
-                 App (<BATCH_APP_SLUG>[bot], from the file BATCH_APP_ENV names): the JSON in its ```json block. Triage
+  --from-issue   from N's latest comment that opens "## Agent Split", posted by the repository's owner, or the batch
+                 App (<BATCH_APP_SLUG>[bot], from the file BATCH_APP_ENV names) when one is set up, else the login
+                 batch-gh runs as: the JSON in its ```json block. Triage
                  posts it (the runbook, Triage). The workflow's way: whole issue bodies are too long to retype
   --b64          the base64 of the JSON (UTF-8)
   --parts-file   a file holding it; else on stdin
@@ -16,9 +17,11 @@ writes them, {"parts":[{"title":..,"body":..,"after":[..]}]} in compact JSON, so
 triage returned. Issue text never goes on a command line. Each part needs a title, unique in the list, a string body, and in `after` the places of parts it needs first,
 in range and not its own. Bad parts change nothing.
 
-A part whose title matches one of N's sub-issues reuses it. Each other part is created with `needs-triage` and N's own
-labels, less the triage ones (needs-triage, needs-info, ready-for-human, ready-for-agent, wontfix and batch), and made
-a sub-issue of N. Then each part is marked blocked by the parts its `after` names (GitHub's issue dependencies), adding
+A part whose title matches one of N's sub-issues reuses it, as does an open issue an earlier run filed for N but
+couldn't make a sub-issue (its body ends with N's mark, <!-- batch-split of #N -->, and the owner, the App or batch-gh's
+login filed it), which is made one now. Each other part is created with `needs-triage` and N's own labels, less the
+triage ones (needs-triage, needs-info, ready-for-human, ready-for-agent, wontfix and batch), its body ending with N's
+mark, and made a sub-issue of N at once. Then each part is marked blocked by the parts its `after` names (GitHub's issue dependencies), adding
 only what a reused part lacks. Nothing on N itself changes. A rerun creates nothing again.
 
 Prints {"created": [each part's number, in part order, reused ones too]}. Exits 0, 1 when GitHub refuses (stderr names
@@ -35,7 +38,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import GH, app_bot, payload, payload_sum, BadSum, SUM_EXIT  # noqa: E402
+from common import GH, batch_authors, payload, payload_sum, BadSum, SUM_EXIT  # noqa: E402
 
 TRIAGE = {"needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix", "batch"}
 REPO = "repos/{owner}/{repo}/issues"
@@ -72,9 +75,25 @@ FENCE = re.compile(r"^```json[ \t]*\n(.*?)\n```[ \t]*$", re.S | re.M)
 
 
 def authors():
-    """Who may post the parts: the repository's owner, and the batch App's bot when one is set up."""
-    (repo,) = gh("api", "repos/{owner}/{repo}")
-    return {repo["owner"]["login"]} | ({app_bot()} - {""})
+    """Who may post the parts, and whose issues a rerun takes as its own: lib/common.py's batch_authors."""
+    return batch_authors(lambda path: gh("api", path)[0])
+
+
+def mark(n):
+    """The line each part's body ends with, so a rerun finds a part it filed but couldn't make a sub-issue."""
+    return f"<!-- batch-split of #{n} -->"
+
+
+def strays(n, who, taken):
+    """Open issues a run filed for N but never made sub-issues (the link refused, the step cut off), by title: by one of
+    who, carrying N's mark, not a PR, and no title in taken."""
+    out = {}
+    for x in gh("api", "--paginate", "repos/{owner}/{repo}/issues?state=open&labels=needs-triage&per_page=100"):
+        t = str(x.get("title") or "").strip()
+        if ("pull_request" not in x and (x.get("user") or {}).get("login") in who and t not in taken
+                and str(x.get("body") or "").rstrip().endswith(mark(n))):
+            out.setdefault(t, x)
+    return out
 
 
 def posted(n, total):
@@ -165,6 +184,7 @@ def main():
     made = []
     try:
         subs = {x["title"].strip(): x for x in gh("api", "--paginate", f"{REPO}/{a.n}/sub_issues")}
+        lost = strays(a.n, authors(), set(subs))
         (view,) = gh("issue", "view", str(a.n), "--json", "labels")
         labels = ["needs-triage"] + [l["name"] for l in view.get("labels", []) if l["name"] not in TRIAGE]
         issue, reused = [], []
@@ -174,7 +194,14 @@ def main():
                 issue.append({"id": old["id"], "number": old["number"]})
                 reused.append(True)
                 continue
-            (new,) = gh("api", "-X", "POST", REPO, "--input", "-", stdin=json.dumps({"title": p["title"], "body": p["body"], "labels": labels}))
+            old = lost.get(p["title"])
+            if old:
+                issue.append({"id": old["id"], "number": old["number"]})
+                reused.append(True)
+                gh("api", "-X", "POST", f"{REPO}/{a.n}/sub_issues", "-F", f"sub_issue_id={old['id']}")
+                continue
+            body = f"{p['body'].rstrip()}\n\n{mark(a.n)}"
+            (new,) = gh("api", "-X", "POST", REPO, "--input", "-", stdin=json.dumps({"title": p["title"], "body": body, "labels": labels}))
             issue.append({"id": new["id"], "number": new["number"]})
             reused.append(False)
             made.append(f"#{new['number']}")
