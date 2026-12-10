@@ -72,6 +72,30 @@ const b64 = (p, flag = '--b64') => {
   const m = PAY(flag).exec(p || '')
   return m ? Buffer.from(m[1], 'base64').toString('utf8') : ''
 }
+// commentOf(prompt): the verdict comment the real batch-panel round posts for a round step's payload, run against a
+// fake gh in a folder of its own (one, made the first time), so the words the owner reads are the script's own.
+let panelDir = null
+const commentOf = (prompt) => {
+  const os = require('os')
+  if (!panelDir) {
+    panelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-panel-'))
+    process.on('exit', () => fs.rmSync(panelDir, { recursive: true, force: true }))
+    spawnSync('git', ['init', '-q', panelDir])
+    fs.writeFileSync(path.join(panelDir, 'batch.env'), '')
+    fs.writeFileSync(path.join(panelDir, 'gh'), `#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+if "-X" in a: open(os.environ["FIX"] + "/posted", "w").write(json.load(sys.stdin)["body"])
+elif a[1] == "repos/{owner}/{repo}": print(json.dumps({"owner": {"login": "own"}}))
+else: print("[]")
+`, { mode: 0o755 })
+  }
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BATCH_')))
+  Object.assign(env, { FIX: panelDir, BATCH_GH: path.join(panelDir, 'gh'), BATCH_ROOT: panelDir, BATCH_SETTINGS: path.join(panelDir, 'batch.env'), BATCH_STATE: path.join(panelDir, 'state') })
+  fs.rmSync(path.join(panelDir, 'posted'), { force: true })
+  const r = spawnSync('python3', [path.join(plugin, 'bin', 'batch-panel'), 'round'], { cwd: panelDir, env, input: b64(prompt), encoding: 'utf8', timeout: 30000 })
+  return r.status === 0 && fs.existsSync(path.join(panelDir, 'posted')) ? fs.readFileSync(path.join(panelDir, 'posted'), 'utf8') : `(no comment: exit ${r.status}, ${r.stderr})`
+}
 // Every payload a fake was handed: [label, base64, sum]. The scripts' own check (lib/common.py, payload) reads them all
 // at the end, so the script's CRC-32 and the workflow's are held to agree on what the runs really sent.
 const payloads = []
@@ -196,7 +220,12 @@ function fakes(o) {
     if (/^(ask |split |merge #|round$|jev (?!check$))/.test(l) && unsummed(l, prompt, o)) return { exit: 65, out: 'the base64 argument doesn\'t match its --sum' }
     if (l === 'batch id') return o.id === undefined ? { exit: 0, out: '2026-12-05-1' } : o.id
     if (l === 'panel') return { exit: o.noPanel ? 1 : 0, out: 'http://127.0.0.1:8799' }
-    if (l === 'round') return { exit: 0, out: 'recorded' }
+    // batch-panel round: recorded, and with a PR and report, the verdict comment posted (o.commentFails: refused).
+    if (l === 'round') {
+      const v = JSON.parse(b64(prompt) || '{}')
+      const c = v.pr && v.report ? (o.commentFails ? 'failed' : 'posted') : 'none'
+      return J({ batch: o.roundBatch || v.batch, recorded: true, comment: c, why: c === 'failed' ? 'GitHub refused: HTTP 502' : '' })
+    }
     if (l.startsWith('answers r')) {
       if (o.answersDie) return null
       const asked = prompt.split('--issues ')[1].trim().split(' ').map(Number)
@@ -294,7 +323,8 @@ function fakes(o) {
       const round = +l.split(' r').pop()
       // o.findIn: the rounds that find something, else the first o.findRounds (1).
       if (!o.findings || !((o.findIn ? o.findIn.includes(round) : round <= (o.findRounds || 1)) || o.sticky)) return { findings: [] }
-      if (o.many) return { findings: Array.from({ length: o.many }, (_, i) => ({ file: 'f1', line: i, issue: 1, finding: 'bug ' + i, why: '' })) }
+      // o.long: each finding's file and text far past what a round record carries.
+      if (o.many) return { findings: Array.from({ length: o.many }, (_, i) => ({ file: o.long ? 'src/' + 'x'.repeat(300) : 'f1', line: i, issue: 1, finding: (o.long ? 'y'.repeat(400) : 'bug ') + i, why: '' })) }
       const text = o.twoOnLine && l.startsWith('standards') ? 'tenant_id unbound' : o.quote ? "it's a bug" : 'bug'
       return { findings: [{ file: 'f1', line: 1, issue: 1, finding: text, why: '' }] }
     }
@@ -401,7 +431,6 @@ function fakes(o) {
       const ok = !o.keepMerged && /\nbatch-branch remove 1-batch-x --merged 9$/.test(prompt)
       return J({ removed: ok, why: ok ? '' : o.keepMerged || "PR #9 didn't merge from 1-batch-x at its tip: left as it is" })
     }
-    if (l === 'report') return 'ok'
     throw new Error('unmocked agent ' + l)
   }
   const parallel = (ts) => Promise.all(ts.map((t) => t().catch(() => null)))
@@ -437,7 +466,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   let { r, calls, prompts, seen, logs } = await run({}, { land: false })
   check('a clean batch is clean, waiting on the owner', r.outcome === 'clean' && r.reasons.length === 0)
   check('with land off, nothing lands', !calls.includes('land'))
-  check('the verdict is reported on the PR', calls.includes('report') && prompts.report.includes(`clean at ${H(1)}`))
+  check('the verdict is commented on the PR by the round step, no agent', !calls.includes('report') && commentOf(prompts.round).includes(`clean at ${H(1)}: mark it ready to merge it`) && r.commented)
   check('an unready issue waits on the owner', r.dropped.some((d) => d.number === 4 && /answer/.test(d.why)))
   check('an issue sharing a file with a chosen one stays in the round, built after it', !r.dropped.some((d) => d.number === 3) && calls.indexOf('build #3') > calls.indexOf('merge #1'))
   check('the rest merge', JSON.stringify(r.merged) === '[1,2,3]')
@@ -446,7 +475,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('a given id is claimed as given', /batch-id --claim 2026-12-05-1( |$)/m.test(prompts['batch id']))
 
   ;({ r, calls } = await run({}, { land: true }))
-  check('with land on, a clean batch merges', r.outcome === 'merged' && calls.includes('land') && calls.includes('report'))
+  check('with land on, a clean batch merges', r.outcome === 'merged' && calls.includes('land') && r.commented)
   ;({ r, calls } = await run({}))
   check('land is on by default', r.outcome === 'merged' && calls.includes('land'))
   ;({ r, calls } = await run({ landAlways: 9 }, { land: true }))
@@ -607,7 +636,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ baseMerged: true, baseOpen: [77] }, { base: '7-batch-2026-12-05-0' }))
   check("in main, open issues there don't hold it", r.outcome === 'merged')
   ;({ r, calls, prompts } = await run({ stuck: 1, kept: [{ issue: 1, branch: 'batch-x/unfinished-1' }] }))
-  check("a stuck issue's work is kept, and named in the result, the PR and the report", r.stuck[0].branch === 'batch-x/unfinished-1' && /unfinished-1/.test(prompts.pr) && /unfinished-1/.test(prompts.report))
+  check("a stuck issue's work is kept, and named in the result, the PR and the report", r.stuck[0].branch === 'batch-x/unfinished-1' && /unfinished-1/.test(prompts.pr) && /#1 \(its work: batch-x\/unfinished-1\)/.test(commentOf(prompts.round)))
   // batch-merge clears each leaf and batch-ledger sweeps the rest (tests/batch/merge.sh, ledger.sh).
   check('every cleanup is the scripts\'', /\nbatch-ledger 2026-12-05-1 --base origin\/main --into 1-batch-x$/.test(prompts.ledger) && /\nbatch-merge 2026-12-05-1 2 --into 1-batch-x --b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(prompts['merge #2']))
   ;({ prompts } = await run({ conflict: 1 }))
@@ -661,7 +690,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ findings: true, disputes: true }))
   check('one the refuter upholds goes back to be fixed, then stops', r.outcome === 'escalated' && calls.filter((c) => c === 'fix #1').length === 3)
   ;({ r, prompts } = await run({ findings: true, jevKeep: 'no' }))
-  check('a finding Jev calls a nit is not confirmed, and is reported though the PR merged', r.review.confirmed === 0 && r.review.jev_dropped === 1 && r.outcome === 'merged' && /Findings only Jev dropped: \[\{/.test(prompts.report))
+  check('a finding Jev calls a nit is not confirmed, and is reported though the PR merged', r.review.confirmed === 0 && r.review.jev_dropped === 1 && r.outcome === 'merged' && /\*\*Findings only Jev dropped\*\*\n- /.test(commentOf(prompts.round)))
   ;({ r, calls } = await run({ findings: true, refuted: true }))
   check('a finding both refuters refute is not confirmed', r.review.confirmed === 0 && calls.some((c) => c.startsWith('refute2')))
   ;({ r } = await run({ findings: true, refuterDies: true, refuted: true }))
@@ -851,23 +880,47 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ passedFails: true }, { land: false }))
   check("a PR that can't be labeled as passed waits, unchecked", r.outcome === 'escalated' && has(r, /labeled as passed/) && r.draft && !calls.includes('land'))
   ;({ r, calls, prompts } = await run({ landAlways: 11 }))
-  check('merged at a head that was not reviewed is merged, said loudly in the report', r.outcome === 'merged' && /merged at a head that wasn't reviewed/.test(r.cleanup) && /why 11/.test(r.cleanup) && /wasn't reviewed/.test(prompts.report) && !calls.includes('land repair') && !calls.includes('landed check') && calls.includes('parents'))
-  check("its verdict never says clean: it names the head that merged", !/merged, clean/.test(prompts.report) && prompts.report.includes(`Verdict: merged, but at ${OTHER}, not the reviewed ${H(1)}: review what merged`) && r.merged_unreviewed === OTHER)
+  check('merged at a head that was not reviewed is merged, said loudly in the report', r.outcome === 'merged' && /merged at a head that wasn't reviewed/.test(r.cleanup) && /why 11/.test(r.cleanup) && /wasn't reviewed/.test(commentOf(prompts.round)) && !calls.includes('land repair') && !calls.includes('landed check') && calls.includes('parents'))
+  check("its verdict never says clean: it names the head that merged", !/clean/.test(commentOf(prompts.round)) && commentOf(prompts.round).includes(`**Batch 2026-12-05-1:** merged, but at ${OTHER}, not the reviewed ${H(1)}: review what merged`) && r.merged_unreviewed === OTHER)
   check('and the round record carries the warning', JSON.parse(b64(prompts.round)).reasons.some((x) => /merged at a head that wasn't reviewed/.test(x)))
   ;({ r, prompts } = await run({}))
-  check('a clean merge says clean, at the reviewed head', prompts.report.includes(`Verdict: merged, clean at ${H(1)}`) && r.merged_unreviewed === null && JSON.parse(b64(prompts.round)).reasons.length === 0)
-  ;({ r, calls } = await run({ noPr: true }))
-  check('no PR fails the run', r.outcome === 'failed' && has(r, /did not open/) && !calls.includes('report'))
+  check('a clean merge says clean, at the reviewed head', commentOf(prompts.round).includes(`**Batch 2026-12-05-1:** merged, clean at ${H(1)}`) && r.merged_unreviewed === null && JSON.parse(b64(prompts.round)).reasons.length === 0)
+  // The verdict comment is batch-panel round's: the payload carries the facts, capped, and the comment's fate.
+  ;({ r, calls, prompts } = await run({ findings: true, landAlways: 9 }))
+  {
+    const rep = JSON.parse(b64(prompts.round)).report
+    check('a round with a PR sends its report: reviewed head, nothing merged unreviewed, a draft', rep && rep.reviewed_head === r.reviewed_head && rep.merged_unreviewed === null && rep.draft === true && Array.isArray(rep.jev_dropped) && rep.more && /don't merge: something is wrong or unchecked/.test(commentOf(prompts.round)))
+  }
+  ;({ r, prompts } = await run({ commentFails: true }))
+  check("a comment GitHub refused: recorded, not commented, and next says to give the verdict", r.recorded && !r.commented && /^The verdict didn't reach PR #9 as a comment \(GitHub refused: HTTP 502\): tell the owner/.test(r.next))
+  ;({ r, calls } = await run({ roundBatch: '2026-12-05-9' }))
+  check('a round answer for another batch is a dead step, twice: unrecorded, and next says so', count2(calls, 'round') === 2 && !r.recorded && /the round step died/.test(r.next))
+  ;({ r, calls, prompts, logs } = await run({ findings: true, jevKeep: 'no', deaths: { round: 2 } }))
+  {
+    const last = JSON.parse(b64(prompts.round)).report
+    check('a round step dead twice with findings is sent once more without them, their count kept', count2(calls, 'round') === 3 && r.recorded && last.jev_dropped.length === 0 && last.disputed.length === 0 && last.more.jev_dropped + last.more.disputed > 0 && logs.some((x) => /without the findings/.test(x)))
+  }
+  ;({ r, calls } = await run({ deaths: { round: 2 } }))
+  check('one with no findings to drop is not sent a third time', count2(calls, 'round') === 2 && !r.recorded)
+  ;({ r, prompts } = await run({ findings: true, many: 8, long: true, jevKeep: 'no' }))
+  {
+    const rep = JSON.parse(b64(prompts.round)).report, cmd = prompts.round.split('\n').pop()
+    const cut = rep.jev_dropped.every((f) => f.file.length <= 160 && f.finding.length <= 160)
+    check(`the findings a round sends are capped: five, file and text cut, the rest counted, the command retypable (${cmd.length} characters, budget 9000)`,
+      r.review.jev_dropped > 5 && rep.jev_dropped.length === 5 && cut && rep.more.jev_dropped === r.review.jev_dropped - 5 && cmd.length < 9000)
+  }
+  ;({ r, calls, prompts } = await run({ noPr: true }))
+  check('no PR fails the run, and comments nothing', r.outcome === 'failed' && has(r, /did not open/) && !r.commented && !/"report"/.test(b64(prompts.round)))
   // No word from batch-land, or none on whether it merged: the PR is held, and the hold's JSON is GitHub's word on it,
   // read after the hold: its state, head and base. No other step reads it.
   ;({ r, calls, prompts } = await run({ landAlways: { exit: 3, out: 'it timed out, I think' }, holdSays: 'MERGED' }))
   check('a Land answer with no JSON is a dead step: held, and the hold, finding it merged at the reviewed head, a merge, named', r.outcome === 'merged' && r.reasons.length === 0 && r.cleanup === 'the PR merged, but the Land step said the step died' && calls.includes('parents') && count2(calls, 'draft') === 1 && calls.indexOf('draft') > calls.indexOf('land') && !calls.includes('landed check'))
   check('the hold names the reviewed head, and its JSON is read', prompts.draft.endsWith(`\nbatch-land --hold 9 ${H(1)}`) && /the last line it printed/.test(prompts.draft))
-  check('a merge at the reviewed head is reported clean, the dead step in the reasons', prompts.report.includes(`merged, clean at ${H(1)}`) && /the Land step said the step died/.test(prompts.report))
+  check('a merge at the reviewed head is reported clean, the dead step in the reasons', commentOf(prompts.round).includes(`merged, clean at ${H(1)}`) && /the Land step said the step died/.test(commentOf(prompts.round)))
   ;({ r, prompts } = await run({ deaths: { land: 1 }, holdSays: 'MERGED' }))
   check('so is a Land step that died after the merge', r.outcome === 'merged')
   ;({ r, calls, prompts } = await run({ deaths: { land: 1 }, holdSays: 'MERGED other' }))
-  check('a dead Land step whose PR merged at another head is merged-unreviewed, never clean', r.outcome === 'merged' && r.merged_unreviewed === OTHER && /it merged at f{40}, not the reviewed/.test(r.cleanup) && !/merged, clean/.test(prompts.report) && prompts.report.includes(`merged, but at ${OTHER}`) && calls.includes('parents'))
+  check('a dead Land step whose PR merged at another head is merged-unreviewed, never clean', r.outcome === 'merged' && r.merged_unreviewed === OTHER && /it merged at f{40}, not the reviewed/.test(r.cleanup) && !/clean/.test(commentOf(prompts.round)) && commentOf(prompts.round).includes(`merged, but at ${OTHER}`) && calls.includes('parents'))
   check('and the round record carries it', JSON.parse(b64(prompts.round)).reasons.some((x) => /not the reviewed/.test(x)))
   ;({ r } = await run({ deaths: { land: 1 }, holdSays: 'MERGED release' }))
   check('one merged into another base says so', r.outcome === 'merged' && /it merged into release, not main/.test(r.cleanup))
@@ -916,7 +969,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('a refused merge stops with its reason', /GitHub refused the merge/.test(r.reasons[0]) && count2(calls, 'land') === 1)
   // The final hold, after a stop, that finds the PR merged after all counts the merge.
   ;({ r, calls, prompts } = await run({ landAlways: 10, holdSays: 'MERGED other' }))
-  check('a hold after a stop that finds it merged at another head: merged-unreviewed, the stop named', r.outcome === 'merged' && r.merged_unreviewed === OTHER && r.reasons.length === 0 && /before it merged: it did not land: exit 10, why 10/.test(r.cleanup) && calls.includes('parents'))
+  check('a hold after a stop that finds it merged at another head: merged-unreviewed, the stop named', r.outcome === 'merged' && r.merged_unreviewed === OTHER && r.reasons.length === 0 && /before it merged: it did not land: exit 10, why 10/.test(r.cleanup) && calls.includes('parents') && !/clean/.test(commentOf(prompts.round)) && commentOf(prompts.round).includes(`merged, but at ${OTHER}`))
   ;({ r, calls } = await run({ landAlways: 9, holdSays: 'CLOSED' }))
   check('one that finds it closed has nothing to hold, and asks nothing more', r.outcome === 'escalated' && r.reasons.length === 1 && count2(calls, 'draft') === 1)
   ;({ r, calls } = await run({ landAlways: 9, draftFails: true }))
@@ -951,7 +1004,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ prSeq: ['refused'], repairSeq: ['rerun'] }))
   check('a repair that only needs another try (rerun) opens it again with no new review or gate', r.outcome === 'merged' && count2(calls, 'pr') === 2 && count2(calls, 'gate') === 1 && !calls.includes('slices r2'))
   ;({ r, calls } = await run({ prAlways: 'refused', repairSeq: ['blocked'] }))
-  check('a refusal no change can clear (blocked) fails the round with both reasons, no CI and no report', r.outcome === 'failed' && r.pr === null && r.reasons[0] === 'the PR did not open: check_x fails at f1:2; because' && !calls.includes('ci') && !calls.includes('report') && count2(calls, 'pr') === 1)
+  check('a refusal no change can clear (blocked) fails the round with both reasons, no CI and no report', r.outcome === 'failed' && r.pr === null && r.reasons[0] === 'the PR did not open: check_x fails at f1:2; because' && !calls.includes('ci') && !r.commented && count2(calls, 'pr') === 1)
   ;({ r, calls } = await run({ prAlways: 'refused' }))
   check('refused alike stops after three repairs, with no CI', r.outcome === 'failed' && count2(calls, 'pr repair') === 3 && count2(calls, 'pr') === 4 && !calls.includes('ci') && r.reasons[0] === 'the PR did not open: check_x fails at f1:2; PR: opening it still failed after 3 rounds of fixing')
   ;({ r, calls } = await run({ noPr: true }))
@@ -995,8 +1048,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     ;({ calls } = await runRaw({ par: 3 }, args))
     check(`args ${JSON.stringify(args)} take the queue`, calls.includes('select') && !calls.includes('scope'))
   }
-  ;({ calls } = await runRaw({ par: 3 }, '{"issues": [48], "land": false}'))
-  check('a JSON string keeps land off', !calls.includes('land') && calls.includes('report'))
+  ;({ r, calls } = await runRaw({ par: 3 }, '{"issues": [48], "land": false}'))
+  check('a JSON string keeps land off', !calls.includes('land') && r.commented)
   for (const args of ["48 don't land", '48 land=false', '48-50', '2026-12-05-1', '0', -1, 1.5, true, [48, 'x'], [[48]], '{"issues": [48]', { issue: 48 }, { lnad: false }, { land: 'false' },
     { issues: ['all'] }, { issues: {} }, { batch: 'x' }, { max: '5' }, { parallel: 0 }, { exclude: ['y'] }, { base: '' }, { base: 'x; y' }, { resume: 1 }, { resume: [48] }, { resume: [['x']] }, { resume: '[[]]' }, { answers: {} }]) {
     let err = null
@@ -1191,7 +1244,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     check(`the command role's guard passes every command step's line (${lines.size} lines; refused: ${off.join(', ') || 'none'}; scripts never run: ${unused.join(', ') || 'none'})`, lines.size > 20 && !off.length && !unused.length)
   }
   ;({ r, calls, prompts } = await run({}))
-  check('the steps that wait name the Bash timeout to pass', ['capacity #1', 'ci', 'gate', 'integration branch', 'land', 'remove merged'].every((l) => /in the foreground with a Bash timeout of 600000 ms/.test(prompts[l])))
+  check('the steps that wait name the Bash timeout to pass', ['settings', 'capacity #1', 'ci', 'gate', 'integration branch', 'land', 'remove merged', 'round'].every((l) => /in the foreground with a Bash timeout of 600000 ms/.test(prompts[l])))
   ;({ r, calls } = await run({ raw: { 'integration branch': J({ branch: '1-batch-x; rm -rf /', worktree: '/w', head: H(1) }) } }))
   check('an integration branch name that is no plain ref is a dead step: the round fails before any build', r.outcome === 'failed' && r.step === 'integration branch' && !calls.some((c) => c.startsWith('capacity')))
   check("the settings' worktree folder reaches the integration branch and each build", /--worktrees '\/wt'$/.test(prompts['integration branch']) && /own worktree, \/wt\/batch-2026-12-05-1-leaf-1, on local branch/.test(prompts['build #1']))
@@ -1233,7 +1286,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // Every section a prompt names is in the runbook, as batch-runbook finds it (the part before a comma), and every
   // runbook section is named by some prompt or is one only the owner reads (What each command does: the command steps
   // all read Command).
-  const OWNER_ONLY = ['Setup', 'The batch App', 'Starting a run', 'Rounds', 'Panel', 'Owner questions', 'Jev', 'Until green', 'Telemetry', 'Board', 'Stopping and resuming', 'After the run', 'Contents', 'What each command does', 'Command']
+  const OWNER_ONLY = ['Setup', 'The batch App', 'Starting a run', 'Rounds', 'Panel', 'Owner questions', 'Jev', 'Until green', 'Telemetry', 'Board', 'Stopping and resuming', 'After the run', 'Contents', 'What each command does', 'Command', 'Report']
   const heads = new Set(fs.readFileSync(path.join(plugin, 'reference', 'batch-workflow.md'), 'utf8').split('\n').filter((x) => x.startsWith('## ')).map((x) => x.slice(3).trim().toLowerCase()))
   const named = new Set()
   for (const [o, args] of [[{}, {}], [{ findings: true, disputes: true }, {}], [{ landAlways: 4 }, {}], [{ ciSeq: ['fail'] }, {}], [{ conflict: 1 }, {}],
@@ -1405,8 +1458,8 @@ exit 0
   check('an answers read that throws is a dead read: logged, and the next read still joins what was answered', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,2,3]' && r.recorded && logs.some((x) => /^answers r1 failed: /.test(x)) && logs.some((x) => /^the panel's answers couldn't be read/.test(x)))
   ;({ r, calls } = await run({ throws: { ledger: 2 } }))
   check('a ledger that throws escalates, recorded', r.outcome === 'escalated' && has(r, /the ledger step died/) && count2(calls, 'ledger') === 2 && r.recorded)
-  ;({ r, calls } = await run({ landing: [42], throws: { 'hold 42': 2, report: 1 } }))
-  check('a held marker and a report that throw stop nothing', r.outcome === 'merged' && count2(calls, 'hold 42') === 2 && r.recorded)
+  ;({ r, calls } = await run({ landing: [42], throws: { 'hold 42': 2 } }))
+  check('a held marker that throws stops nothing', r.outcome === 'merged' && count2(calls, 'hold 42') === 2 && r.recorded)
   ;({ r } = await run({ throws: { round: 2 } }))
   check('a round record that throws twice gives the result, unrecorded', r.outcome === 'merged' && r.recorded === false)
 
@@ -1502,7 +1555,7 @@ exit 0
   // Through the script: a note after any command step's JSON (or its id) changes nothing, not even
   // the number of calls, and the lenient read is logged. The owner check alone is strict: exit 0 with any text is
   // unchecked.
-  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'slices', 'slices r', 'gate'])
+  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'round', 'slices', 'slices r', 'gate'])
   const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev').replace(/^hold \d+$/, 'hold')
   {
     const off = [], logged = new Set(), jsonLabels = new Set(), tried = new Set()

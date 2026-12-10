@@ -159,6 +159,8 @@ const LAND = S({
 // couldn't be read; reviewed echoes the sha given. holdWord holds the rest to what was asked.
 const HOLD = S({ pr: INT, held: BOOL, state: { enum: ['OPEN', 'MERGED', 'CLOSED', null] }, head: ANY, base: ANY, reviewed: ANY })
 const PARENTS = S({ closed: ARR(INT), left: ARR(STR) })
+// batch-panel round's last line: the round recorded, and the verdict comment on its PR (none without a PR).
+const ROUND = S({ batch: STR, recorded: BOOL, comment: { type: 'string', enum: ['posted', 'updated', 'none', 'failed'] }, why: STR })
 const ANSWERED = S({ answered: ARR(INT) })
 // A head is a full sha: one the script compares (the review's tip, Merge main's, the gate's, CI's) is checked where it is
 // read, on success only, and one that isn't is a dead step. same: two such heads, equal.
@@ -371,15 +373,30 @@ const pn = await command('panel', 'Select', `batch-panel up${NAMED ? ` --issues 
 log(pn ? `panel: ${pn.out.trim()}` : "the panel didn't start: run batch-panel up")
 // finish: the round's result, recorded on the panel, its cleanup (a merge to look at again, a worktree left) among its
 // reasons, and the issues whose answers couldn't be read (answers_unread) beside them. An issue that got nowhere counts
-// against it there, and a second time becomes a question, so no issue is tried for ever.
+// against it there, and a second time becomes a question, so no issue is tried for ever. A round with a PR carries
+// report, the facts its verdict comment is made of: batch-panel round words the verdict itself, failing closed (never
+// "clean" but at a reviewed head with nothing merged unreviewed), and comments it on the PR, or updates its comment.
+// The findings in it are capped (FINDINGS_SENT each, their file and text cut), since the relay retypes the payload; a round
+// step that dies twice with them is sent once more without them, their count kept.
 const unasked = [], failing = []
 const short = (x) => String(x).slice(0, 300)
-const finish = async (result) => {
-  const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why) }))
-  const rec = await command('round', 'Ship', `batch-panel round --b64 ${b64({ batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: [...(result.reasons || []), ...(result.cleanup ? [result.cleanup] : [])].map(short), stuck: stuckNow, answers_unread: result.answers_unread || [] })}`)
+const FINDINGS_SENT = 5
+const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
+const finish = async ({ report = null, ...result }) => {
+  const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
+  const base = { batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: [...(result.reasons || []), ...(result.cleanup ? [result.cleanup] : [])].map(short), stuck: stuckNow, answers_unread: result.answers_unread || [] }
+  const send = (r) => command('round', 'Ship', `batch-panel round --b64 ${b64(r)}`,
+    { json: ROUND, wait: true, check: (v) => v.batch === A.batch && v.recorded && (r.report && r.pr ? v.comment !== 'none' : v.comment === 'none') })
+  let rec = await send(report ? { ...base, report } : base)
+  if (!rec && report && (report.jev_dropped.length || report.disputed.length)) {
+    log('the round step died twice: sending it once more without the findings')
+    rec = await send({ ...base, report: { ...report, jev_dropped: [], disputed: [], more: { jev_dropped: report.jev_dropped.length + report.more.jev_dropped, disputed: report.disputed.length + report.more.disputed } } })
+  }
+  const commented = !!rec && ['posted', 'updated'].includes(rec.comment)
+  const unsaid = report && base.pr && !commented ? `The verdict didn't reach PR #${base.pr} as a comment (${rec ? rec.why || rec.comment : 'the round step died'}): tell the owner its outcome and reasons yourself. ` : ''
   const then = result.outcome === 'failed' ? 'Stop here and tell the owner why: a failed round starts no other.'
     : `Now run batch-next --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
-  return { ...result, unasked, recorded: !!rec, next_args: NEXT, next: `${unasked.length ? 'First put each of unasked on the panel with batch-panel ask, its JSON on stdin (batch-runbook Panel). ' : ''}${then}` }
+  return { ...result, unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${unasked.length ? 'First put each of unasked on the panel with batch-panel ask, its JSON on stdin (batch-runbook Panel). ' : ''}${then}` }
 }
 
 const sel = NAMED
@@ -1072,15 +1089,6 @@ if (ship && landTried && !landed && !holdDone) {
 }
 
 const outcome = landed ? 'merged' : !ship ? 'failed' : waits().length ? 'escalated' : 'clean'
-if (ship) {
-  await step(`${ctx()}
-Section: Report. Comment the batch's verdict on PR #${ship.pr} for the owner.
-Verdict: ${outcome === 'merged' ? (unreviewed ? `merged, but at ${unreviewed}, not the reviewed ${reviewedHead}: review what merged` : `merged, clean at ${reviewedHead}`) : outcome === 'clean' ? `clean at ${reviewedHead}: mark it ready to merge it` : reasons.length ? "don't merge: something is wrong or unchecked" : 'passed, and only the owner may merge it: mark it ready to merge it'}
-Reasons: ${JSON.stringify([...waits(), ...(cleanup ? [cleanup] : [])])}
-Findings only Jev dropped: ${JSON.stringify(jevDropped.map(({ file, line, finding }) => ({ file, line, finding })))}
-Findings dropped after a fixer disputed them: ${JSON.stringify(disputed.map(({ file, line, finding }) => ({ file, line, finding })))}
-Not merged this batch: ${JSON.stringify(stuck)}`, { agentType: 'batch-runner', label: 'report', phase: 'Ship', model: 'haiku', effort: 'low' })
-}
 let parents = null
 if (landed) {
   parents = await command('parents', 'Ship', `batch-parents ${merged.join(' ')}`, { json: PARENTS, retry: false })
@@ -1100,4 +1108,9 @@ return finish({
   branch: setup.branch, lead, merged, stuck, queue_empty: sel.queue_empty,
   review: { ...totals, jev_dropped: jevDropped.length, disputed: disputed.length },
   parents, gate, ci,
+  report: ship ? {
+    reviewed_head: reviewedHead || null, merged_unreviewed: unreviewed || null, draft: !!ship && !landed && reasons.length > 0,
+    jev_dropped: sent(jevDropped), disputed: sent(disputed),
+    more: { jev_dropped: Math.max(0, jevDropped.length - FINDINGS_SENT), disputed: Math.max(0, disputed.length - FINDINGS_SENT) },
+  } : null,
 })

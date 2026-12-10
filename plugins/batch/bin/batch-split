@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import GH, payload, payload_sum, setting, BadSum, SUM_EXIT  # noqa: E402
+from common import GH, app_bot, payload, payload_sum, BadSum, SUM_EXIT  # noqa: E402
 
 TRIAGE = {"needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix", "batch"}
 REPO = "repos/{owner}/{repo}/issues"
@@ -74,14 +74,7 @@ FENCE = re.compile(r"^```json[ \t]*\n(.*?)\n```[ \t]*$", re.S | re.M)
 def authors():
     """Who may post the parts: the repository's owner, and the batch App's bot when one is set up."""
     (repo,) = gh("api", "repos/{owner}/{repo}")
-    who = {repo["owner"]["login"]}
-    env = setting("BATCH_APP_ENV")
-    if env and Path(env).is_file():
-        for line in Path(env).read_text().splitlines():
-            k, _, v = line.partition("=")
-            if k.strip() == "BATCH_APP_SLUG" and v.strip().strip('"'):
-                who.add(v.strip().strip('"') + "[bot]")
-    return who
+    return {repo["owner"]["login"]} | ({app_bot()} - {""})
 
 
 def posted(n, total):

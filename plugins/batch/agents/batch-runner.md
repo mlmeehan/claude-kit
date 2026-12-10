@@ -1,6 +1,6 @@
 ---
 name: batch-runner
-description: The batch workflow's writer for GitHub. Writes the batch PR and the verdict on it; builds, tests and lands nothing.
+description: The batch workflow's writer for GitHub. Writes the batch PR; builds, tests and lands nothing.
 tools: Bash, Read, Glob, Grep, Skill
 model: sonnet
 effort: medium

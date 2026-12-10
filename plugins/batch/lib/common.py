@@ -75,6 +75,17 @@ GATE_WAIT_S, GATE_POLL_S = "480", "15"
 _SECONDS = re.compile(r"[1-9][0-9]{0,4}")
 
 
+def app_bot():
+    """The batch App's bot login, <BATCH_APP_SLUG>[bot], when the file BATCH_APP_ENV names sets a slug; else ""."""
+    env = setting("BATCH_APP_ENV")
+    if env and Path(env).is_file():
+        for line in Path(env).read_text().splitlines():
+            k, _, v = line.partition("=")
+            if k.strip() == "BATCH_APP_SLUG" and v.strip().strip('"'):
+                return v.strip().strip('"') + "[bot]"
+    return ""
+
+
 def gate_problems():
     """The gate's wait settings' problems, one string each; [] when they are sound."""
     out = []

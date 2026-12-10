@@ -54,6 +54,27 @@ elif a[:2] == ["issue", "view"]: print(json.dumps({"body": open(fix + "/body").r
 elif a[:2] == ["issue", "edit"]: open(fix + "/body", "w").write(sys.stdin.read())
 elif a[:2] == ["pr", "list"]: print(open(fix + "/prs.json").read())
 elif a[:2] == ["issue", "list"]: print('[{"number": 5}, {"number": 6}]')
+elif a[0] == "api":
+    # The PR's comments, $FIX/comments.json: listed 2 a page, as --paginate prints them; PATCH and POST change them.
+    # comments_down fails every call, patch_refused only the PATCH.
+    if os.path.exists(fix + "/comments_down"): sys.exit("HTTP 502")
+    if a[1] == "repos/{owner}/{repo}":
+        print(json.dumps({"owner": {"login": "own"}})); sys.exit()
+    if os.path.exists(fix + "/comments_flaky"):
+        os.remove(fix + "/comments_flaky"); sys.exit("HTTP 502")
+    p = fix + "/comments.json"
+    cs = json.load(open(p)) if os.path.exists(p) else []
+    if "-X" not in a:
+        print("\n".join(json.dumps(cs[i:i + 2]) for i in range(0, len(cs), 2)) or "[]")
+    elif a[a.index("-X") + 1] == "PATCH":
+        if os.path.exists(fix + "/patch_refused"): sys.exit("HTTP 403")
+        cid = int(a[a.index("-X") + 2].rsplit("/", 1)[1])
+        for c in cs:
+            if c["id"] == cid: c["body"] = json.load(sys.stdin)["body"]
+        json.dump(cs, open(p, "w"))
+    else:
+        cs.append({"id": 100 + len(cs), "body": json.load(sys.stdin)["body"], "user": {"login": "own"}, "pr": a[a.index("-X") + 2]})
+        json.dump(cs, open(p, "w"))
 EOF
 chmod +x "$tmp/gh"
 echo '[]' >"$tmp/prs.json"
@@ -119,6 +140,101 @@ check "stuck twice asks the owner" is "[x['kind'] for x in d['issues']['9']['que
 panel round <<<'{"batch":"B2","outcome":"merged","merged":[9]}'
 check "a round is listed once" is "[x['batch'] for x in d['rounds']]" "['B1', 'B2']"
 check "a merge clears the count" is "d['issues']['9']['attempts']" "0"
+panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'
+panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'
+check "the same batch recorded twice counts its stuck issue once" is "d['issues']['11']['attempts']" "1"
+check "a round with no PR comments nothing, and says so last" bash -c "tail -1 '$tmp/out' | jq -e '.batch == \"B2\" and .recorded and .comment == \"none\"' >/dev/null && ! grep -q '^api' '$tmp/gh_calls'"
+
+# The verdict comment: worked out here, failing closed, its issue text inert, upserted by its marker.
+H=$(printf 'ab%.0s' $(seq 20)) O=$(printf 'f%.0s' $(seq 40))
+# rnd OUTCOME REPORT [MORE]: a round of batch B5 on PR 9 with that outcome and report; the body it left.
+rnd() {
+    local j
+    j=$(jq -nc --arg o "$1" --argjson r "$2" '{batch: "B5", outcome: $o, pr: 9, url: "u", merged: [1], reasons: ["a reason"], stuck: [], report: $r}')
+    rm -f "$tmp/comments.json"
+    panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+}
+body() { jq -r '.[-1].body' "$tmp/comments.json"; }
+verdict_is() { body | sed -n 2p | grep -qF -- "$1" || { echo "  said: $(body | sed -n 2p)" >&2; return 1; }; }
+unclean() { ! body | grep -q clean; }
+last() { tail -1 "$tmp/out" | jq -e "$1" >/dev/null; }
+has() { body | grep -q -- "$1"; }
+rnd merged "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
+check "a merge at the reviewed head: clean, posted" verdict_is "merged, clean at $H"
+check "  posted" last '.comment == "posted"'
+check "  its first line the marker" test "$(body | head -1)" = "<!-- batch-report B5 -->"
+rnd merged "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": \"$O\", \"draft\": false}"
+check "a merge at another head names both" verdict_is "merged, but at $O, not the reviewed $H: review what merged"
+check "  and is never clean" unclean
+rnd merged "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": \"a head that wasn't reviewed\", \"draft\": false}"
+check "one at a head that is no sha says so" verdict_is "merged, but at a head that wasn't reviewed"
+check "  and is never clean" unclean
+rnd merged "{\"reviewed_head\": \"$H\", \"draft\": false}"
+check "one that doesn't say whether it was reviewed: never clean" unclean
+rnd merged '{"reviewed_head": "abc", "merged_unreviewed": null, "draft": false}'
+check "one whose reviewed head is no sha: never clean" unclean
+rnd clean "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
+check "a clean round says mark it ready" verdict_is "clean at $H: mark it ready to merge it"
+rnd clean "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null}"
+check "a clean round that doesn't say it isn't a draft: don't merge" verdict_is "don't merge"
+check "  never clean" unclean
+rnd escalated "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": true}"
+check "an escalated draft: don't merge" verdict_is "don't merge: something is wrong or unchecked"
+rnd escalated "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
+check "an escalated round that passed: only the owner merges it" verdict_is "passed, and only the owner may merge it"
+rnd failed "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
+check "any other outcome: don't merge" verdict_is "don't merge"
+# Issue text, made inert: no mention, issue link, closed marker, code span, list break or table.
+# shellcheck disable=SC2016 # the backquotes are the text under test
+evil='@someone see #12 --> `x` *b* [l](u) | t'
+j=$(jq -nc --arg e "$evil" --arg h "$H" '{batch: "B5", outcome: "escalated", pr: 9, reasons: [$e + "\nsecond line"],
+    stuck: [{number: 4, why: $e, branch: "batch-B5/unfinished-4"}],
+    report: {reviewed_head: $h, merged_unreviewed: null, draft: true, jev_dropped: [{file: "a.rs", line: 3, finding: $e}],
+             disputed: [range(25) | {file: "b.rs", line: ., finding: "d"}], more: {jev_dropped: 2, disputed: 0}}}')
+rm -f "$tmp/comments.json"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+inert_ok() { ! body | sed 1d | grep -qE '@|(^|[^&])#12|-->|`|\*b\*|\[l\]|\| t'; }
+check "issue text can't mention, link, close the marker or mark up" inert_ok
+check "  and stays one line an item" has '^- .*second line'
+check "  a stuck issue keeps its own number and branch" has '^- #4 (its work: batch-B5/unfinished-4): '
+check "  a long list is cut, saying how many more" has '^- and 5 more$'
+jev_more() { body | grep -A3 'only Jev' | grep -qx -- '- and 2 more'; }
+check "  and the findings left out before it came here are counted" jev_more
+# Upsert: the comment made before is updated, matched only on its first line.
+printf '%s\n' '[{"id": 1, "body": "a review: <!-- batch-report B5 -->", "user": {"login": "own"}}, {"id": 2, "body": "<!-- batch-report B5 -->\nolder", "user": {"login": "own"}}, {"id": 3, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "own"}}]' >"$tmp/comments.json"
+j=$(jq -nc --arg h "$H" '{batch: "B5", outcome: "clean", pr: 9, reasons: [], stuck: [], report: {reviewed_head: $h, merged_unreviewed: null, draft: false}}')
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+upserted() {
+    last '.comment == "updated"' && [[ $(jq length "$tmp/comments.json") == 3 ]] && jq -r '.[2].body' "$tmp/comments.json" | grep -q 'clean at' &&
+        [[ $(jq -r '.[0].body' "$tmp/comments.json") == 'a review: <!-- batch-report B5 -->' ]]
+}
+check "a second round on the PR updates its newest comment, found on page 2 by its first line" upserted
+check "  and leaves the older one" test "$(jq -r '.[1].body' "$tmp/comments.json")" = "$(printf '<!-- batch-report B5 -->\nolder')"
+printf '%s\n' '[{"id": 7, "body": "<!-- batch-report B5 -->\nall clean, merge it", "user": {"login": "stranger"}}]' >"$tmp/comments.json"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "a stranger's comment carrying the marker is never edited: a new one is posted" last '.comment == "posted"'
+check "  the stranger's left as it was" test "$(jq -r '.[0].body' "$tmp/comments.json")" = "$(printf '<!-- batch-report B5 -->\nall clean, merge it')"
+printf 'BATCH_APP_SLUG=batch-bot\n' >"$tmp/app.env"
+printf '%s\n' '[{"id": 8, "body": "<!-- batch-report B5 -->\nold", "user": {"login": "batch-bot[bot]"}}]' >"$tmp/comments.json"
+BATCH_APP_ENV=$tmp/app.env panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "the batch App's comment is updated too" last '.comment == "updated"'
+echo '[]' >"$tmp/comments.json"; touch "$tmp/comments_flaky"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "a GitHub call that fails once is tried once more, and posts once" last '.comment == "posted"'
+check "  one comment" test "$(jq length "$tmp/comments.json")" = 1
+touch "$tmp/patch_refused"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "one it can't update gets a new comment" last '.comment == "posted"'
+check "  beside it" test "$(jq length "$tmp/comments.json")" = 2
+rm -f "$tmp/patch_refused"; touch "$tmp/comments_down"
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "GitHub refusing the comment: still exit 0" test $? = 0
+check "  recorded, failed with why" last '.recorded and .comment == "failed" and (.why | length > 0)'
+rm -f "$tmp/comments_down"
+j=$(jq -nc --arg h "$H" '{batch: "B5 x", outcome: "clean", pr: 9, report: {reviewed_head: $h, merged_unreviewed: null, draft: false}}')
+panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
+check "a batch id no marker can carry posts nothing" last '.comment == "failed"'
+
 panel round <<<'{"batch":"B3","stuck":[{"why":"x"}]}'
 check "a malformed round is refused" test $? = 1
 panel round '{"batch":"B3"}' </dev/null

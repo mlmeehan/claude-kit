@@ -16,7 +16,17 @@ run's progress and takes the owner's answers.
                                            saves the Decider's answers in the issue's Decided section, each id once:
                                            [{id, question, answer, sources}]
   batch-panel round --b64 B64 --sum SUM  records how a round ended: {batch, outcome, pr, url, merged, reasons,
-                                           stuck: [{number, why}]}; an issue stuck a second time becomes a question
+                                           stuck: [{number, why, branch}], report}; an issue stuck a second time
+                                           becomes a question (the same batch recorded again counts nothing twice).
+                                           With a PR and report ({reviewed_head, merged_unreviewed, draft,
+                                           jev_dropped, disputed: [{file, line, finding}], more: {jev_dropped,
+                                           disputed}}), it then comments the batch's verdict on the PR, or updates
+                                           the comment it made before, found by its first line, <!-- batch-report
+                                           <batch> -->. The verdict is worked out here: "clean" only for a merged or
+                                           clean round at a reviewed full sha whose merged_unreviewed is null. Every
+                                           line of issue text is made inert (no mention, link or markup). Prints,
+                                           last, {"batch", "recorded", "comment": posted|updated|none|failed, "why"};
+                                           a comment GitHub refused still exits 0 once the round is recorded
   batch-panel serve                  the server itself, in the foreground
 
 ask, decided and round take their JSON (issue text: titles, questions, answers, reasons) as B64, the UTF-8 JSON in
@@ -57,7 +67,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, GH, PROJECT, STATE, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
+from common import BATCH_BRANCH, GH, PROJECT, STATE, app_bot, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DIR = STATE
@@ -188,10 +198,14 @@ def answered(issues):
 
 def record_round(r):
     with state() as s:
+        # The same batch recorded again (a step asked twice) replaces its record, and counts no stuck issue twice.
+        before = {x.get("number") for o in s["rounds"] if o.get("batch") == r["batch"] for x in o.get("stuck") or []}
         s["rounds"] = [x for x in s["rounds"] if x.get("batch") != r["batch"]][-49:] + [dict(r, at=now())]
         for n in r.get("merged") or []:
             issue_of(s, n)["attempts"] = 0
         for x in r.get("stuck") or []:
+            if x["number"] in before:
+                continue
             it = issue_of(s, x["number"])
             it["attempts"] = it.get("attempts", 0) + 1
             if it["attempts"] >= 2:
@@ -517,6 +531,118 @@ def up(goal):
     print(ADDRESS)
 
 
+# --- the verdict comment -------------------------------------------------------
+
+SHA = re.compile(r"^[0-9a-f]{40}$")
+ITEM_MAX, LIST_MAX, BODY_MAX = 300, 20, 60000
+
+
+def inert(x):
+    """Issue text as one line that can't mention anyone, link an issue, close the marker or start markup."""
+    # One pass, each character to its entity, so an entity's own & or # is never escaped again.
+    return re.sub(r"[&<>@#`\[\]*_|\\]", lambda m: f"&#{ord(m.group())};", " ".join(str(x).split())[:ITEM_MAX])
+
+
+def verdict(r):
+    """The verdict's words, failing closed: clean only at a reviewed full sha, with nothing merged unreviewed."""
+    rep, out = r.get("report") or {}, r.get("outcome")
+    rh = rep.get("reviewed_head")
+    at = rh if isinstance(rh, str) and SHA.match(rh) else ""
+    reviewed = bool(at) and "merged_unreviewed" in rep and rep["merged_unreviewed"] is None
+    if out == "merged":
+        if reviewed:
+            return f"merged, clean at {at}"
+        mu = rep.get("merged_unreviewed")
+        where = mu if isinstance(mu, str) and SHA.match(mu) else "a head that wasn't reviewed"
+        return f"merged, but at {where}, not the reviewed {at or 'head'}: review what merged"
+    if out == "clean" and reviewed and rep.get("draft") is False:
+        return f"clean at {at}: mark it ready to merge it"
+    if out == "escalated" and rep.get("draft") is False and reviewed:
+        return "passed, and only the owner may merge it: mark it ready to merge it"
+    return "don't merge: something is wrong or unchecked"
+
+
+def report_body(r):
+    rep = r.get("report") or {}
+    more = rep.get("more") if isinstance(rep.get("more"), dict) else {}
+    lines = [f"<!-- batch-report {r['batch']} -->", f"**Batch {r['batch']}:** {verdict(r)}"]
+
+    def part(title, items, fmt, extra=0):
+        items = [x for x in items or [] if isinstance(x, dict)] if fmt is not None else [x for x in items or []]
+        if not items and not extra:
+            return
+        lines.extend(["", f"**{title}**"])
+        for x in items[:LIST_MAX]:
+            lines.append("- " + (fmt(x) if fmt else inert(x)))
+        left = max(0, len(items) - LIST_MAX) + (extra if isinstance(extra, int) and extra > 0 else 0)
+        if left:
+            lines.append(f"- and {left} more")
+
+    def finding(x):
+        line = x.get("line")
+        return f"{inert(x.get('file') or '?')}{f':{line}' if isinstance(line, int) else ''}: {inert(x.get('finding') or '')}"
+
+    def stuck(x):
+        n = x.get("number")
+        branch = f" (its work: {inert(x['branch'])})" if x.get("branch") else ""
+        return f"#{n}{branch}: {inert(x.get('why') or '')}" if isinstance(n, int) else inert(x.get("why") or "")
+
+    part("Reasons", r.get("reasons"), None)
+    part("Findings only Jev dropped", rep.get("jev_dropped"), finding, more.get("jev_dropped", 0))
+    part("Findings dropped after a fixer disputed them", rep.get("disputed"), finding, more.get("disputed", 0))
+    part("Not merged this batch", r.get("stuck"), stuck)
+    body = "\n".join(lines) + "\n"
+    return body if len(body) <= BODY_MAX else body[:BODY_MAX - 40].rsplit("\n", 1)[0] + "\n- (cut short)\n"
+
+
+def pages(text):
+    """gh api --paginate's output: one JSON array a page, flattened."""
+    dec, i, items, text = json.JSONDecoder(), 0, [], text.strip()
+    while i < len(text):
+        v, i = dec.raw_decode(text, i)
+        items.extend(v if isinstance(v, list) else [v])
+        while i < len(text) and text[i].isspace():
+            i += 1
+    return items
+
+
+def post(pr, marker, body):
+    """One try at the comment: the newest one with the marker as its first line, by the repository's owner or the batch
+    App (the rule Triage's brief and Split go by), updated; else a new one. A stranger's comment carrying the marker is
+    never edited: anyone can post one on a public PR, and the owner's login could edit it."""
+    who = {json.loads(gh("api", "repos/{owner}/{repo}"))["owner"]["login"]} | ({app_bot()} - {""})
+    mine = [c for c in pages(gh("api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments"))
+            if isinstance(c, dict) and (c.get("user") or {}).get("login") in who
+            and str(c.get("body") or "").split("\n", 1)[0].strip() == marker]
+    for c in mine[-1:]:
+        try:
+            gh("api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{int(c['id'])}", "--input", "-", stdin=body)
+            return "updated"
+        except (Refused, KeyError, TypeError, ValueError):
+            pass  # gone, or refused: post a new one
+    gh("api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments", "--input", "-", stdin=body)
+    return "posted"
+
+
+def comment(r):
+    """Comments the verdict on the round's PR, or updates the comment made before: (posted|updated|none|failed, why).
+    A try that fails is made once more: each reads the comments before it writes, so it never posts twice."""
+    pr = r.get("pr")
+    if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1 or not isinstance(r.get("report"), dict):
+        return "none", ""
+    if not re.match(r"^[\w.-]+$", str(r["batch"])):
+        return "failed", "the batch id isn't one a marker can carry"
+    marker = f"<!-- batch-report {r['batch']} -->"
+    body = json.dumps({"body": report_body(r)})
+    why = ""
+    for _ in (1, 2):
+        try:
+            return post(pr, marker, body), ""
+        except (Refused, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as e:
+            why = (str(e) or "GitHub refused")[:300]
+    return "failed", why
+
+
 def json_in(b64, total):
     """The command's JSON object: from --b64, checked against its --sum (BadSum), else from stdin."""
     try:
@@ -573,6 +699,8 @@ def main():
                 raise ValueError("a round needs its batch, and each stuck issue its number and why")
             record_round(r)
             print(f"recorded {r['batch']}")
+            done, why = comment(r)
+            print(json.dumps({"batch": r["batch"], "recorded": True, "comment": done, "why": why}))
     except BadSum as e:
         sys.stderr.write(f"panel: {e}\n")
         sys.exit(SUM_EXIT)
