@@ -96,10 +96,60 @@ printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
 settings --check
 check "--check asks Jev when it is on" bash -c "[[ $rc == 1 ]] && grep -q 'Jev' '$tmp/out'"
 settings
-check "the JSON doesn't: the Jev check step does" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .jev' '$tmp/out' >/dev/null"
+check "the JSON doesn't: --start does" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .jev' '$tmp/out' >/dev/null"
 printf 'BATCH_GATE=make check\n' >"$file"
 BATCH_GATE='' settings --check
 check "an empty BATCH_GATE in the environment means the file's" test "$rc" = 0
+
+# --start: the settings, plus a result for each other part of the start, each read whatever the others found. A fake
+# curl answers the Jev probe ($tmp/jevcode, 200 by default) and a fake gh lists the PRs labeled batch-landing
+# ($tmp/landing, or a failed call when there is none).
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '{}\n%s' "$(cat "$FIX/jevcode" 2>/dev/null || echo 200)"
+CURL
+cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "$*" >>"$FIX/ghcalls"
+[[ -e $FIX/failonce ]] && { rm "$FIX/failonce"; exit 1; }
+[[ $1 == pr && -e $FIX/landing ]] || exit 1
+cat "$FIX/landing"
+GH
+chmod +x "$tmp/bin/curl" "$tmp/bin/gh"
+start() { (cd "$BATCH_ROOT" && FIX=$tmp PATH=$tmp/bin:$PATH BATCH_GH=$tmp/bin/gh TYPESAFE_API_KEY=k "$root/batch-settings" --start) >"$tmp/out" 2>&1; rc=$?; }
+sj() { [[ $rc == 0 ]] && tail -1 "$tmp/out" | jq -e "$1" >/dev/null; }
+printf 'BATCH_GATE=make check\n' >"$file"
+echo '[{"number": 42}, {"number": 7}]' >"$tmp/landing"
+start
+check "--start: the settings' JSON, Jev off (null, not asked), the PRs left landing, sorted" sj '.gate == "make check" and .problems == [] and .jev == false and .jev_ok == null and .landing == [7, 42]'
+check "  and one line only" test "$(wc -l <"$tmp/out")" -eq 1
+printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
+start
+check "--start with Jev on and answering: jev_ok true" sj '.jev == true and .jev_ok == true'
+echo 500 >"$tmp/jevcode"
+start
+check "--start with Jev on and down: jev_ok false, and the rest still read" sj '.jev_ok == false and .landing == [7, 42] and .problems == []'
+rm "$tmp/landing" "$tmp/jevcode"
+start
+check "--start that can't list the PRs: landing null, exit 0" sj '.landing == null and .jev_ok == true'
+echo '[]' >"$tmp/landing"
+start
+check "--start with none left landing: an empty list" sj '.landing == []'
+: >"$tmp/ghcalls"; touch "$tmp/failonce"
+start
+check "--start whose listing fails once asks again: listed" bash -c "jq -e '.landing == []' <(tail -1 '$tmp/out') >/dev/null && [[ \$(wc -l <'$tmp/ghcalls') -eq 2 ]]"
+echo '[{"number": "x"}]' >"$tmp/landing"
+start
+check "--start with a listing that isn't PR numbers: null" sj '.landing == null'
+printf 'BATCH_OWNER_PATHS=^(oops\n' >"$file"
+echo '[{"number": 42}]' >"$tmp/landing"
+start
+check "--start with problems still reads each part: the script decides" sj '(.problems | length) == 2 and .landing == [42]'
+(cd "$BATCH_ROOT" && "$root/batch-settings" --start extra) >"$tmp/out" 2>&1; rc=$?
+check "--start with an extra argument is usage" test "$rc" = 2
+
 rm "$file"
 settings --check
 check "no settings file is a problem too" test "$rc" = 2

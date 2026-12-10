@@ -167,7 +167,8 @@ check reader 0 'batch-runbook Merge main'
 # The command role's allow-list: exactly one of the plugin's commands the command steps run, as given, with nothing
 # added; the rules for every role hold for it too.
 check command 0 "batch-runbook 'Command'"
-check command 0 'batch-gh pr view 9 --json state --jq .state'
+check command 2 'batch-gh pr view 9 --json state --jq .state'
+check command 2 'batch-gh pr merge 9'
 check command 0 'batch-settings'
 check command 0 'batch-capacity --wait --reserve 1'
 check command 0 'batch-parents 12 14'

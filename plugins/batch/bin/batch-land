@@ -4,9 +4,10 @@
 # mode as a command step (the command role, which alone may run it).
 #
 #   batch-land <pr> <reviewed sha>   lands it. First the gate, which changes nothing: the PR is open, on the
-#                                    repository's default branch, at the reviewed head, not in conflict or behind, its
-#                                    checks settled with at least one passed and none failed, and none of its files
-#                                    the owner's. Then it labels it batch-landing, marks it ready, waits
+#                                    repository's default branch, at the reviewed head, none of its files the owner's
+#                                    (checked in that order, before the rest), not in conflict or behind, and its
+#                                    checks settled with at least one passed and none failed. Then it labels it
+#                                    batch-landing, marks it ready, waits
 #                                    BATCH_LAND_SETTLE_S (20) for checks that start on a ready PR, and watches it:
 #                                    BATCH_LAND=gh (the default) merges it itself once its checks at the reviewed head
 #                                    are settled and passed and GitHub calls it mergeable, with
@@ -16,9 +17,13 @@
 #                                    workflow merges whatever head the PR has then (this only watches it, every
 #                                    BATCH_LAND_POLL_S). All within BATCH_LAND_WAIT_S (480) of its start.
 #   batch-land --hold <pr> [<sha>]   holds it: the PR back into a draft, auto-merge off, the batch-landing label off.
-#                                    Prints a line or two; exits 0 when it is an open draft with auto-merge off, or isn't
-#                                    open (merged or closed: nothing to hold; given the reviewed sha, a merge at
-#                                    another head says so), 1 when it couldn't be held
+#                                    Prints a line or two, then, as its last line, one JSON object:
+#                                      {"pr": N, "held": bool, "state": "OPEN"|"MERGED"|"CLOSED"|null,
+#                                       "head": "<sha>"|null, "base": "<branch>"|null, "reviewed": "<sha>"|null}
+#                                    GitHub's word on the PR read after the hold (state null: it couldn't be read),
+#                                    reviewed the sha given. Exits 0 when it is an open draft with auto-merge off (held
+#                                    true), or isn't open (merged or closed: nothing to hold; given the reviewed sha, a
+#                                    merge at another head says so), 1 when it couldn't be held
 #   batch-land --passed <pr>         marks it as passed and waiting on the owner: a draft, labeled
 #                                    BATCH_PASSED_LABEL, which the owner marks ready to merge. Prints one line; exits
 #                                    0, or 1 when it couldn't be made a draft (or isn't open) or labeled
@@ -26,7 +31,7 @@
 #                                    name) that BATCH_OWNER_PATHS matches, one a line. Exits 0 none, 5 some, 1 GitHub
 #                                    couldn't be read, 9 the pattern isn't one grep -E accepts or the PR lists 3,000
 #                                    files or more (the list may be cut short); the reason for 1 and 9 on stderr
-# --hold, --passed and --owner print no JSON, and exit 2 on usage. The owner's paths are matched with grep -Ei, as
+# --passed and --owner print no JSON; all three exit 2 on usage, with no JSON. The owner's paths are matched with grep -Ei, as
 # the README's BATCH_OWNER_PATHS row says: POSIX ERE, ignoring case (a case-folding filesystem checks .Claude/ out as
 # .claude/), one path a line.
 #
@@ -206,17 +211,17 @@ quiet() {
 
 # hold PR: turns the PR back into a draft and auto-merge off, then reads it back, once more if it isn't held yet.
 # Returns 0 held (an open draft, auto-merge off), 2 when it isn't open ($hstate MERGED or CLOSED, $hhead its head), 1
-# when it couldn't be held or read ($hstate empty when it couldn't be read).
+# when it couldn't be held or read ($hstate empty when it couldn't be read). $hbase is its base branch.
 hold() {
     local r d a
     for _ in 1 2; do
-        hstate='' hhead=''
+        hstate='' hhead='' hbase=''
         ghc "$call_s" pr ready "$1" --undo
         ghc "$call_s" pr merge "$1" --disable-auto
-        ghc "$call_s" pr view "$1" --json state,headRefOid,isDraft,autoMergeRequest || continue
+        ghc "$call_s" pr view "$1" --json state,headRefOid,baseRefName,isDraft,autoMergeRequest || continue
         r=$(jq -er 'select((.state | IN("OPEN", "MERGED", "CLOSED")) and (.headRefOid | type == "string"))
-            | "\(.state) \(.headRefOid) \(.isDraft == true) \(.autoMergeRequest != null)"' <<<"$got" 2>/dev/null) || continue
-        read -r hstate hhead d a <<<"$r"
+            | "\(.state) \(.headRefOid) \(.isDraft == true) \(.autoMergeRequest != null) \(.baseRefName // "" | gsub("\\s"; ""))"' <<<"$got" 2>/dev/null) || continue
+        read -r hstate hhead d a hbase <<<"$r"
         [[ $hstate == OPEN ]] || return 2
         [[ $d == true && $a == false ]] && return 0
     done
@@ -242,22 +247,29 @@ owned() {
 
 case ${1:-} in
 --hold)
-    [[ ${2:-} =~ ^[0-9]+$ && (-z ${3:-} || ${3:-} =~ ^[0-9a-f]{40}$) && $# -le 3 ]] || usage
+    [[ ${2:-} =~ ^[1-9][0-9]{0,9}$ && (-z ${3:-} || ${3:-} =~ ^[0-9a-f]{40}$) && $# -le 3 ]] || usage
+    # held EXIT HELD: the JSON line, GitHub's word on the PR as the hold last read it, and the exit.
+    held() {
+        jq -nc --argjson p "$2" --argjson h "$1" --arg s "$hstate" --arg d "$hhead" --arg b "$hbase" --arg r "${3:-}" \
+            'def opt: if . == "" then null else . end;
+            {pr: $p, held: $h, state: ($s | opt), head: (if $s == "" then null else ($d | opt) end),
+             base: (if $s == "" then null else ($b | opt) end), reviewed: ($r | opt)}'
+    }
     hold "$2"
     case $? in
     0)
         ghc "$call_s" pr edit "$2" --remove-label "$LANDING" ||
             say "#$2: the $LANDING label couldn't be taken off (or it wasn't on)"
-        say "#$2 is a draft, auto-merge off"; exit 0 ;;
+        say "#$2 is a draft, auto-merge off"; held true "$2" "${3:-}"; exit 0 ;;
     2)
         if [[ $hstate == MERGED && -n ${3:-} && $hhead != "$3" ]]; then
             say "#$2 is MERGED, at $hhead, not the reviewed $3: nothing to hold; look at what merged"
         else
             say "#$2 is $hstate: nothing to hold"
         fi
-        exit 0 ;;
+        held false "$2" "${3:-}"; exit 0 ;;
     esac
-    say "#$2 couldn't be turned back into a draft with auto-merge off: don't merge it"; exit 1 ;;
+    say "#$2 couldn't be turned back into a draft with auto-merge off: don't merge it"; held false "$2" "${3:-}"; exit 1 ;;
 --passed)
     [[ ${2:-} =~ ^[0-9]+$ && $# -le 2 ]] || usage
     hold "$2"
@@ -366,11 +378,9 @@ ghc "$call_s" repo view --json defaultBranchRef --jq .defaultBranchRef.name && [
     unread "can't read the repository's default branch"
 [[ $bs == "$got" ]] || refuse 9 wrong-base "#$pr's base is $bs, not the repository's default branch $got"
 [[ $hd == "$sha" ]] || refuse 4 head-moved "#$pr's head $hd isn't the reviewed $sha"
-[[ $cf == true || $ms == DIRTY ]] && refuse 6 conflict "#$pr conflicts with main"
-[[ $ms == BEHIND ]] && refuse 7 behind "#$pr is behind main"
-[[ -n $fl ]] && refuse 8 check-failed "a check failed on #$pr: $fl"
-[[ $pe == true ]] && refuse 3 pending "#$pr's checks are still running: $wt"
-[[ $ok == true ]] || refuse 9 no-checks "no check passed on #$pr (none ran, or each was skipped or neutral): a skipped check is no pass"
+# The owner's paths come before the PR's merge state and checks: one that touches them waits on the owner whatever
+# those say, so it never goes through rounds of merging main or retrying first (the workflow runs no check of its own
+# before a land). peek reads only state, head, draft and auto-merge, so the merge state and checks below are look's.
 owned "$pr"
 case $? in
 1) unread "can't read #$pr's files" ;;
@@ -383,6 +393,11 @@ peek || unread "can't read #$pr again after its files"
 [[ $st == MERGED ]] && merged "$hd"
 [[ $st == OPEN ]] || out 9 closed false false "#$pr is $st: nothing to hold"
 [[ $hd == "$sha" ]] || refuse 4 head-moved "#$pr's head moved to $hd, past the reviewed $sha, while its files were read"
+[[ $cf == true || $ms == DIRTY ]] && refuse 6 conflict "#$pr conflicts with main"
+[[ $ms == BEHIND ]] && refuse 7 behind "#$pr is behind main"
+[[ -n $fl ]] && refuse 8 check-failed "a check failed on #$pr: $fl"
+[[ $pe == true ]] && refuse 3 pending "#$pr's checks are still running: $wt"
+[[ $ok == true ]] || refuse 9 no-checks "no check passed on #$pr (none ran, or each was skipped or neutral): a skipped check is no pass"
 ((deadline - SECONDS > BATCH_LAND_SETTLE_S + BATCH_LAND_POLL_S)) ||
     unread "the gate took most of the wait (BATCH_LAND_WAIT_S $BATCH_LAND_WAIT_S s), too little to watch #$pr after marking it ready"
 

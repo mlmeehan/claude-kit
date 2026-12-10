@@ -35,6 +35,19 @@ const H = (k) => 'ab'.repeat(18) + String(k).padStart(4, '0')
 const OTHER = 'f'.repeat(40)
 // landJson: batch-land's line for cause (or exit) x, echoing the PR and sha the land prompt's command names, as
 // batch-land does; over: fields to change.
+// holdJson(pr, sha, says): batch-land --hold's lines, its JSON last, as its header gives them: held, an open draft (says
+// unset); 'MERGED' (at the reviewed head), 'MERGED other' (at OTHER), 'MERGED release' (into another base) or 'CLOSED':
+// nothing to hold; 'unheld': open, couldn't be held, exit 1; 'unread': nor read, exit 1.
+const holdJson = (pr, sha, says) => {
+  const at = sha || H(1)
+  const v = !says ? { held: true, state: 'OPEN', head: at, base: 'main' }
+    : says === 'unheld' ? { held: false, state: 'OPEN', head: at, base: 'main' }
+      : says === 'unread' ? { held: false, state: null, head: null, base: null }
+        : says === 'MERGED other' ? { held: false, state: 'MERGED', head: OTHER, base: 'main' }
+          : says === 'MERGED release' ? { held: false, state: 'MERGED', head: at, base: 'release' }
+            : { held: false, state: says, head: at, base: 'main' }
+  return { exit: says === 'unheld' || says === 'unread' ? 1 : 0, out: `land: #${pr} says\n${JSON.stringify({ pr, ...v, reviewed: sha || null })}` }
+}
 const landJson = (x, prompt, over = {}) => {
   const cause = causeOf(x)
   const [exit, next, [merged]] = LANDS[cause]
@@ -163,7 +176,7 @@ function fakes(o) {
     if (!tag || tag[2] !== opts.phase || tag[3] !== l.replace(/\s+/g, '_')) throw new Error(`${l}: no batch-step tag`)
     tag.shift()
     // The steps before the claim (settings, the Jev check, the claim itself) name no batch; every later one, the claimed id.
-    const early = ['settings', 'jev check', 'landing', 'batch id'].includes(l) || /^hold \d+$/.test(l)
+    const early = ['settings', 'batch id'].includes(l) || /^hold \d+$/.test(l)
     if (early ? tag[0] !== 'unclaimed' : !/^\d{4}-\d{2}-\d{2}-\d+$/.test(tag[0])) throw new Error(`${l}: tag batch=${tag[0]}`)
     // The tag reports what runs: the step's own model and effort, else its role agent's frontmatter.
     const front = FRONT[opts.agentType.split(':')[1]] || {}
@@ -200,13 +213,12 @@ function fakes(o) {
     }
     if (l.startsWith('split ')) return o.splitFails ? null : J({ created: [71, 72] })
     if (l === 'settings') {
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', problems: [], ...o.settings }
+      // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer) and the PRs
+      // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], ...o.settings }
       return o.settings === null ? null : J(v)
     }
-    if (l === 'jev check') return { exit: o.jevDown ? 1 : 0, out: '' }
-    // batch-scope --landing: the PRs left marked batch-landing (o.landing), each then held.
-    if (l === 'landing') return J({ landing: o.landing || [] })
-    if (/^hold \d+$/.test(l)) return { exit: 0, out: `land: #${l.split(' ')[1]} is a draft, auto-merge off` }
+    if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
     if (l === 'scope' || l === 'select') {
       const v = { order: (o.order || [1, 2, 3, 4]).map((k) => ({ number: k, title: (o.titles || {})[k] || 't' + k, blocked_by: blocked[k] || [] })), parents: [], skipped: [], queue_empty: !!o.queueEmpty }
       return J(v)
@@ -359,32 +371,27 @@ function fakes(o) {
       if (x === 'fixed') push('repair')
       return { action: x, why: o.repairWhy || 'because', names: (o.repairNames || [])[gates.repairs++] || o.repairNamesAlways || [] }
     }
-    // batch-land --passed and --hold: the lines they print, for the PR their command names (o.passedPr: another).
-    // o.holdSays: what the hold finds instead of an open PR it held: 'MERGED', 'MERGED other' (at OTHER), 'CLOSED'.
-    if (l === 'passed' || l === 'draft') {
-      if (o[l + 'Fails']) return { exit: 1, out: `land: #${(/ (\d+)( |$)/m.exec(prompt.split('\n').pop()) || [])[1]} couldn't be turned back into a draft with auto-merge off` }
-      const pr = o.passedPr || +/\nbatch-land --(?:passed|hold) (\d+)/.exec(prompt)[1]
-      if (l === 'passed') return { exit: 0, out: `land: #${pr} passed and waits on the owner (a draft, labeled batch-passed)` }
-      const sha = (/\nbatch-land --hold \d+ ([0-9a-f]{40})/.exec(prompt) || [])[1]
-      const says = o.holdSays === 'MERGED other' ? `is MERGED, at ${OTHER}, not the reviewed ${sha}: nothing to hold; look at what merged` : o.holdSays ? `is ${o.holdSays}: nothing to hold` : 'is a draft, auto-merge off'
-      return { exit: 0, out: `land: the batch-landing label couldn't be taken off\nland: #${pr} ${says}` }
+    // batch-land --passed: the line it prints, for the PR its command names (o.passedPr: another).
+    if (l === 'passed') {
+      if (o.passedFails) return { exit: 1, out: `land: #9 couldn't be turned back into a draft with auto-merge off` }
+      return { exit: 0, out: `land: #${o.passedPr || +/\nbatch-land --passed (\d+)/.exec(prompt)[1]} passed and waits on the owner (a draft, labeled batch-passed)` }
+    }
+    // batch-land --hold after a land (holdJson): o.holdSays what the hold finds, o.draftFails that it can't hold the PR,
+    // o.holdAnswer the step's answer as it is.
+    if (l === 'draft') {
+      if (o.holdAnswer !== undefined) return o.holdAnswer
+      const [, pr, sha] = /\nbatch-land --hold (\d+) ([0-9a-f]{40})$/.exec(prompt) || []
+      return holdJson(+pr, sha, o.draftFails ? (o.draftFails === 'unread' ? 'unread' : 'unheld') : o.holdSays)
     }
     // A number or a cause is batch-land's line for it, as its header gives it; L(x, over) the same with fields changed;
     // any other object is the step's answer as it is.
     if (l === 'land') {
-      const x = landSeq.length ? landSeq.shift() : o.landAlways || 0
+      // batch-land matches the owner's paths first of all it checks: o.ownerFiles makes it answer 5 (next: owner).
+      const x = landSeq.length ? landSeq.shift() : o.landAlways || ((o.ownerFiles || []).length ? 5 : 0)
       return typeof x === 'number' || typeof x === 'string' ? landJson(x, prompt) : x && x.land !== undefined ? landJson(x.land, prompt, x.over) : x
     }
     // The owner check: o.ownerFiles, the PR's files on the owner's list (exit 5), or o.ownerCheck, the answer as it is.
     if (l === 'owner check') return o.ownerCheck !== undefined ? o.ownerCheck : (o.ownerFiles || []).length ? { exit: 5, out: o.ownerFiles.join('\n') } : { exit: 0, out: '' }
-    // GitHub's view of the PR, as gh prints --json: o.mergeState a state (at the reviewed tip), { state, head }, or the
-    // step's answer as it is ({ exit, out }, or null).
-    if (l === 'landed check') {
-      const x = o.mergeState === undefined ? 'OPEN' : o.mergeState
-      if (x === null || (typeof x === 'object' && 'exit' in x)) return x
-      const v = typeof x === 'string' ? { state: x } : x
-      return { exit: 0, out: JSON.stringify({ baseRefName: v.base || 'main', headRefOid: v.head || tip(), number: v.number || 9, state: v.state }) }
-    }
     if (l === 'parents') return J({ closed: [100], left: [] })
     if (l === 'remove branch') return J({ removed: true, why: '' })
     // batch-branch remove <branch> --merged <pr>, as its contract gives it: exit 0 and its JSON whether it removed or
@@ -435,7 +442,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('an issue sharing a file with a chosen one stays in the round, built after it', !r.dropped.some((d) => d.number === 3) && calls.indexOf('build #3') > calls.indexOf('merge #1'))
   check('the rest merge', JSON.stringify(r.merged) === '[1,2,3]')
   check('the queue is ranked in code, by batch-scope --queue', calls.includes('select') && !calls.includes('scope') && /\nbatch-scope --queue --max 10$/.test(prompts.select))
-  check('the settings come first, then the Jev check, the PRs left landing, the claim, then the panel', calls.slice(0, 5).join() === 'settings,jev check,landing,batch id,panel' && /\nbatch-scope --landing$/.test(prompts.landing))
+  check('the start is one step, the settings, the Jev check and the PRs left landing; then the claim, then the panel', calls.slice(0, 3).join() === 'settings,batch id,panel' && /\nbatch-settings --start$/.test(prompts.settings) && /in the foreground with a Bash timeout of 600000 ms/.test(prompts.settings))
   check('a given id is claimed as given', /batch-id --claim 2026-12-05-1( |$)/m.test(prompts['batch id']))
 
   ;({ r, calls } = await run({}, { land: true }))
@@ -502,23 +509,24 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ calls } = await run({ ...boss, answerSeq: [[2]] }, { max: 1 }))
   check('a full round asks nothing', !calls.some((c) => c.startsWith('answers')))
 
-  // The owner's list is batch-land's to match, on the PR's files: batch-land --owner, before the PR passes or lands.
-  ;({ r, calls, prompts } = await run({}))
-  check('the owner check runs once, after CI and before the land', count2(calls, 'owner check') === 1 && calls.indexOf('owner check') > calls.indexOf('ci') && calls.indexOf('owner check') < calls.indexOf('land') && /\nbatch-land --owner 9\n/.test(prompts['owner check']))
-  ;({ r, calls } = await run({ ownerFiles: ['Cargo.toml', '.github/x.yml'] }))
-  check("a PR touching the owner's list passes, a draft labeled for the owner, and doesn't land", r.outcome === 'escalated' && r.reasons.includes("touches the owner's list: Cargo.toml .github/x.yml") && r.passed && !r.draft && !calls.includes('land'))
-  ;({ r, calls } = await run({ ownerFiles: ['tools/x'] }, { land: false }))
-  check('with land off it is checked too, before the label', has(r, /owner's list: tools\/x/) && calls.indexOf('owner check') < calls.indexOf('passed'))
-  ;({ r, calls } = await run({ ownerCheck: { exit: 0, out: '.github/x.yml' } }))
-  check("an owner check that exits 0 yet prints files is unchecked: a draft, no land, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land') && !calls.includes('passed'))
-  ;({ r, calls, prompts } = await run({ ownerCheck: { exit: 0, out: '  \n' } }))
-  check('one that prints only blank space is none', r.outcome === 'merged' && /When it prints nothing, out is the empty string/.test(prompts['owner check']))
-  ;({ r, calls } = await run({ ownerCheck: { exit: 9, out: "land: BATCH_OWNER_PATHS isn't a pattern grep -E accepts" } }))
-  check("an owner check that can't check (a bad pattern) is tried again, then waits as unchecked: a draft, no land, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && count2(calls, 'owner check') === 2 && !calls.includes('land') && !calls.includes('passed'))
-  ;({ r, calls } = await run({ deaths: { 'owner check': 2 } }, { land: false }))
-  check('so does one that dies twice, land off', r.outcome === 'escalated' && r.draft && !r.passed && !calls.includes('passed'))
+  // The owner's list is batch-land's to match, on the PR's files: batch-land --owner before a PR passes without a land,
+  // and batch-land itself, first of all, when it lands (its next: owner), so a land runs no check of its own.
+  ;({ r, calls } = await run({ ownerFiles: ['Cargo.toml'] }))
+  check("a land runs no owner check of its own: batch-land's owner answer passes it, a draft for the owner", !calls.includes('owner check') && calls.includes('land') && r.outcome === 'escalated' && has(r, /owner's paths: why 5/) && r.passed && !r.draft)
   ;({ r, calls } = await run({ landSeq: [8, 0] }))
-  check('the owner check runs again before each land', count2(calls, 'owner check') === 2 && r.outcome === 'merged')
+  check('nor before a land after a repair', !calls.includes('owner check') && count2(calls, 'land') === 2 && r.outcome === 'merged')
+  ;({ r, calls, prompts } = await run({}, { land: false }))
+  check('with land off it runs once, after CI and before the label', count2(calls, 'owner check') === 1 && calls.indexOf('owner check') > calls.indexOf('ci') && calls.indexOf('owner check') < calls.indexOf('passed') && /\nbatch-land --owner 9\n/.test(prompts['owner check']) && r.outcome === 'clean' && r.passed)
+  ;({ r, calls } = await run({ ownerFiles: ['Cargo.toml', '.github/x.yml'] }, { land: false }))
+  check("a PR touching the owner's list passes, a draft labeled for the owner, and doesn't land", r.outcome === 'escalated' && r.reasons.includes("touches the owner's list: Cargo.toml .github/x.yml") && r.passed && !r.draft && !calls.includes('land'))
+  ;({ r, calls } = await run({ ownerCheck: { exit: 0, out: '.github/x.yml' } }, { land: false }))
+  check("an owner check that exits 0 yet prints files is unchecked: a draft, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land') && !calls.includes('passed'))
+  ;({ r, calls, prompts } = await run({ ownerCheck: { exit: 0, out: '  \n' } }, { land: false }))
+  check('one that prints only blank space is none', r.outcome === 'clean' && r.passed && /When it prints nothing, out is the empty string/.test(prompts['owner check']))
+  ;({ r, calls } = await run({ ownerCheck: { exit: 9, out: "land: BATCH_OWNER_PATHS isn't a pattern grep -E accepts" } }, { land: false }))
+  check("an owner check that can't check (a bad pattern) is tried again, then waits as unchecked: a draft, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && count2(calls, 'owner check') === 2 && !calls.includes('passed'))
+  ;({ r, calls } = await run({ deaths: { 'owner check': 2 } }, { land: false }))
+  check('so does one that dies twice', r.outcome === 'escalated' && r.draft && !r.passed && !calls.includes('passed'))
 
   // Sharing files: built in turn, in build order, each from the tip holding what went before; lockfiles aren't shared.
   ;({ r, calls, prompts } = await run({ par: 4, slow: { 1: 30, 3: 30 }, asks: [], order: [1, 2, 3, 5], files: { 1: ['core.py', 'a'], 2: ['b', 'Cargo.lock'], 3: ['core.py', 'api.py'], 5: ['api.py', 'Cargo.lock', 'c'] } }, { parallel: 4 }))
@@ -691,7 +699,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ findings: true, fixDies: true }))
   check('a fix step that keeps dying stops', r.outcome === 'escalated' && calls.filter((c) => c === 'fix #1').length === 3)
   ;({ r, calls } = await run({ findings: true, jevDown: true }))
-  check('with Jev down, no Jev step runs and findings still verify', !calls.some((c) => c.startsWith('jev ') && c !== 'jev check') && r.review.confirmed === 1)
+  check('with Jev down, no Jev step runs and findings still verify', !calls.some((c) => c.startsWith('jev ')) && r.review.confirmed === 1)
 
   // Gate, owner paths and CI.
   // The gate is batch-gate --into, a command step; the gater only repairs a failure.
@@ -753,7 +761,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ gateSeq: [{ failed: ['a'] }], findings: true, findIn: [2] }))
   check('a gate fix whose review finds something is fixed, reviewed and gated at the last head', r.outcome === 'merged' && count2(calls, 'gate') === 2 && r.gate.head === r.reviewed_head && r.reviewed_head === H(3))
   ;({ r, calls } = await run({ ownerFiles: ['tools/land'] }, { land: true }))
-  check("the owner's list (guardrails included) escalates without landing, passed", r.outcome === 'escalated' && has(r, /owner's list/) && !r.draft && r.passed && calls.includes('passed') && !calls.includes('land'))
+  check("the owner's paths (guardrails included) escalate, passed, as batch-land says", r.outcome === 'escalated' && has(r, /owner's paths/) && !r.draft && r.passed && calls.includes('passed') && calls.includes('land'))
   ;({ r, calls } = await run({ landAlways: 5 }))
   check("batch-land finding the owner's paths (next owner) escalates, passed, and is held again", r.outcome === 'escalated' && has(r, /owner's paths: why 5/) && r.passed && !r.draft && count2(calls, 'draft') === 1 && !calls.includes('landed check'))
   ;({ r, calls } = await run({ ciSeq: ['fail'] }))
@@ -796,11 +804,20 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
 
   // A PR left marked batch-landing (a land that never finished) is held before the run claims anything.
   ;({ r, calls, prompts } = await run({ landing: [42, 43] }))
-  check('each PR left marked batch-landing is held, after the settings and before the claim', calls.indexOf('hold 42') > calls.indexOf('landing') && calls.indexOf('hold 43') < calls.indexOf('batch id') && /\nbatch-land --hold 42$/.test(prompts['hold 42']) && r.outcome === 'merged')
+  check('each PR left marked batch-landing is held, after the settings and before the claim', calls.indexOf('hold 42') > calls.indexOf('settings') && calls.indexOf('hold 43') < calls.indexOf('batch id') && /\nbatch-land --hold 42$/.test(prompts['hold 42']) && r.outcome === 'merged')
   ;({ r, calls } = await run({ landing: [42], deaths: { 'hold 42': 2 } }))
   check("one that can't be held is logged, and the run goes on", count2(calls, 'hold 42') === 2 && r.outcome === 'merged')
-  ;({ r, calls } = await run({ deaths: { landing: 2 } }))
-  check("a listing that dies holds nothing, and the run goes on", !calls.some((c) => /^hold /.test(c)) && r.outcome === 'merged')
+  ;({ r, calls, logs } = await run({ landingUnread: true }))
+  check("a listing that failed holds nothing, logged, and the run goes on", !calls.some((c) => /^hold /.test(c)) && r.outcome === 'merged' && logs.some((x) => /couldn't be listed/.test(x)))
+  ;({ r, calls, logs } = await run({ landing: [42], markedSays: 'MERGED' }))
+  check('one found merged has nothing to hold, logged so, asked once', count2(calls, 'hold 42') === 1 && logs.some((x) => /#42 was left .*: MERGED, nothing to hold/.test(x)) && r.outcome === 'merged')
+  ;({ r, calls, logs } = await run({ landing: [42], markedSays: 'unheld' }))
+  check("one found open that can't be held is asked once more, then logged as unheld", count2(calls, 'hold 42') === 2 && logs.some((x) => /#42 is left .*couldn't be held/.test(x)) && r.outcome === 'merged')
+  // The start's parts must agree with the settings: Jev asked only when on, the PRs listed as numbers.
+  for (const [why, over] of [['Jev on, not asked', { jev: true, jev_ok: null }], ['Jev off, yet asked', { jev: false, jev_ok: true }], ['PRs that are no numbers', { landing: ['x'] }], ['no landing part', { landing: undefined }]]) {
+    ;({ r, calls } = await run({ settings: over }))
+    check(`a start with ${why} is a dead step, tried again, and the round fails before its claim`, r.outcome === 'failed' && r.step === 'settings' && count2(calls, 'settings') === 2 && !calls.includes('batch id'))
+  }
 
   // Up to date with main before each gate, and when the PR conflicts.
   const count = (l) => calls.filter((c) => c === l).length
@@ -841,49 +858,53 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('a clean merge says clean, at the reviewed head', prompts.report.includes(`Verdict: merged, clean at ${H(1)}`) && r.merged_unreviewed === null && JSON.parse(b64(prompts.round)).reasons.length === 0)
   ;({ r, calls } = await run({ noPr: true }))
   check('no PR fails the run', r.outcome === 'failed' && has(r, /did not open/) && !calls.includes('report'))
-  // No word from batch-land, or none on whether it merged: the PR is held first, then GitHub is read, its state and head.
-  ;({ r, calls, prompts } = await run({ landAlways: { exit: 3, out: 'it timed out, I think' }, mergeState: 'MERGED' }))
-  check('a Land answer with no JSON is a dead step: held, then GitHub, asked, says it merged at the reviewed head, a merge, named', r.outcome === 'merged' && r.reasons.length === 0 && r.cleanup === 'the PR merged, but the Land step said the step died' && calls.includes('parents') && count2(calls, 'draft') === 1 && calls.indexOf('draft') > calls.indexOf('land') && calls.indexOf('landed check') > calls.indexOf('draft'))
-  check('the hold names the reviewed head, and the check reads state, head and base, whole', prompts.draft.endsWith(`\nbatch-land --hold 9 ${H(1)}`) && /\nbatch-gh pr view 9 --json number,state,headRefOid,baseRefName\n/.test(prompts['landed check']) && /everything it printed/.test(prompts['landed check']))
+  // No word from batch-land, or none on whether it merged: the PR is held, and the hold's JSON is GitHub's word on it,
+  // read after the hold: its state, head and base. No other step reads it.
+  ;({ r, calls, prompts } = await run({ landAlways: { exit: 3, out: 'it timed out, I think' }, holdSays: 'MERGED' }))
+  check('a Land answer with no JSON is a dead step: held, and the hold, finding it merged at the reviewed head, a merge, named', r.outcome === 'merged' && r.reasons.length === 0 && r.cleanup === 'the PR merged, but the Land step said the step died' && calls.includes('parents') && count2(calls, 'draft') === 1 && calls.indexOf('draft') > calls.indexOf('land') && !calls.includes('landed check'))
+  check('the hold names the reviewed head, and its JSON is read', prompts.draft.endsWith(`\nbatch-land --hold 9 ${H(1)}`) && /the last line it printed/.test(prompts.draft))
   check('a merge at the reviewed head is reported clean, the dead step in the reasons', prompts.report.includes(`merged, clean at ${H(1)}`) && /the Land step said the step died/.test(prompts.report))
-  ;({ r, prompts } = await run({ deaths: { land: 1 }, mergeState: 'MERGED' }))
+  ;({ r, prompts } = await run({ deaths: { land: 1 }, holdSays: 'MERGED' }))
   check('so is a Land step that died after the merge', r.outcome === 'merged')
-  ;({ r, calls, prompts } = await run({ deaths: { land: 1 }, mergeState: { state: 'MERGED', head: OTHER } }))
+  ;({ r, calls, prompts } = await run({ deaths: { land: 1 }, holdSays: 'MERGED other' }))
   check('a dead Land step whose PR merged at another head is merged-unreviewed, never clean', r.outcome === 'merged' && r.merged_unreviewed === OTHER && /it merged at f{40}, not the reviewed/.test(r.cleanup) && !/merged, clean/.test(prompts.report) && prompts.report.includes(`merged, but at ${OTHER}`) && calls.includes('parents'))
   check('and the round record carries it', JSON.parse(b64(prompts.round)).reasons.some((x) => /not the reviewed/.test(x)))
-  ;({ r, calls } = await run({ deaths: { land: 1 }, mergeState: { state: 'MERGED', number: 12 } }))
-  check('a check that answers for another PR is no word: unknown', r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'landed check') === 1)
-  ;({ r, calls } = await run({ deaths: { land: 1 }, mergeState: { exit: 0, out: 'The state is MERGED' } }))
-  check("a check that isn't the JSON is unknown, not \"it did not land\", the hold having said open", r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died')
-  ;({ r, calls } = await run({ deaths: { land: 1 }, mergeState: { exit: 0, out: 'The state is MERGED' }, draftFails: true }))
-  check('with the hold failed too, it is unknown, and not held', r.outcome === 'escalated' && JSON.stringify(r.reasons) === JSON.stringify(["the PR couldn't be turned back into a draft with auto-merge off: don't merge it", 'whether the PR merged is unknown (the step died): look at it before merging']))
-  ;({ r, calls } = await run({ deaths: { land: 1 }, mergeState: null, holdSays: 'MERGED' }))
-  check('a hold that finds it merged (at the reviewed head) is a merge, though the check died', r.outcome === 'merged' && r.merged_unreviewed === null)
-  ;({ r, calls } = await run({ deaths: { land: 1 }, mergeState: null, holdSays: 'MERGED other' }))
-  check('one that finds it merged at another head is merged-unreviewed', r.outcome === 'merged' && r.merged_unreviewed === OTHER)
+  ;({ r } = await run({ deaths: { land: 1 }, holdSays: 'MERGED release' }))
+  check('one merged into another base says so', r.outcome === 'merged' && /it merged into release, not main/.test(r.cleanup))
+  ;({ r, calls } = await run({ deaths: { land: 1 } }))
+  check('a dead Land step, the hold having found it open and held it, did not land', r.outcome === 'escalated' && r.draft && JSON.stringify(r.reasons) === '["it did not land: the step died"]' && count2(calls, 'draft') === 1)
+  ;({ r, calls } = await run({ deaths: { land: 1 }, draftFails: true }))
+  check("one the hold found open but couldn't hold is asked once more, then did not land, unheld", r.outcome === 'escalated' && JSON.stringify(r.reasons) === JSON.stringify(["the PR couldn't be turned back into a draft with auto-merge off: don't merge it", 'it did not land: the step died']) && count2(calls, 'draft') === 2)
+  ;({ r, calls } = await run({ deaths: { land: 1 }, draftFails: 'unread' }))
+  check('with GitHub unread by the hold too, it is unknown, and not held', r.outcome === 'escalated' && JSON.stringify(r.reasons) === JSON.stringify(["the PR couldn't be turned back into a draft with auto-merge off: don't merge it", 'whether the PR merged is unknown (the step died): look at it before merging']) && count2(calls, 'draft') === 2)
+  const holdLine = (v) => ({ exit: 0, out: JSON.stringify({ pr: 9, held: false, state: 'MERGED', head: H(1), base: 'main', reviewed: H(1), ...v }) })
+  for (const [why, answer] of [['for another PR', holdLine({ pr: 12 })], ['for no sha given', holdLine({ reviewed: null })], ['merged, relayed with exit 1', { ...holdLine({}), exit: 1 }],
+    ['held, yet merged', holdLine({ held: true })], ['merged at a head that is no sha', holdLine({ head: 'abc' })], ['unread, yet exit 0', holdLine({ state: null, head: null })],
+    ['as words, not its JSON', { exit: 0, out: 'The state is MERGED' }]]) {
+    ;({ r, calls } = await run({ deaths: { land: 1 }, holdAnswer: answer }))
+    check(`a hold answer ${why} is no word, twice: unknown, unheld, never a merge`, r.outcome === 'escalated' && JSON.stringify(r.reasons) === JSON.stringify(["the PR couldn't be turned back into a draft with auto-merge off: don't merge it", 'whether the PR merged is unknown (the step died): look at it before merging']) && count2(calls, 'draft') === 2 && !calls.includes('parents'))
+  }
   ;({ r } = await run({ landAlways: 9 }))
   check('exit 9 with the PR still open is no merge', r.outcome === 'escalated' && has(r, /did not land/))
   ;({ r, calls } = await run({ landAlways: L('unheld', { merged: null }) }))
-  check("a land that couldn't say whether it merged (merged null) is held, then read: open, it did not land", r.outcome === 'escalated' && r.reasons[0] === 'it did not land: exit 10, why 10' && count2(calls, 'draft') === 1 && calls.indexOf('landed check') > calls.indexOf('draft'))
-  ;({ r, calls } = await run({ landAlways: L('unheld', { merged: null }), mergeState: null, draftFails: true }))
+  check("a land that couldn't say whether it merged (merged null) is held: open, it did not land", r.outcome === 'escalated' && r.reasons[0] === 'it did not land: exit 10, why 10' && count2(calls, 'draft') === 1 && calls.indexOf('draft') > calls.indexOf('land'))
+  ;({ r, calls } = await run({ landAlways: L('unheld', { merged: null }), draftFails: 'unread' }))
   check("and, neither held nor GitHub readable, it is unknown and unheld", JSON.stringify(r.reasons) === JSON.stringify(["the PR couldn't be turned back into a draft with auto-merge off: don't merge it", 'whether the PR merged is unknown (exit 10, why 10): look at it before merging']) && count2(calls, 'draft') === 2)
-  ;({ r, calls } = await run({ landAlways: L('unheld', { merged: null }), mergeState: 'MERGED' }))
+  ;({ r, calls } = await run({ landAlways: L('unheld', { merged: null }), holdSays: 'MERGED' }))
   check('and, merged meanwhile at the reviewed head, it is a merge', r.outcome === 'merged' && count2(calls, 'draft') === 1)
-  ;({ r, calls } = await run({ deaths: { land: 1 }, mergeState: null }))
-  check('a dead Land step whose merge check dies too, the hold having said open, did not land', r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1)
   ;({ r, calls } = await run({ landSeq: [L('pending', { merged: null, reason: 'unread' })] }))
-  check('merged null stops even where next says retry', r.reasons[0] === 'it did not land: exit 3, unread' && count2(calls, 'land') === 1 && calls.includes('landed check'))
+  check('merged null stops even where next says retry', r.reasons[0] === 'it did not land: exit 3, unread' && count2(calls, 'land') === 1 && count2(calls, 'draft') === 1)
   ;({ r, calls } = await run({ landSeq: [L('merged', { merged: false })] }))
-  check('done with merged false is no answer: a dead step, held and checked with GitHub', r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && calls.includes('landed check') && count2(calls, 'draft') === 1)
+  check('done with merged false is no answer: a dead step, held, the hold saying open', r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1)
   ;({ r, calls } = await run({ landSeq: [L('pending', { next: 'onward' })] }))
-  check('a next outside the list is no answer either', r.reasons[0] === 'it did not land: the step died' && calls.includes('landed check'))
+  check('a next outside the list is no answer either', r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1)
   // batch-land's verdict echoes the PR and sha it was given: one for another PR, or another sha, is no answer.
   ;({ r, calls } = await run({ landSeq: [L('merged', { pr: 12 })] }))
-  check('a merge verdict for another PR (a mistyped number) is a dead step: held, read, and no merge', r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && !calls.includes('parents') && calls.indexOf('landed check') > calls.indexOf('draft'))
+  check('a merge verdict for another PR (a mistyped number) is a dead step: held, and no merge', r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && !calls.includes('parents') && calls.indexOf('draft') > calls.indexOf('land'))
   ;({ r, calls } = await run({ landSeq: [L('merged', { reviewed: OTHER })] }))
   check('so is one at a sha that is not the reviewed head', r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && !calls.includes('parents'))
   ;({ r, calls } = await run({ landSeq: [L('closed', { pr: null })] }))
-  check('and one that names no PR', r.reasons[0] === 'it did not land: the step died' && calls.includes('landed check'))
+  check('and one that names no PR', r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1)
   // The stops that need the owner say what for.
   ;({ r } = await run({ landAlways: 'blocked' }))
   check('blocked stops, telling the owner what GitHub needs', r.outcome === 'escalated' && r.draft && /^it did not land: exit 9, why 9; GitHub blocks its merge for something the batch can't give: an approving review, resolved conversations, signed commits or a required check/.test(r.reasons[0]))
@@ -893,11 +914,13 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('no check passed stops, saying CI may skip drafts', /no check passed on it, each one skipped or neutral/.test(r.reasons[0]))
   ;({ r, calls } = await run({ landAlways: 'merge-refused' }))
   check('a refused merge stops with its reason', /GitHub refused the merge/.test(r.reasons[0]) && count2(calls, 'land') === 1)
-  // The final hold, after a stop, that finds the PR merged after all reads GitHub, and counts the merge.
-  ;({ r, calls, prompts } = await run({ landAlways: 10, holdSays: 'MERGED other', mergeState: { state: 'MERGED', head: OTHER } }))
+  // The final hold, after a stop, that finds the PR merged after all counts the merge.
+  ;({ r, calls, prompts } = await run({ landAlways: 10, holdSays: 'MERGED other' }))
   check('a hold after a stop that finds it merged at another head: merged-unreviewed, the stop named', r.outcome === 'merged' && r.merged_unreviewed === OTHER && r.reasons.length === 0 && /before it merged: it did not land: exit 10, why 10/.test(r.cleanup) && calls.includes('parents'))
   ;({ r, calls } = await run({ landAlways: 9, holdSays: 'CLOSED' }))
-  check('one that finds it closed has nothing to hold, and asks nothing more', r.outcome === 'escalated' && r.reasons.length === 1 && !calls.includes('landed check'))
+  check('one that finds it closed has nothing to hold, and asks nothing more', r.outcome === 'escalated' && r.reasons.length === 1 && count2(calls, 'draft') === 1)
+  ;({ r, calls } = await run({ landAlways: 9, draftFails: true }))
+  check("one that finds it open and can't hold it, twice, says don't merge it after the stop", r.outcome === 'escalated' && JSON.stringify(r.reasons) === JSON.stringify(['it did not land: exit 9, why 9', "the PR couldn't be turned back into a draft with auto-merge off: don't merge it"]) && count2(calls, 'draft') === 2)
   // --passed's line is about the PR asked of.
   ;({ r } = await run({ passedPr: 12 }, { land: false }))
   check('a passed label reported for another PR is no label', r.outcome === 'escalated' && !r.passed && has(r, /labeled as passed/))
@@ -957,7 +980,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // The claim comes after the settings and the Jev check, and stops the run before the panel or any other step.
   for (const [why, id] of [['a failed claim', { exit: 1, out: "can't read origin" }], ['an id of the wrong shape', { exit: 0, out: 'done; 2026' }], ['a dead claim', null]]) {
     ;({ r, calls } = await runRaw({ par: 3, id }, '48'))
-    check(`${why} stops the run`, r.outcome === 'failed' && r.step === 'batch id' && calls.join() === 'settings,jev check,landing,batch id')
+    check(`${why} stops the run`, r.outcome === 'failed' && r.step === 'batch id' && calls.join() === 'settings,batch id')
   }
   ;({ r } = await run({ id: { exit: 0, out: '2026-12-05-2' } }))
   check('a claim that answers another id than the one given stops the run', r.outcome === 'failed' && r.step === 'batch id')
@@ -991,13 +1014,13 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check("the settings' problems (an owner pattern grep refuses) stop the run, each its reason", r.outcome === 'failed' && r.step === 'settings' && JSON.stringify(r.reasons) === '["BATCH_OWNER_PATHS (^(oops) isn\'t a pattern grep -E accepts"]' && !calls.includes('panel') && !calls.includes('batch id'))
   ;({ r, calls } = await run({ settings: { gate: { set: 'no' } } }))
   check('settings JSON of the wrong shape is a dead step, tried again', r.outcome === 'failed' && r.step === 'settings' && count2(calls, 'settings') === 2)
-  ;({ r, calls } = await run({ settings: { owner_paths: OWNER_RE, jev: false, gate: '' } }))
+  ;({ r, calls } = await run({ settings: { owner_paths: OWNER_RE, jev: false, jev_ok: null, gate: '' } }))
   check('a project with no gate stops at the settings, before an id is claimed', r.outcome === 'failed' && r.step === 'settings' && /BATCH_GATE/.test(r.reasons[0]) && calls.join() === 'settings')
   ;({ r, calls } = await runRaw({ par: 3, settings: { problems: ['BATCH_PANEL_PORT (x) isn\'t a port number'] } }, '48'))
   check('a run given no id fails at its settings with batch null, and claims none', r.outcome === 'failed' && r.batch === null && calls.join() === 'settings')
-  ;({ r, calls, seen } = await run({ jevDown: true }))
-  check('the steps before the claim are tagged batch=unclaimed, though the run was given an id', ['settings', 'jev check', 'landing', 'batch id'].every((l) => seen.find((x) => x.label === l).prompt.startsWith('[batch-step batch=unclaimed ')) && seen.find((x) => x.label === 'panel').prompt.startsWith('[batch-step batch=2026-12-05-1 '))
-  check('a Jev check that fails turns Jev off, and the run goes on', r.outcome === 'merged' && !calls.some((c) => c.startsWith('jev ') && c !== 'jev check') && /Jev is off this run/.test(seen.find((x) => x.label === 'triage #1').prompt))
+  ;({ r, calls, seen } = await run({ jevDown: true, landing: [42] }))
+  check('the steps before the claim are tagged batch=unclaimed, though the run was given an id', ['settings', 'hold 42', 'batch id'].every((l) => seen.find((x) => x.label === l).prompt.startsWith('[batch-step batch=unclaimed ')) && seen.find((x) => x.label === 'panel').prompt.startsWith('[batch-step batch=2026-12-05-1 '))
+  check('a Jev check that fails turns Jev off, and the run goes on', r.outcome === 'merged' && !calls.some((c) => c.startsWith('jev ')) && /Jev is off this run/.test(seen.find((x) => x.label === 'triage #1').prompt))
   // A command step's prompt is its tag and its command: the relay's rules are its agent definition's, and it reads no
   // runbook. Every other step reads its section through batch-runbook, and its prompt names the section.
   {
@@ -1022,9 +1045,9 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ landSeq: [8, 0] }))
   check('a land repaired opens no PR again', r.outcome === 'merged' && count('pr') === 1 && count('land repair') === 1)
   ;({ r, calls } = await run({ landAlways: 10 }))
-  check("exit 10, a PR batch-land couldn't hold, is held again", r.outcome === 'escalated' && r.draft && r.reasons[0] === 'it did not land: exit 10, why 10' && count('draft') === 1 && !calls.includes('landed check') && calls.indexOf('draft') > calls.indexOf('land'))
+  check("exit 10, a PR batch-land couldn't hold, is held again", r.outcome === 'escalated' && r.draft && r.reasons[0] === 'it did not land: exit 10, why 10' && count('draft') === 1 && calls.indexOf('draft') > calls.indexOf('land'))
   ;({ r, calls } = await run({ deaths: { land: 1 } }))
-  check('a Land step that died with the PR still open is held', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'it did not land: the step died' && count('land') === 1 && count('landed check') === 1 && count('draft') === 1)
+  check('a Land step that died with the PR still open is held', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'it did not land: the step died' && count('land') === 1 && count('draft') === 1)
   ;({ r, calls } = await run({ landAlways: 9, draftFails: true }))
   check("a hold that fails says don't merge it", r.outcome === 'escalated' && r.draft && count('draft') === 2 && r.reasons.length === 2 && r.reasons[1] === "the PR couldn't be turned back into a draft with auto-merge off: don't merge it")
   ;({ r, calls } = await run({ landAlways: 8 }))
@@ -1068,20 +1091,17 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // makes it answer (noBy names it; by default an exit it doesn't take).
   const CMD_STEPS = [
     { label: 'batch id', cmd: 'batch-id --claim 2026-12-05-1', model: 'haiku', n: 1, died: 1, no: 1, noOpt: { id: { exit: 1, out: "can't read origin" } }, noBy: 'exit 1, which it takes' },
-    { label: 'settings', cmd: 'batch-settings', model: 'haiku', n: 1, died: 2 },
-    { label: 'jev check', cmd: 'batch-jev --probe', model: 'haiku', n: 1, died: 1, no: 1, noOpt: { jevDown: true } },
+    { label: 'settings', cmd: 'batch-settings --start', model: 'haiku', n: 1, died: 2 },
     { label: 'panel', cmd: 'batch-panel up', model: 'haiku', n: 1, died: 2, no: 2, noOpt: { noPanel: true } },
     { label: 'scope', cmd: 'batch-scope --named 100 --max 98', model: 'sonnet', args: { issues: [100] }, n: 1, died: 1 },
     { label: 'leftovers', cmd: 'batch-leaf leftovers 2026-12-05-1', model: 'haiku', n: 1, died: 2 },
     { label: 'capacity #1', cmd: /^batch-capacity --wait --reserve [01]$/, model: 'haiku', n: 1, died: 2, dies: 7, diedAll: 7, no: 7, noOpt: { noCap: 1 } },
-    { label: 'owner check', cmd: 'batch-land --owner 9', model: 'haiku', n: 1, died: 2 },
+    { label: 'owner check', cmd: 'batch-land --owner 9', model: 'haiku', args: { land: false }, n: 1, died: 2 },
     { label: 'land', cmd: `batch-land 9 '${H(1)}'`, model: 'sonnet', n: 1, died: 1 },
-    { label: 'landed check', cmd: 'batch-gh pr view 9 --json number,state,headRefOid,baseRefName', model: 'haiku', o: { landAlways: { exit: 9, out: 'no JSON' } }, n: 1, died: 2, no: 1, noOpt: { mergeState: { exit: 1, out: 'HTTP 502' } }, noBy: 'exit 1, which it takes' },
     { label: 'parents', cmd: 'batch-parents 1 2 3', model: 'haiku', n: 1, died: 1 },
     { label: 'jev s1.0 r1', cmd: /^batch-jev --set finding --state-b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', o: { findings: true }, n: 1, died: 1 },
     { label: 'passed', cmd: 'batch-land --passed 9', model: 'haiku', args: { land: false }, n: 1, died: 2, no: 2, noOpt: { passedFails: true } },
     { label: 'draft', cmd: `batch-land --hold 9 ${H(1)}`, model: 'haiku', o: { landAlways: 9 }, n: 1, died: 2, no: 2, noOpt: { draftFails: true } },
-    { label: 'landing', cmd: 'batch-scope --landing', model: 'haiku', n: 1, died: 2 },
     { label: 'hold 42', cmd: 'batch-land --hold 42', model: 'haiku', o: { landing: [42] }, n: 1, died: 2 },
     { label: 'sync r2', cmd: 'batch-branch sync 1-batch-x', model: 'haiku', o: { landSeq: [4, 0] }, n: 1, died: 2, no: 1, noOpt: { syncRefused: true }, noBy: 'exit 1, which it takes' },
     { label: 'ask #2', cmd: /^batch-panel ask --issue 2 --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 1, noOpt: { settleFails: true }, noBy: 'its answers unsaved' },
@@ -1166,7 +1186,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     }
     const off = [...lines].filter(([c]) => !c || !guardPasses(c)).map(([c, l]) => `${l}: ${JSON.stringify(c)}`)
     const scripts = new Set([...lines.keys()].map((c) => c.split(' ')[0]))
-    const allowed = ['batch-id', 'batch-settings', 'batch-jev', 'batch-panel', 'batch-scope', 'batch-leaf', 'batch-split', 'batch-branch', 'batch-capacity', 'batch-merge', 'batch-ledger', 'batch-main', 'batch-ci', 'batch-land', 'batch-parents', 'batch-gh', 'batch-slices', 'batch-gate']
+    const allowed = ['batch-id', 'batch-settings', 'batch-jev', 'batch-panel', 'batch-scope', 'batch-leaf', 'batch-split', 'batch-branch', 'batch-capacity', 'batch-merge', 'batch-ledger', 'batch-main', 'batch-ci', 'batch-land', 'batch-parents', 'batch-slices', 'batch-gate']
     const unused = allowed.filter((x) => !scripts.has(x))
     check(`the command role's guard passes every command step's line (${lines.size} lines; refused: ${off.join(', ') || 'none'}; scripts never run: ${unused.join(', ') || 'none'})`, lines.size > 20 && !off.length && !unused.length)
   }
@@ -1290,7 +1310,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   {
     const os = require('os')
     const block = (/\/\/ --- schemas -+\n([\s\S]*?)\n\/\/ --- small concurrency helpers/.exec(src) || [])[1] || ''
-    const W = new Function(`${block}\nreturn { LAND, fits, landWord, holdWord, passedWord, jsonHead }`)()
+    const W = new Function(`${block}\nreturn { LAND, HOLD, fits, landWord, holdWord, passedWord, jsonHead }`)()
     const landSrc = fs.readFileSync(path.join(plugin, 'bin', 'batch-land'), 'utf8')
     const header = landSrc.split('\n').slice(0, (landSrc.split('\n').findIndex((x) => !x.startsWith('#') && x.trim())) || 0)
     const rows = []
@@ -1355,12 +1375,18 @@ exit 0
       if (v) causes.add(v.cause)
     }
     check(`real batch-land lines fit LAND, LANDS and landWord, done with merged, at the exit relayed (${lands.length} runs; ${off.join(' | ') || 'ok'})`, !off.length && causes.size === 12)
-    const holds = [[{}, 'OPEN', ''], [{ v: { state: 'MERGED' } }, 'MERGED', ''], [{ v: { state: 'MERGED', headRefOid: OTHER } }, 'MERGED', OTHER], [{ v: { state: 'CLOSED' } }, 'CLOSED', '']]
+    // [scene, args, exit, state, held, head]: the real --hold's last line fits HOLD, and holdWord takes it, at the exit
+    // it gave, for that PR and sha only.
+    const holds = [[{}, [sha], 0, 'OPEN', true, sha], [{}, [], 0, 'OPEN', true, sha], [{ v: { state: 'MERGED' } }, [sha], 0, 'MERGED', false, sha],
+      [{ v: { state: 'MERGED', headRefOid: OTHER } }, [sha], 0, 'MERGED', false, OTHER], [{ v: { state: 'CLOSED' } }, [sha], 0, 'CLOSED', false, sha]]
     const hoff = []
-    for (const [o, state, head] of holds) {
-      const { exit, out } = landRun(['--hold', '9', sha], o)
-      const w = W.holdWord(out, 9)
-      if (exit !== 0 || !w || w.state !== state || w.head !== head || W.holdWord(out, 12)) hoff.push(`${state}${head ? ' elsewhere' : ''}: exit ${exit}, ${JSON.stringify(w)} from ${JSON.stringify(out)}`)
+    for (const [o, at, want, state, held, head] of holds) {
+      const { exit, out } = landRun(['--hold', '9', ...at], o)
+      const v = W.jsonHead(out.trim().split('\n').pop()), given = at[0] || ''
+      const w = v && W.fits(v, W.HOLD) && W.holdWord(v, 9, given, exit)
+      if (exit !== want || !w || w.state !== state || w.held !== held || w.head !== head || w.base !== 'main' || W.holdWord(v, 12, given, exit) || W.holdWord(v, 9, given ? '' : sha, exit) || W.holdWord(v, 9, given, exit ? 0 : 1)) {
+        hoff.push(`${state}${at.length ? '' : ' (no sha)'}: exit ${exit}, ${JSON.stringify(w)} from ${JSON.stringify(out)}`)
+      }
     }
     const pd = landRun(['--passed', '9'], {})
     check(`real batch-land --hold and --passed lines read as holdWord and passedWord take them, for that PR only (${hoff.join(' | ') || 'ok'})`, !hoff.length && pd.exit === 0 && W.passedWord(pd.out, 9) && !W.passedWord(pd.out, 12))
@@ -1370,8 +1396,8 @@ exit 0
   // A step whose agent() call rejects (structured output that never validated, an agent that kept stalling) is a dead
   // step: logged, and the round still finishes, holds what it should and records itself.
   ;({ r, calls, logs } = await run({ throws: { land: 1 } }))
-  check('a Land step that throws is a dead step: logged, held, checked with GitHub, and the round recorded', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1 && calls.includes('landed check') && r.recorded && logs.includes('land failed: land: structured output failed validation five times'))
-  ;({ r } = await run({ throws: { land: 1 }, mergeState: 'MERGED' }))
+  check('a Land step that throws is a dead step: logged, held, and the round recorded', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1 && r.recorded && logs.includes('land failed: land: structured output failed validation five times'))
+  ;({ r } = await run({ throws: { land: 1 }, holdSays: 'MERGED' }))
   check('and one that merged before it threw is a merge', r.outcome === 'merged' && r.recorded)
   ;({ r, calls, logs } = await run({ landAlways: 9, throws: { draft: 2 } }))
   check("a hold that throws twice says don't merge it, and the round is recorded", r.outcome === 'escalated' && count2(calls, 'draft') === 2 && r.reasons.includes("the PR couldn't be turned back into a draft with auto-merge off: don't merge it") && r.recorded && logs.filter((x) => /^draft failed: /.test(x)).length === 2)
@@ -1387,7 +1413,7 @@ exit 0
   // Reading a relayed line (jsonHead): one JSON object or array starting the last line, then nothing, or whitespace and
   // a note with no bracket in it. Held three ways: a table, seeded random lines against a brute-force reference, and
   // through the script itself with a note on each command step's answer.
-  const schemasOf = (text) => new Function(`${(/\/\/ --- schemas -+\n([\s\S]*?)\n\/\/ --- small concurrency helpers/.exec(text) || [])[1] || ''}\nreturn { jsonHead, landWord, prWord, SHA_RE }`)()
+  const schemasOf = (text) => new Function(`${(/\/\/ --- schemas -+\n([\s\S]*?)\n\/\/ --- small concurrency helpers/.exec(text) || [])[1] || ''}\nreturn { jsonHead, landWord, SHA_RE }`)()
   // headRef: the reference. No string handling of its own: JSON.parse on every prefix that ends in a closing bracket,
   // the first that parses being where the value ends (a proper prefix of an object or array never parses).
   const headRef = (line) => {
@@ -1472,18 +1498,16 @@ exit 0
     SW.jsonHead(`${AT} [1]`, (t) => tails.push(t))
     check('it says when it dropped a note, and only then', JSON.stringify(tails) === JSON.stringify([NOTE]))
   }
-  check("prWord reads gh's JSON with a note after it, over several lines too, and nothing before it", !!SW.prWord(`{"number":9,"state":"MERGED","headRefOid":"${H(1)}","baseRefName":"main"}${NOTE}`, 9) &&
-    !!SW.prWord(`{\n  "number": 9,\n  "state": "OPEN",\n  "headRefOid": "${H(1)}",\n  "baseRefName": "main"\n}\n`, 9) && !SW.prWord(`state: {"number":9,"state":"MERGED","headRefOid":"${H(1)}","baseRefName":"main"}`, 9))
 
-  // Through the script: a note after any command step's JSON (or its id, or a hold's line) changes nothing, not even
+  // Through the script: a note after any command step's JSON (or its id) changes nothing, not even
   // the number of calls, and the lenient read is logged. The owner check alone is strict: exit 0 with any text is
   // unchecked.
-  const JSON_STEPS = new Set(['settings', 'landing', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'landed check', 'slices', 'slices r', 'gate'])
-  const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev')
+  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'slices', 'slices r', 'gate'])
+  const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev').replace(/^hold \d+$/, 'hold')
   {
     const off = [], logged = new Set(), jsonLabels = new Set(), tried = new Set()
     const sig = (x) => JSON.stringify([x.r.outcome, x.r.merged, x.r.reasons, x.r.cleanup, x.r.answers_unread, x.calls])
-    for (const [o, args] of [[{}, {}], [{ ...boss, answerSeq: [[2]] }, {}], [{ landSeq: [4, 0], landing: [42], findings: true }, {}], [{ deaths: { land: 1 }, mergeState: 'MERGED' }, {}],
+    for (const [o, args] of [[{}, {}], [{ ...boss, answerSeq: [[2]] }, {}], [{ landSeq: [4, 0], landing: [42], findings: true }, {}], [{ deaths: { land: 1 }, holdSays: 'MERGED' }, {}],
       [{}, { issues: [100] }], [{ parts: { 1: ['a', 'b'] }, conflict: 2 }, {}], [{ order: [1], stuck: 1 }, {}], [{ landAlways: 9 }, {}], [{}, { land: false }], [{ mainSeq: ['conflict'], ciSeq: ['pending', 'pass'] }, {}]]) {
       const base = await run(o, args)
       const labels = [...new Set(base.seen.filter((x) => x.opts.agentType === 'batch:batch-command').map((x) => x.label))].filter((l) => l !== 'owner check')
@@ -1502,11 +1526,11 @@ exit 0
     check(`a note after any command step's answer changes nothing, calls included (${tried.size} kinds of step; ${off.slice(0, 3).join(' | ') || 'ok'}; never tried: ${missed.join(', ') || 'none'})`, !off.length && !missed.length)
     check(`and each JSON read that dropped a note says so, and no other step (${[...unlogged, ...stray.map((l) => `${l} (not JSON)`)].join(', ') || 'ok'})`, !unlogged.length && !stray.length)
   }
-  ;({ r, calls } = await run({ trail: { 'owner check': NOTE } }))
-  check('the owner check stays strict: exit 0 with a note is unchecked, a draft, no land', r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land'))
+  ;({ r, calls } = await run({ trail: { 'owner check': NOTE } }, { land: false }))
+  check('the owner check stays strict: exit 0 with a note is unchecked, a draft, no label', r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land'))
   ;({ r, calls } = await run({ ...boss, answerSeq: [[2]], trail: { 'answers r1': ' Note: see [1]' } }))
   check('a note with a bracket in it is no answer: a dead read, asked again, and nothing joins on it', count2(calls, 'answers r1') === 2 && calls.includes('answers r2') && JSON.stringify(r.merged) === '[1,3]')
-  ;({ r, calls } = await run({ raw: { settings: { exit: 0, out: `${JSON.stringify({ jev: true, gate: 'make check', worktrees: '/wt', problems: [] })}\nNote: the settings are fine.` } } }))
+  ;({ r, calls } = await run({ raw: { settings: { exit: 0, out: `${JSON.stringify({ jev: true, gate: 'make check', worktrees: '/wt', problems: [], jev_ok: true, landing: [] })}\nNote: the settings are fine.` } } }))
   check('a note on a line of its own is no answer: the last line is the contract', r.outcome === 'failed' && r.step === 'settings' && count2(calls, 'settings') === 2)
   ;({ r, logs } = await run({ id: { exit: 0, out: '2026-12-05-1 Note: claimed.' } }))
   check('a batch id with a note after it is the id, and the note logged', r.batch === '2026-12-05-1' && r.outcome === 'merged' && logs.includes('relay for batch id carried extra text'))
@@ -1528,7 +1552,7 @@ exit 0
     ['a stop with merged true', verdict(9, { cause: 'blocked', exit: 9, next: 'stop' })],
   ]) {
     ;({ r, calls } = await run({ landSeq: [x] }))
-    check(`a land verdict that disagrees (${why}) is no answer: held, read, not merged`, r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1 && calls.includes('landed check') && !calls.includes('parents') && !calls.includes('remove merged'))
+    check(`a land verdict that disagrees (${why}) is no answer: held, read, not merged`, r.outcome === 'escalated' && r.reasons[0] === 'it did not land: the step died' && count2(calls, 'draft') === 1 && !calls.includes('parents') && !calls.includes('remove merged'))
   }
   ;({ r } = await run({ landSeq: [verdict(0, {})] }))
   check('the same verdict, true, is a merge', r.outcome === 'merged' && r.merged_unreviewed === null)
@@ -1599,17 +1623,17 @@ exit 0
   // --merged <pr>; a refusal or a dead step is cleanup's, and the round record's.
   ;({ r, calls, prompts } = await run({}))
   check('a clean land removes the merged worktree once, after the parents, waiting, by its PR', count2(calls, 'remove merged') === 1 && calls.indexOf('remove merged') > calls.indexOf('parents') && /\nbatch-branch remove 1-batch-x --merged 9$/.test(prompts['remove merged']) && /Bash timeout of 600000 ms/.test(prompts['remove merged']) && r.cleanup === '')
-  for (const [why, o, args] of [['merged at a head that was not reviewed', { landAlways: 11 }, {}], ['a stop', { landAlways: 9 }, {}], ['land off', {}, { land: false }], ['a dead Land step whose PR merged at another head', { deaths: { land: 1 }, mergeState: { state: 'MERGED', head: OTHER } }, {}], ['nothing merged', { order: [1], stuck: 1 }, {}]]) {
+  for (const [why, o, args] of [['merged at a head that was not reviewed', { landAlways: 11 }, {}], ['a stop', { landAlways: 9 }, {}], ['land off', {}, { land: false }], ['a dead Land step whose PR merged at another head', { deaths: { land: 1 }, holdSays: 'MERGED other' }, {}], ['nothing merged', { order: [1], stuck: 1 }, {}]]) {
     ;({ calls } = await run(o, args))
     check(`no merged worktree is removed after ${why}`, !calls.includes('remove merged'))
   }
-  ;({ r, calls } = await run({ deaths: { land: 1 }, mergeState: 'MERGED' }))
+  ;({ r, calls } = await run({ deaths: { land: 1 }, holdSays: 'MERGED' }))
   check('a dead Land step whose PR merged at the reviewed head removes it too', count2(calls, 'remove merged') === 1 && r.cleanup === 'the PR merged, but the Land step said the step died')
   ;({ r, prompts } = await run({ keepMerged: 'the worktree holds untracked files' }))
   check('a refusal is cleanup, and on the round record, and the round still merged', r.outcome === 'merged' && /^the integration worktree and branch 1-batch-x stay: the worktree holds untracked files; remove them by hand/.test(r.cleanup) && JSON.parse(b64(prompts.round)).reasons.some((x) => /stay: the worktree holds untracked files/.test(x)))
   ;({ r } = await run({ deaths: { 'remove merged': 1 } }))
   check('a dead remove step is cleanup too, not tried again', /stay: the remove merged step died/.test(r.cleanup))
-  ;({ r } = await run({ deaths: { land: 1 }, mergeState: 'MERGED', keepMerged: 'a tip past the merged head' }))
+  ;({ r } = await run({ deaths: { land: 1 }, holdSays: 'MERGED', keepMerged: 'a tip past the merged head' }))
   check("a refusal after a merge the merge check found keeps the check's word beside it", /^the PR merged, but the Land step said the step died; the integration worktree and branch 1-batch-x stay: a tip past the merged head/.test(r.cleanup))
 
   // 65, the scripts' exit for a payload that doesn't match its sum, is no step's answer: such a step is dead.

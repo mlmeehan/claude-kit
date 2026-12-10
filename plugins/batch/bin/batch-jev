@@ -13,7 +13,8 @@
 #   batch-jev < request.json
 #       stdin is {"state": {...}, "questions": {...}}; prints Jev's raw answer
 #   batch-jev --probe
-#       one fixed question with no issue text; prints {"ok":true} and exits 0 when Jev answers, the run's Jev check
+#       one fixed question with no issue text; prints {"ok":true} and exits 0 when Jev answers: the run's Jev check
+#       (batch-settings --start)
 #
 # The triage set's state is cut to {"issue": {"title", "body", "labels"}} here, whatever else the caller sent: never
 # comments.

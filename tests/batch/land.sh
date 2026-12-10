@@ -248,6 +248,19 @@ for mode in gh ready; do
     check "$mode: the owner's paths: 5, nothing written" bash -c "[[ $rc == 5 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
     check "$mode: and says: the owner's, held" says false owner owner-paths true
 done
+# The owner's paths come before the merge state and the checks: such a PR waits on the owner, never merging main first.
+scene "$(view OPEN $sha BEHIND false)"
+files .github/workflows/ci.yml
+land 9 $sha
+check "the owner's paths on a PR behind main: 5, not 7" bash -c "[[ $rc == 5 ]] && ! grep -q '^pr ready 9$' '$tmp/calls'"
+scene "$(view OPEN $sha BLOCKED false FAILURE)"
+files CLAUDE.md
+land 9 $sha
+check "and on one whose check failed: 5, not 8" test $rc = 5
+scene "$(view OPEN "$other" BLOCKED false)"
+files CLAUDE.md
+land 9 $sha
+check "a head that moved is still 4 first: its files aren't the reviewed head's" test $rc = 4
 scene "$gate"
 # shellcheck disable=SC2046 # one path a word
 files $(seq -f 'src/core/f%g.rs' 150) .github/workflows/ci.yml
@@ -448,25 +461,35 @@ check "GitHub hanging after the ready: 10, merged unknown, JSON last, in time" b
 scene "$(view OPEN $sha CLEAN false SUCCESS false)"
 land --hold 9
 check "hold: a draft with auto-merge off, the label off" bash -c "[[ $rc == 0 ]] && grep -q '^pr merge 9 --disable-auto' '$tmp/calls' && grep -q '^pr ready 9 --undo' '$tmp/calls' && grep -q '^pr edit 9 --remove-label batch-landing' '$tmp/calls'"
-check "hold: prints no JSON" bash -c "! grep -q '{' '$tmp/out'"
+# hj FILTER: the hold's last line is one JSON object FILTER holds true for.
+hj() { tail -1 "$tmp/out" | jq -e "$1" >/dev/null; }
+check "hold: its last line is JSON: held, open, at the head, on main, no sha given" hj ".pr == 9 and .held == true and .state == \"OPEN\" and .head == \"$sha\" and .base == \"main\" and .reviewed == null"
 scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/stuck"
 land --hold 9
 check "hold that leaves it ready: 1, don't merge it" bash -c "[[ $rc == 1 ]] && grep -q \"don't merge it\" '$tmp/out'"
+check "  and its JSON says not held, though open" hj '.held == false and .state == "OPEN"'
 scene "$(view OPEN $sha CLEAN true SUCCESS true)"; touch "$tmp/noauto_off"
 land --hold 9
 check "hold of a draft whose auto-merge stays on: 1" test $rc = 1
 scene "$(view MERGED $sha CLEAN false)"
 land --hold 9
 check "hold of a merged PR: 0, nothing to hold" bash -c "[[ $rc == 0 ]] && grep -q 'nothing to hold' '$tmp/out'"
+check "  and its JSON says merged, at its head" hj ".held == false and .state == \"MERGED\" and .head == \"$sha\""
 scene "$(view MERGED "$other" CLEAN false)"
 land --hold 9 $sha
 check "hold of a PR merged at another head than the reviewed one says so" bash -c "[[ $rc == 0 ]] && grep -q 'not the reviewed $sha' '$tmp/out'"
+check "  and its JSON names the merged head and echoes the reviewed one" hj ".state == \"MERGED\" and .head == \"$other\" and .reviewed == \"$sha\""
+scene "$(view MERGED "$other" CLEAN false SUCCESS false release)"
+land --hold 9 $sha
+check "  and the base it merged into" hj '.base == "release"'
 scene "$(view CLOSED $sha CLEAN false)"
 land --hold 9
 check "hold of a closed PR: 0, nothing to hold" bash -c "[[ $rc == 0 ]] && grep -q 'CLOSED: nothing to hold' '$tmp/out'"
+check "  and its JSON says closed, not held" hj '.held == false and .state == "CLOSED"'
 scene FAIL
 land --hold 9
 check "hold GitHub can't read: 1" test $rc = 1
+check "  and its JSON says nothing of the PR's state" hj '.pr == 9 and .held == false and .state == null and .head == null and .base == null'
 scene "$(view OPEN $sha CLEAN false SUCCESS false)"
 land --passed 9
 check "passed: labeled, a draft" bash -c "[[ $rc == 0 ]] && grep -q '^pr edit 9 --add-label batch-passed' '$tmp/calls' && grep -q '^pr ready 9 --undo' '$tmp/calls'"

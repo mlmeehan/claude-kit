@@ -55,8 +55,8 @@ const NAMED = Array.isArray(A.issues) && A.issues.length > 0
 // Each judging step's agent reads its section of the plugin's runbook first; a command step reads none (command()).
 const RB = "your section of the batch runbook (run batch-runbook '<section>', with the section named below)"
 // The owner's paths (BATCH_OWNER_PATHS: a batch touching one passes, stays a draft and waits on the owner) are
-// batch-land's alone to match, against the PR's files on GitHub: batch-land --owner before the PR passes or lands, and
-// batch-land itself when it lands.
+// batch-land's alone to match, against the PR's files on GitHub: batch-land --owner before the PR passes without a
+// land, and batch-land itself, first of all it checks, when it lands.
 const MAX_FINDINGS = 8 // per lens and slice; more escalates
 const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait)
 const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
@@ -92,7 +92,12 @@ const ARR = (items) => ({ type: 'array', items })
 // A command step's answer: the command's exit and what it printed (its last line, unless the step asks for all of it).
 const CMD = S({ exit: INT, out: STR })
 // The JSON a script prints, parsed here: command() checks it has the shape below, or the step counts as dead.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, problems: ARR(STR) })
+// batch-settings --start's JSON: the settings, and a result for each other part of the start: jev_ok whether Jev
+// answers (null: Jev is off, and nothing was asked), landing the PRs left labeled batch-landing (null: not listed).
+// startWord holds the parts to what the settings say.
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {} })
+const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) &&
+  (v.landing === null || (Array.isArray(v.landing) && v.landing.every((n) => Number.isInteger(n) && n > 0)))
 const SCOPE = S({
   order: ARR(S({ number: INT, title: STR, blocked_by: ARR(INT) })),
   parents: ARR(INT), skipped: ARR(S({ number: INT, why: STR })), queue_empty: BOOL,
@@ -123,7 +128,6 @@ const RESOLVE = S({ merged: BOOL, notes: STR, cleaned: BOOL })
 const LEAVES = S({ removed: ARR(STR), kept: ARR(S({ issue: INT, branch: STR })), left: ARR(STR) })
 const LEDGER = S({ merged: ARR(INT), head: STR, removed: ARR(STR), kept: ARR(S({ issue: INT, branch: STR })), base_open_issues: ARR(INT), base_merged: BOOL }) // batch-ledger's JSON
 const SYNC = S({ ok: BOOL, head: STR, why: STR }) // batch-branch sync's JSON
-const LANDING = S({ landing: ARR(INT) }) // batch-scope --landing's JSON
 // batch-slices' JSON: the tip it read, its slices (a path ending / covers every changed path under it), how many paths
 // changed, and crc, the --sum of {head, slices} as printed, which the Review step checks against what was relayed.
 const SLICES = S({ head: STR, slices: ARR(S({ id: STR, paths: ARR(STR), issues: ARR(INT), lines: INT })), changed: INT, crc: STR })
@@ -151,6 +155,9 @@ const LAND = S({
   merged: { enum: [true, false, null] }, next: { type: 'string', enum: ['done', 'retry', 'review', 'merge-main', 'fix', 'owner', 'stop'] },
   cause: STR, exit: INT, held: BOOL, reason: STR, pr: ANY, reviewed: ANY, head: ANY, base: ANY,
 })
+// batch-land --hold's last line (its header): GitHub's word on the PR as the hold last read it, state null when it
+// couldn't be read; reviewed echoes the sha given. holdWord holds the rest to what was asked.
+const HOLD = S({ pr: INT, held: BOOL, state: { enum: ['OPEN', 'MERGED', 'CLOSED', null] }, head: ANY, base: ANY, reviewed: ANY })
 const PARENTS = S({ closed: ARR(INT), left: ARR(STR) })
 const ANSWERED = S({ answered: ARR(INT) })
 // A head is a full sha: one the script compares (the review's tip, Merge main's, the gate's, CI's) is checked where it is
@@ -210,22 +217,19 @@ const landWord = (v, pr, sha, exit) => {
   if (v.cause === 'merged-unreviewed') return done && v.exit === 11 && SHA_RE.test(v.head) && v.head !== sha ? v : null
   return v.merged !== true && v.next !== 'done' ? v : null
 }
-// holdWord: batch-land --hold's last line, for PR pr: { state: 'OPEN' } held (a draft, auto-merge off), or MERGED or
-// CLOSED, nothing to hold, with head the merged head when it wasn't the reviewed one it was given.
-const HOLD_RE = /^(?:land: )?#(\d+) (?:(is a draft, auto-merge off)|is (MERGED|CLOSED)(?:, at ([0-9a-f]{40}), not the reviewed [0-9a-f]{40})?: nothing to hold)/
-const holdWord = (out, pr) => {
-  const m = HOLD_RE.exec(String(out || '').trim().split('\n').pop())
-  return m && Number(m[1]) === pr ? (m[2] ? { state: 'OPEN', head: '' } : { state: m[3], head: m[4] || '' }) : null
+// holdWord: batch-land --hold's JSON v, relayed with exit, as the script takes it: about PR pr, given sha (none: '')
+// as the reviewed head, and agreeing with itself: held is an open draft at exit 0; MERGED or CLOSED is nothing to hold,
+// exit 0; anything else is exit 1, not held, open or unread (state null, with no head). A head is a full sha, and a base
+// a branch name or null. Anything else is no answer (null).
+const holdWord = (v, pr, sha, exit) => {
+  if (!v || v.pr !== pr || v.reviewed !== (sha || null) || !(v.base === null || typeof v.base === 'string')) return null
+  if (v.state === null) return exit === 1 && !v.held && v.head === null ? v : null
+  if (!SHA_RE.test(v.head)) return null
+  if (v.held) return exit === 0 && v.state === 'OPEN' ? v : null
+  return (v.state === 'OPEN' ? exit === 1 : exit === 0) ? v : null
 }
 // passedWord: whether batch-land --passed's last line says PR pr passed.
 const passedWord = (out, pr) => { const m = /^(?:land: )?#(\d+) passed and waits on the owner/.exec(String(out || '').trim().split('\n').pop()); return !!m && Number(m[1]) === pr }
-// prWord: `batch-gh pr view <pr> --json number,state,headRefOid,baseRefName`, everything it printed, for PR pr:
-// { state, head, base }, or null when it isn't that. Read by jsonHead, from the start of what it printed (gh may print
-// its JSON over several lines), so a note after it is dropped (onExtra) and anything before it is no word.
-const prWord = (out, pr, onExtra) => {
-  const v = jsonHead(String(out || '').trim(), onExtra)
-  return v && v.number === pr && ['OPEN', 'MERGED', 'CLOSED'].includes(v.state) && SHA_RE.test(v.headRefOid) ? { state: v.state, head: v.headRefOid, base: typeof v.baseRefName === 'string' ? v.baseRefName : '' } : null
-}
 
 // --- small concurrency helpers (plain JS: no agents) -------------------------
 let slots = PAR
@@ -273,27 +277,38 @@ ${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: p
   }
   return retry ? twice(one) : one()
 }
+// holdPr: batch-land --hold PR pr (sha: the reviewed head, or ''), as holdWord takes it. An answer that holds nothing
+// (not held, and neither merged nor closed) is asked once more, like a step that died; the last word given stands, so
+// the script still learns an open PR it couldn't hold is open. null: no word at all.
+const holdPr = async (label, ph, pr, sha) => {
+  let last = null
+  const once = async () => {
+    const v = await command(label, ph, `batch-land --hold ${pr}${sha ? ` ${sha}` : ''}`,
+      { json: HOLD, exits: [0, 1], retry: false, check: (x, r) => !!holdWord(x, pr, sha, r.exit) })
+    if (v) last = v
+    return v && (v.held || v.state === 'MERGED' || v.state === 'CLOSED') ? v : null
+  }
+  return (await twice(once)) || last
+}
 
-// The settings come first, and their problems (batch-settings --check's: no gate, an owner pattern grep -E refuses, a
-// panel port that isn't one) fail the round before an id is claimed.
-const conf = await command('settings', 'Select', 'batch-settings', { json: SETTINGS })
+// The start is one step, batch-settings --start, which reads each part whatever the others found: the settings, the Jev
+// check and the PRs left landing. The decisions are the script's. The settings' problems (batch-settings --check's: no
+// gate, an owner pattern grep -E refuses, a panel port that isn't one) fail the round before an id is claimed.
+const conf = await command('settings', 'Select', 'batch-settings --start', { json: SETTINGS, wait: true, check: startWord })
 if (!conf) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the settings step died'] }
 if (conf.problems.length) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: conf.problems }
 if (!conf.gate) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the project sets no gate: set BATCH_GATE in .claude/batch.env to the command its CI runs'] }
-// Jev is optional and off unless the settings turn it on: then a check makes sure it answers.
-const jevCheck = conf.jev ? await command('jev check', 'Select', 'batch-jev --probe', { retry: false }) : null
-JEV = !!jevCheck
+// Jev is optional and off unless the settings turn it on: then the start checked it answers.
+JEV = conf.jev_ok === true
 if (conf.jev && !JEV) log('Jev is unavailable: this run follows each section\'s no-Jev rule')
 
 // A PR still labeled batch-landing was left by a land that never finished (a session killed while batch-land watched
 // it): it may be ready, with auto-merge on, so each is held before this run claims anything (the runbook, Landing
-// marker). One that can't be listed or held is logged: the run goes on.
-const marked = await command('landing', 'Select', 'batch-scope --landing', { json: LANDING })
-if (!marked) log("the PRs left marked batch-landing couldn't be listed: run batch-scope --landing, and batch-land --hold each it names")
-for (const n of marked ? marked.landing : []) {
-  const h = await command(`hold ${n}`, 'Select', `batch-land --hold ${n}`)
-  const w = h && holdWord(h.out, n)
-  log(w ? `#${n} was left marked batch-landing by a land that never finished: ${w.state === 'OPEN' ? 'held, a draft with auto-merge off' : `${w.state}, nothing to hold`}`
+// marker), a step each. One that can't be listed or held is logged: the run goes on.
+if (!conf.landing) log("the PRs left marked batch-landing couldn't be listed: run batch-scope --landing, and batch-land --hold each it names")
+for (const n of conf.landing || []) {
+  const w = await holdPr(`hold ${n}`, 'Select', n, '')
+  log(w && (w.held || w.state === 'MERGED' || w.state === 'CLOSED') ? `#${n} was left marked batch-landing by a land that never finished: ${w.held ? 'held, a draft with auto-merge off' : `${w.state}, nothing to hold`}`
     : `#${n} is left marked batch-landing by a land that never finished, and couldn't be held: look at it before it merges`)
 }
 
@@ -943,12 +958,10 @@ const markPassed = async () => {
   passed = !!r && passedWord(r.out, ship.pr)
   if (!passed) reasons.push("the PR passed, but couldn't be labeled as passed: look at it before merging")
 }
-// ownerCheck: the PR's files on GitHub against the owner's paths, by batch-land --owner, before it passes or lands.
+// ownerCheck: the PR's files on GitHub against the owner's paths, by batch-land --owner, before it passes without a land.
 // One it can't check waits on the owner as unchecked: so does exit 0 with files printed, which says none and some.
 const OWNED = "touches the owner's list: "
 const ownerCheck = async () => {
-  const i = yours.findIndex((x) => x.startsWith(OWNED))
-  if (i >= 0) yours.splice(i, 1)
   const o = await command('owner check', 'Ship', `batch-land --owner ${ship.pr}`,
     { exits: [0, 5], all: true, note: 'Change nothing. When it prints nothing, out is the empty string.' })
   if (!o || (o.exit === 0 && o.out.trim())) reasons.push(`the PR's files couldn't be checked against the owner's paths (batch-land --owner ${ship.pr}): look at them before merging`)
@@ -961,26 +974,21 @@ const STOP_HELP = {
   blocked: "GitHub blocks its merge for something the batch can't give: an approving review, resolved conversations, signed commits or a required check that never reported (the branch's rules say which); give it that and mark it ready, or merge it yourself",
   'merge-refused': "GitHub refused the merge (its error is above): look at the repository's merge settings, then merge it yourself",
 }
-// hold: batch-land --hold, given the reviewed head: holdWord's reading of what it said, or null when it couldn't hold the
-// PR (exit 1, twice), died, or answered for another PR. holdDone: the hold already ran after this land.
+// hold: batch-land --hold, given the reviewed head (holdPr): what it said, GitHub's word on the PR read after the hold
+// (held, or not held: open, merged, closed or unread), or null when it died or answered for another PR, twice.
+// holdDone: the hold already ran after this land.
 const HOLD_FAILED = "the PR couldn't be turned back into a draft with auto-merge off: don't merge it"
 let holdDone = false, unreviewed = ''
 const hold = async () => {
   holdDone = true
-  const h = await command('draft', 'Ship', `batch-land --hold ${ship.pr} ${reviewedHead}`)
-  return h && holdWord(h.out, ship.pr)
+  return holdPr('draft', 'Ship', ship.pr, reviewedHead)
 }
-// afterHold: GitHub's word on the PR after the hold h (null: it couldn't hold), read once the hold has run, so a merge in
-// between isn't missed: a merge counts as one, and one at a head that isn't the reviewed one is said loudly (cleanup).
-// Otherwise the hold's failure, and why when given, go in reasons. Its read is everything `pr view` printed, as JSON for
-// this PR, or no word: then it is unknown, never "it did not land", unless the hold said what it is.
-const afterHold = async (h, how, why) => {
-  const st = await command('landed check', 'Ship', `batch-gh pr view ${ship.pr} --json number,state,headRefOid,baseRefName`,
-    { exits: null, all: true, note: 'Change nothing.' })
-  let extra = false
-  const v = st && st.exit === 0 ? prWord(st.out, ship.pr, () => { extra = true }) : null
-  if (v && extra) log('relay for landed check carried extra text')
-  const m = v && v.state === 'MERGED' ? v : h && h.state === 'MERGED' ? { state: 'MERGED', head: h.head || reviewedHead, base: '' } : null
+// afterHold: what the hold h found, GitHub's word on the PR read once the hold has run, so a merge in between isn't
+// missed: a merge counts as one, and one at a head that isn't the reviewed one is said loudly (cleanup). Otherwise a
+// PR it couldn't hold goes in reasons, and, when why, why: it did not land, or, with no word on its state, it is
+// unknown, never "it did not land".
+const afterHold = (h, how, why) => {
+  const m = h && h.state === 'MERGED' ? h : null
   if (m) {
     landed = true
     if (!same(m.head, reviewedHead)) unreviewed = m.head
@@ -989,8 +997,8 @@ const afterHold = async (h, how, why) => {
     if (m.base && m.base !== 'main') cleanup += `; it merged into ${m.base}, not main`
     return
   }
-  if (!h) reasons.push(HOLD_FAILED)
-  if (why) reasons.push(v || h ? `it did not land: ${how}` : `whether the PR merged is unknown (${how}): look at it before merging`)
+  if (!h || (!h.held && h.state !== 'CLOSED')) reasons.push(HOLD_FAILED)
+  if (why) reasons.push(h && h.state ? `it did not land: ${how}` : `whether the PR merged is unknown (${how}): look at it before merging`)
 }
 // The first pass reviews the branch from the start; after a land repair the branch changed, so the next reviews it again.
 let dirty = true
@@ -1001,9 +1009,13 @@ for (;;) {
   dirty = false
   if (!g.ok) { reasons.push(g.why || 'it did not get to green'); break }
   if (reasons.length) break
-  await ownerCheck()
-  if (reasons.length) break
-  if (waits().length || A.land === false) { await markPassed(); break }
+  // A PR that passes without a land is checked against the owner's paths first, so the owner sees them; a land needs
+  // no check of its own, since batch-land matches them before anything else it refuses for (next: owner).
+  if (waits().length || A.land === false) {
+    await ownerCheck()
+    if (!reasons.length) await markPassed()
+    break
+  }
   landTried = true
   holdDone = false
   landAt = reasons.length
@@ -1013,8 +1025,8 @@ for (;;) {
       // is no answer.
       check: (v, r) => !!landWord(v, ship.pr, reviewedHead, r.exit) })
   how = land ? `exit ${land.exit}, ${land.reason}` : 'the step died'
-  // No word from batch-land, or no word on whether it merged: held first, then GitHub says.
-  if (!land || land.merged === null) { await afterHold(await hold(), how, true); break }
+  // No word from batch-land, or no word on whether it merged: held, and what the hold read of GitHub says.
+  if (!land || land.merged === null) { afterHold(await hold(), how, true); break }
   if (land.next === 'done') {
     landed = true
     if (land.cause === 'merged-unreviewed') {
@@ -1047,13 +1059,13 @@ if (!ship && !prFailed) {
   if (!ship && prWhy) reasons.push(`the PR did not open: ${prWhy}`)
 }
 // batch-land holds what it doesn't merge; the hold runs again after every land that didn't merge, whatever it said,
-// pinned to the reviewed head. One it couldn't hold, or that it says merged, GitHub is asked about: a merge after all
+// pinned to the reviewed head. One it couldn't hold, or that it found merged, goes by what it read: a merge after all
 // takes the place of the land's reasons.
 if (ship && landTried && !landed && !holdDone) {
   const h = await hold()
-  if (!h || h.state === 'MERGED') {
+  if (!h || h.state === 'MERGED' || (!h.held && h.state !== 'CLOSED')) {
     const said = reasons.splice(landAt)
-    await afterHold(h, how, false)
+    afterHold(h, how, false)
     if (!landed) reasons.splice(landAt, 0, ...said)
     else if (said.length) cleanup += `; before it merged: ${said.join('; ')}`
   }
