@@ -135,7 +135,7 @@ How the script reads it: the JSON a script prints must start the last line; a no
 
 ## Triage
 
-One agent per candidate, read against the batch's base (`git show <base>:<path>`).
+One agent per candidate, read against the batch's base (`git show <base>:<path>`). A round triages down the build order in waves of `max` + 2 issues until it is at least half full, and takes at most two waves: when questions and blockers keep it from filling, the rest of the order is left untriaged (the run log says how many), and a later round triages it then.
 
 Triage is saved, so a round that doesn't build an issue loses none of it. Start from the latest comment on the issue that opens `## Agent Brief` and was posted by the repository's owner (`batch-gh repo view --json owner --jq .owner.login`) or by the batch App, `<BATCH_APP_SLUG>[bot]` (`BATCH_APP_SLUG` in the file `BATCH_APP_ENV` names, when it exists): if the claim still holds and the code it names hasn't changed since the commit it gives, return it. Otherwise write the brief afresh and post it with `batch-gh issue comment <n> --body-file -`, opening `## Agent Brief`: the base's sha, the brief, the files, and the decisions still open. An issue with nothing to build, or to be split, needs none: one to be split gets an Agent Split comment instead (below).
 
@@ -196,13 +196,13 @@ One agent per issue, start to finish in one context.
 4. Review your own diff against the issue's acceptance and the conventions, fix what you find, and rerun the affected tests.
 5. Commit as `GH #<n>: <what changed>`. These subjects stay inside the batch: the PR's squash replaces them on `main`. Return `stuck` with the reason when it can't be finished; leave the worktree for the merge step to remove.
 
-**Shared files:** a round keeps issues that share a file, and builds them one after the other. An issue builds once every issue chosen before it that shares one of its files has merged or got stuck, so it starts from an integration tip that holds their changes. Lockfiles (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`) don't count. The prompt names the issues that merged first: build on their code, and don't redo or undo it. Unlike a blocker, one that got stuck doesn't stop the issue. Built side by side, two issues editing the same hub file often conflict at the merge, and a later round costs its own triage, review, gate and CI.
+**Shared files:** a round keeps issues that share a file, and builds them one after the other. An issue builds once every issue chosen before it that shares one of its files has merged or got stuck, so it starts from an integration tip that holds their changes. Lockfiles (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`) don't count, nor does a generated path the project names in `BATCH_GENERATED` (an API schema built from code, say): two issues that share only those build side by side. The prompt names the issues that merged first: build on their code, and don't redo or undo it. Unlike a blocker, one that got stuck doesn't stop the issue. Built side by side, two issues editing the same hub file often conflict at the merge, and a later round costs its own triage, review, gate and CI.
 
 **An earlier try:** when the prompt names unfinished branches, read what they add (`git diff <base>...<branch>`, and the messages) before writing anything. They are unreviewed, and got stuck or were cut off. Where the work is sound and does what the brief asks, bring it in (`git merge`, or `git cherry-pick` of what holds); otherwise write it afresh. Either way the tests and self-review cover all of it. Say in `summary` what you took, and leave those branches as they are.
 
 ## Resolve
 
-A builder takes a merge that `batch-merge` found in conflict and aborted: the same merge, resolving each conflict to keep both issues' intent, then both issues' directly affected tests, the push and the cleanup as in [Merge to integration](#merge-to-integration): `git merge --no-ff <leaf branch>` with its subject, `git push`, then `batch-leaf clear <batch> <n> --into <integration branch>`. When it can't be resolved, `git merge --abort` and return `merged` false with why; the issue is reported as not merged.
+A builder takes a merge that `batch-merge` found in conflict and aborted: the same merge, resolving each conflict to keep both issues' intent. A conflict in a generated file (a lockfile, or a path `BATCH_GENERATED` matches) is never merged by hand: resolve both sides' sources first, then regenerate it with the project's own generator (the package manager for a lockfile) and stage what that writes. Then both issues' directly affected tests, the push and the cleanup as in [Merge to integration](#merge-to-integration): `git merge --no-ff <leaf branch>` with its subject, `git push`, then `batch-leaf clear <batch> <n> --into <integration branch>`. When it can't be resolved, `git merge --abort` and return `merged` false with why; the issue is reported as not merged.
 
 ## Review
 
@@ -215,11 +215,11 @@ A lens that dies is run again; one that dies twice leaves the branch unreviewed,
 
 ## Refute
 
-One refuter takes every finding of the round together and answers each by its `id` in `verdicts`. Read the code at each finding's line yourself. `refuted` is true when the claim is false, already handled elsewhere, or only taste; default to true when unsure. A second refuter, again one agent, reads only the findings the first refuted, and a finding is kept when either fails to refute it (a refuter that dies, or gives a finding no verdict, refutes nothing) and Jev doesn't call it a confident nit. A fixer's disputes ([Fix](#fix)) go to one refuter together the same way: there `refuted` is true only when the fixer is right, and false when unsure. Findings only Jev dropped are listed in the report.
+One refuter takes every finding of the round together and answers each by its `id` in `verdicts`. Read the code at each finding's line yourself. `refuted` is true when the claim is false, already handled elsewhere, or only taste; default to true when unsure. A second refuter, again one agent, reads only the findings the first refuted, and a finding is kept when either fails to refute it (a refuter that dies, or gives a finding no verdict, refutes nothing) and Jev doesn't call it a confident nit. The round's fixer's disputes ([Fix](#fix)) go to one refuter together the same way: there `refuted` is true only when the fixer is right, and false when unsure. Findings only Jev dropped are listed in the report.
 
 ## Fix
 
-In the integration worktree, fix the confirmed findings for one issue, rerun the directly affected tests, commit as `GH #<n>: review fixes` and push. A finding you judge wrong goes in `not_fixed` under its `id` with why, untouched: one refuter decides all of them, each dropped or back to be fixed. The next review reads what you pushed.
+One fixer per review round, in the integration worktree: fix every confirmed finding of the round, each for the issue it names, rerun the directly affected tests, commit each issue's fixes as `GH #<n>: review fixes` (one commit per issue changed), and push once. A finding you judge wrong goes in `not_fixed` under its `id` with why, untouched: one refuter decides all of them, each dropped or back to be fixed. The next review reads what you pushed.
 
 ## Until green
 

@@ -57,6 +57,10 @@ settings --check
 check "--check passes good settings, quietly" bash -c "[[ $rc == 0 && ! -s '$tmp/out' ]]"
 settings
 check "and the JSON lists no problem" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .gate == \"make check\"' '$tmp/out' >/dev/null"
+check "with no generated paths set, the JSON's generated is empty" bash -c "jq -e '.generated == \"\"' '$tmp/out' >/dev/null"
+printf 'BATCH_GATE=make check\nBATCH_GENERATED=^openapi/.*\\.json$\n' >"$file"
+settings
+check "the JSON carries BATCH_GENERATED as generated" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .generated == \"^openapi/.*\\\\.json$\"' '$tmp/out' >/dev/null"
 printf 'BATCH_OWNER_PATHS=^(\\.github\nBATCH_PANEL_PORT=web\n' >"$file"
 settings --check
 check "--check names each problem, a line each, and exits 1" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 3 ]] && grep -q BATCH_GATE '$tmp/out' && grep -qF '^(\\.github' '$tmp/out' && grep -q BATCH_PANEL_PORT '$tmp/out'"
@@ -68,7 +72,7 @@ for bad in 'BATCH_LAND=GH' 'BATCH_LAND=auto' 'BATCH_LAND_WAIT_S=0' 'BATCH_LAND_W
     'BATCH_BRANCH_FORMAT={lead}-x' 'BATCH_BRANCH_FORMAT={lead}/{batch}/' 'BATCH_BRANCH_FORMAT={lead} {batch}' \
     'BATCH_BRANCH_FORMAT=../{lead}-{batch}' 'BATCH_BRANCH_FORMAT=batch-{batch}-{lead}' 'BATCH_BRANCH_FORMAT={lead}-{batch}-{x}' \
     'BATCH_ISSUE_BRANCH={n}' 'BATCH_ISSUE_BRANCH=x-{m}/' 'BATCH_PR_TITLE=Batch {id}' "BATCH_PR_TITLE=it's {batch}" \
-    'BATCH_PR_TITLE=cost $5' 'BATCH_PR_TITLE=a`b`' 'BATCH_PR_TITLE=Batch {batch} & fixes' 'BATCH_PR_TITLE=a;b' 'BATCH_PR_TITLE=a|b' 'BATCH_PR_TITLE=a<b>' 'BATCH_PR_TITLE=say "hi"' 'BATCH_LAND=command' 'BATCH_LAND_EXITS=7=merge' 'BATCH_LAND_EXITS=256=fix' 'BATCH_LAND_ASKS=0' 'BATCH_LAND_ASKS=100' 'BATCH_PASSED_READY=yes'; do
+    'BATCH_PR_TITLE=cost $5' 'BATCH_PR_TITLE=a`b`' 'BATCH_PR_TITLE=Batch {batch} & fixes' 'BATCH_PR_TITLE=a;b' 'BATCH_PR_TITLE=a|b' 'BATCH_PR_TITLE=a<b>' 'BATCH_PR_TITLE=say "hi"' 'BATCH_LAND=command' 'BATCH_LAND_EXITS=7=merge' 'BATCH_LAND_EXITS=256=fix' 'BATCH_LAND_ASKS=0' 'BATCH_LAND_ASKS=100' 'BATCH_PASSED_READY=yes' 'BATCH_GENERATED=^(openapi'; do
     printf 'BATCH_GATE=make check\n%s\n' "$bad" >"$file"
     settings --check
     check "--check refuses $bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '${bad%%=*}' '$tmp/out'"
@@ -77,7 +81,7 @@ printf 'BATCH_GATE=make check\nBATCH_LAND=ready\nBATCH_PASSED_READY=1\n' >"$file
 settings --check
 check "--check refuses BATCH_PASSED_READY=1 with BATCH_LAND=ready" bash -c "[[ $rc == 1 ]] && grep -q 'auto-merge would merge' '$tmp/out'"
 for good in 'BATCH_LAND=ready' 'BATCH_LAND_WAIT_S=520' 'BATCH_LAND_WAIT_S=21' 'BATCH_LAND_WAIT_S=539\nBATCH_LAND_SETTLE_S=1' 'BATCH_LAND_WAIT_S=' 'BATCH_LAND_CALL_S=60' \
-    'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\nBATCH_ISSUE_BRANCH=issue-{n}/' 'BATCH_BRANCH_FORMAT=' 'BATCH_BRANCH_FORMAT=b{batch}.{lead}' 'BATCH_PR_TITLE=Batch {batch}: GH {issues}' 'BATCH_LAND=command\nBATCH_LAND_CMD=ci/merge.sh' 'BATCH_LAND_EXITS=6=merge-main 8=fix 15=retry' 'BATCH_LAND_ASKS=30' 'BATCH_PASSED_READY=1'; do
+    'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\nBATCH_ISSUE_BRANCH=issue-{n}/' 'BATCH_BRANCH_FORMAT=' 'BATCH_BRANCH_FORMAT=b{batch}.{lead}' 'BATCH_PR_TITLE=Batch {batch}: GH {issues}' 'BATCH_LAND=command\nBATCH_LAND_CMD=ci/merge.sh' 'BATCH_LAND_EXITS=6=merge-main 8=fix 15=retry' 'BATCH_LAND_ASKS=30' 'BATCH_PASSED_READY=1' 'BATCH_GENERATED=^openapi/.*\\.json$|(^|/)schema\\.d\\.ts$'; do
     printf 'BATCH_GATE=make check\n%b\n' "$good" >"$file"
     settings --check
     check "--check passes $good" test "$rc" = 0

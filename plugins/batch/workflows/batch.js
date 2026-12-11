@@ -62,6 +62,9 @@ const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait
 const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
 const GATE_TRIES = 8 // gate waits of BATCH_GATE_WAIT_S (480 s by default) each: about an hour of gate
 const FIX_ROUNDS = 3 // rounds of fixing one failure: the next time it fails, the batch stops
+// Waves of triage a round takes at most (each max + 2 issues): when questions and blockers keep a round from filling,
+// the rest of the order waits for a later round, which triages it then, rather than one round triaging the whole scope.
+const TRIAGE_WAVES = 2
 
 // Every step's prompt opens with a [batch-step ...] tag, which the plugin's hooks/batch-step.sh reads to place the
 // step's card on the panel and the telemetry board (the runbook's Board). Each step runs as one of the plugin's role
@@ -493,10 +496,16 @@ Decisions: ${JSON.stringify(choices)}`,
 // Choose, in build order: no question open, its in-batch blockers chosen, at most one migration. The rest wait. An issue
 // sharing a file with one chosen before it builds after it (after), from the integration tip that holds its change:
 // built side by side, edits to a hub file often conflict at the merge, and a later round costs its own triage, review,
-// gate and CI. Lockfiles aren't shared files: a merge regenerates them.
+// gate and CI. Lockfiles aren't shared files: a merge regenerates them. Nor is a path the project calls generated
+// (BATCH_GENERATED, matched ignoring case): it is regenerated from both sides' sources, never merged by hand.
 // admitMore adds to a pick and never takes back what it holds, so an issue answered while the round builds (lateJoin)
 // joins without moving one already building.
 const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/
+let GENERATED = null
+if (conf.generated) {
+  try { GENERATED = new RegExp(conf.generated, 'i') } catch (e) { log(`BATCH_GENERATED (${conf.generated}) isn't a pattern this script reads, so every path counts as shared: ${e.message}`) }
+}
+const unshared = (f) => LOCKFILE.test(f) || (GENERATED !== null && GENERATED.test(f))
 const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: 0 })
 const admitMore = (p) => {
   const added = [], dropped = []
@@ -512,7 +521,7 @@ const admitMore = (p) => {
     if (missing.length) { dropped.push({ number: n, why: `waits on ${missing.map((b) => '#' + b).join(', ')}, not in this round` }); continue }
     if (p.chosen.length >= MAX) { dropped.push({ number: n, why: 'round full' }); continue }
     if (t.migration && p.migrations >= 1) { dropped.push({ number: n, why: 'second migration' }); continue }
-    const shared = t.files.filter((f) => !LOCKFILE.test(f))
+    const shared = t.files.filter((f) => !unshared(f))
     const after = [...new Set(shared.flatMap((f) => p.fileOwners[f] || []))].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
     shared.forEach((f) => { (p.fileOwners[f] = p.fileOwners[f] || []).push(n) })
     if (t.migration) p.migrations++
@@ -524,15 +533,18 @@ const admitMore = (p) => {
 const choose = () => { const p = freshPick(); const { dropped } = admitMore(p); return { p, chosen: p.chosen, dropped } }
 
 // Triage goes on down the order, a round's worth at a time, until the round is at least half full: questions and
-// overlaps can empty a first helping.
+// overlaps can empty a first helping. At most TRIAGE_WAVES waves: what is left untriaged is still in the run's scope,
+// and a later round (batch-next) triages it then.
 let picked = { p: freshPick(), chosen: [], dropped: [] }
-for (let at = 0; at < sel.order.length && picked.chosen.length < Math.ceil(MAX / 2);) {
+let at = 0
+for (let waves = 0; at < sel.order.length && picked.chosen.length < Math.ceil(MAX / 2) && waves < TRIAGE_WAVES; waves++) {
   const wave = sel.order.slice(at, at + MAX + 2)
   at += wave.length
   const got = await parallel(wave.map((c) => () => triageOne(c)))
   issues.push(...got.map((s, i) => s || { c: wave[i], t: null, d: null, open: [], split: false }))
   picked = choose()
 }
+if (at < sel.order.length && picked.chosen.length < Math.ceil(MAX / 2)) log(`triage stopped after ${TRIAGE_WAVES} waves with the round under half full: ${sel.order.length - at} in the order left untriaged, for a later round to go on from`)
 const pick = picked.p
 const chosen = pick.chosen // grows as answered issues join (lateJoin); what is in it stays
 const dropped = [...picked.dropped]
@@ -629,7 +641,7 @@ Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files
         { json: MERGED, exits: [0, 3], retry: false })
       if (!first || !first.conflict) return first
       return step(`${ctx()}
-Section: Resolve. Merge ${leaf} into ${setup.branch} (worktree ${setup.worktree}) with --no-ff and the subject "GH #${n}: ${t.title}", resolving the conflict, rerun both sides' directly affected tests, push, then run batch-leaf clear ${A.batch} ${n} --into ${setup.branch}. Abort and return merged false if it can't be resolved.`,
+Section: Resolve. Merge ${leaf} into ${setup.branch} (worktree ${setup.worktree}) with --no-ff and the subject "GH #${n}: ${t.title}", resolving the conflict (a generated file, a lockfile${conf.generated ? ` or a path matching ${JSON.stringify(conf.generated)}` : ''}, is regenerated with the project's own generator once both sides' sources are resolved, never merged by hand), rerun both sides' directly affected tests, push, then run batch-leaf clear ${A.batch} ${n} --into ${setup.branch}. Abort and return merged false if it can't be resolved.`,
         { agentType: 'batch-builder', label: `resolve #${n}`, phase: 'Build', schema: RESOLVE })
     })
     merged = !!(m && m.merged)
@@ -799,29 +811,29 @@ const reviewClean = async () => {
     }
     const stop = giveUp('review', open.map((f) => f.file))
     if (stop) return { ok: false, why: stop }
-    const byIssue = {}
-    open.forEach((f) => { (byIssue[f.issue] = byIssue[f.issue] || []).push(f) })
+    // One fixer for the round: every open finding, each with its issue, one commit per issue, one push. They share one
+    // worktree, so fixers per issue could only run in turn, each loading the project again.
     const left = []
-    for (const n of Object.keys(byIssue)) {
-      const mine = byIssue[n]
-      const fix = await step(`${ctx()}
-Section: Fix. On ${setup.branch} (worktree ${setup.worktree}), fix these confirmed findings for issue #${n}, run the directly affected tests, commit as "GH #${n}: review fixes" and push.
-Findings: ${JSON.stringify(mine.map(({ id, file, line, finding, why }) => ({ id, file, line, finding, why })))}`,
-        { agentType: 'batch-builder', label: `fix #${n}`, phase: 'Fix', schema: FIX })
-      if (!fix) { left.push(...mine); continue }
+    const fix = await step(`${ctx()}
+Section: Fix. On ${setup.branch} (worktree ${setup.worktree}), fix these confirmed findings, each for the issue it names, run the directly affected tests, commit each issue's fixes as "GH #<n>: review fixes" (one commit per issue you changed) and push once.
+Findings: ${JSON.stringify(open.map(({ id, file, line, issue, finding, why }) => ({ id, issue, file, line, finding, why })))}`,
+      { agentType: 'batch-builder', label: `fix r${round}`, phase: 'Fix', schema: FIX })
+    if (!fix) left.push(...open)
+    else {
       // The fixer may call findings wrong: one refuter decides them all.
-      const asked = fix.not_fixed.map((nf) => ({ nf, f: mine.find((x) => x.id === nf.id) }))
-      asked.filter((a) => !a.f).forEach(({ nf }) => left.push({ id: nf.id, file: `#${n}`, line: 0, issue: Number(n), finding: nf.why, why: 'left unfixed' }))
+      const asked = fix.not_fixed.map((nf) => ({ nf, f: open.find((x) => x.id === nf.id) }))
+      asked.filter((a) => !a.f).forEach(({ nf }) => left.push({ id: nf.id, file: 'a finding the fixer named by an unknown id', line: 0, issue: 0, finding: nf.why, why: 'left unfixed' }))
       const known = asked.filter((a) => a.f)
-      if (!known.length) continue
-      const v = await step(`${ctx()}
+      if (known.length) {
+        const v = await step(`${ctx()}
 Section: Refute. The fixer says these confirmed findings on ${setup.branch} at ${reviewedHead} are wrong: for each, is the fixer right? refuted is true only if so; when unsure, false. One verdict per finding, by its id. ${readAt(reviewedHead)}
-Disputes: ${JSON.stringify(known.map(({ f, nf }) => ({ id: f.id, file: f.file, line: f.line, finding: f.finding, why: f.why, fixer: nf.why })))}`,
-        { agentType: 'batch-reader', label: `refute dispute #${n} r${round}`, phase: 'Fix', schema: VERDICTS, effort: 'medium' })
-      const won = refutedIds(v, known.map((a) => a.f))
-      for (const { f, nf } of known) {
-        if (won.has(f.id)) disputed.push(f)
-        else left.push({ ...f, why: `${f.why} A fixer disputed it and was overruled: ${nf.why}` })
+Disputes: ${JSON.stringify(known.map(({ f, nf }) => ({ id: f.id, issue: f.issue, file: f.file, line: f.line, finding: f.finding, why: f.why, fixer: nf.why })))}`,
+          { agentType: 'batch-reader', label: `refute dispute r${round}`, phase: 'Fix', schema: VERDICTS, effort: 'medium' })
+        const won = refutedIds(v, known.map((a) => a.f))
+        for (const { f, nf } of known) {
+          if (won.has(f.id)) disputed.push(f)
+          else left.push({ ...f, why: `${f.why} A fixer disputed it and was overruled: ${nf.why}` })
+        }
       }
     }
     open = left
