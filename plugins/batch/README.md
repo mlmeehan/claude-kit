@@ -4,7 +4,7 @@ A Claude Code workflow that works through a set of GitHub issues in rounds. Each
 
 1. triages up to 10 issues, putting the questions only the owner can answer on a local panel;
 2. builds each issue test-first in its own worktree, blockers first, and merges it into an integration branch;
-3. reviews the whole branch through two lenses, verifies each finding, and fixes what holds;
+3. once every issue has merged, reviews the whole branch through two lenses (spec and standards), each reading all of it, verifies each finding, and fixes what holds;
 4. runs the project's gate, opens one draft PR, and fixes CI until it is green;
 5. lands a clean batch, or leaves the PR as a draft and reports why.
 
@@ -36,7 +36,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
   - `batch:batch-builder` edits: builds, resolves merge conflicts and fixes findings;
   - `batch:batch-gater` resolves a conflict with `main`, and repairs a failure of the gate, CI, the PR or a land;
   - `batch:batch-runner` writes the PR (the verdict on it is `batch-panel round`'s, worded by the script);
-  - `batch:batch-command` (haiku, Bash only) runs each step that is only a command, such as `batch-slices`, which splits the branch's changes for the review, or `batch-gate`, which runs the gate, and relays what it printed.
+  - `batch:batch-command` (haiku, Bash only) runs each step that is only a command, such as `batch-slices`, which reads what the review covers, or `batch-gate`, which runs the gate, and relays what it printed.
 - **Three hooks:**
   - `hooks/batch-guard.sh` refuses a role the commands its steps never run, such as a reader's commit or a builder's PR, and lets the command role run nothing but one plain `batch-*` command. Every role is refused a merge or a ready, a push to the default branch, a PR's base changed, a write into a `.claude` folder or the settings, and the App's token.
   - `hooks/batch-files.sh` refuses the Edit and Write tools a `.claude` folder (but a build worktree's own), the settings file and the state folder.

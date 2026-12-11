@@ -6,7 +6,7 @@ export const meta = {
     { title: 'Select', detail: 'settings and the Jev check, then the batch id; named issues and the graph they reach, else the queue by priority' },
     { title: 'Triage', detail: 'brief, Jev triage set, Decider plus Jev decision set; questions go to the panel, and an issue too large is split' },
     { title: 'Build', detail: 'blockers first, capacity-gated; implement, test, self-review, merge to integration, clean up; issues answered meanwhile join' },
-    { title: 'Review', detail: 'whole-branch slices covering every changed path, two lenses, refute plus Jev finding set' },
+    { title: 'Review', detail: 'the whole branch once all its issues merged, by two lenses that each read all of it: spec and standards; refute plus Jev finding set' },
     { title: 'Fix', detail: 'confirmed findings, one issue at a time, reviewed again until none is left' },
     { title: 'Gate', detail: 'batch-gate runs the full gate and suite at the reviewed head; a failure is repaired, reviewed and gated again until it passes' },
     { title: 'Ship', detail: 'draft PR, CI fixed until green, then the merge (land on) or the verdict for the owner' },
@@ -57,7 +57,7 @@ const RB = "your section of the batch runbook (run batch-runbook '<section>', wi
 // The owner's paths (BATCH_OWNER_PATHS: a batch touching one passes, stays a draft and waits on the owner) are
 // batch-land's alone to match, against the PR's files on GitHub: batch-land --owner before the PR passes without a
 // land, and batch-land itself, first of all it checks, when it lands.
-const MAX_FINDINGS = 8 // per lens and slice; more escalates
+const MAX_FINDINGS = 20 // per lens and round; a lens at it reads the branch again next round
 const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait)
 const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
 const GATE_TRIES = 8 // gate waits of BATCH_GATE_WAIT_S (480 s by default) each: about an hour of gate
@@ -133,7 +133,8 @@ const SYNC = S({ ok: BOOL, head: STR, why: STR }) // batch-branch sync's JSON
 // changed, and crc, the --sum of {head, slices} as printed, which the Review step checks against what was relayed.
 const SLICES = S({ head: STR, slices: ARR(S({ id: STR, paths: ARR(STR), issues: ARR(INT), lines: INT })), changed: INT, crc: STR })
 const FINDINGS = S({ findings: ARR(S({ file: STR, line: INT, issue: INT, finding: STR, why: STR })) })
-const VERDICT = S({ refuted: BOOL, why: STR })
+// A refuter's answer: one verdict per finding it was given, by id. A finding it gives none for is not refuted.
+const VERDICTS = S({ verdicts: ARR(S({ id: STR, refuted: BOOL, why: STR })) })
 const JEVF = S({ answers: { type: 'object' }, route: S({ keep: { type: 'string', enum: ['yes', 'no', 'unsettled'] }, kind: STR }) })
 const FIX = S({ fixed: ARR(STR), not_fixed: ARR(S({ id: STR, why: STR })) })
 // batch-gate --into's JSON: the run at head (the sha it was given) pass, fail, pending (still running) or refused (why),
@@ -672,24 +673,32 @@ const issuesById = Object.fromEntries(chosen.map((c) => [c.number, c]))
 const readAt = (sha) => `Read the code at ${sha} only: git show ${sha}:<path> for a file, git grep <pattern> ${sha} to search, and diff or log ranges that end at ${sha}; never the worktree's files, a branch name, HEAD or the session's checkout, which may hold another commit.`
 const jevDropped = []
 
-const verify = async (f, tag, sha) => {
-  const refute = (label, extra) => step(`${ctx()}
-Section: Refute. Try to refute this finding on ${setup.branch} at ${sha}${extra}; default to refuted=true when unsure. ${readAt(sha)}
-Finding: ${JSON.stringify(f)}`, { agentType: 'batch-reader', label, phase: 'Review', schema: VERDICT, effort: 'medium' })
-  const [r1, j] = await Promise.all([
-    refute(`refute ${tag}`, ''),
-    JEV ? command(`jev ${tag}`, 'Review', `batch-jev --set finding --state-b64 ${b64({ finding: { text: f.finding, file: f.file, line: f.line }, issue: { title: issuesById[f.issue] ? issuesById[f.issue].title : '' } })}`,
-      { json: JEVF, retry: false, note: `Finding: ${JSON.stringify(f)}` }).then((v) => v && { keep: v.route.keep, kind: v.route.kind, raw: v.answers }) : null,
+// verifyAll: the round's findings, each tagged with its id, checked together. One refuter reads them all; a second, also
+// one agent, reads again only those the first refuted; Jev routes each. Refuting is one job, so one agent does it for the
+// whole round, never one per finding.
+const refuteAll = (fs, label, sha, extra) => step(`${ctx()}
+Section: Refute. Try to refute each of these findings on ${setup.branch} at ${sha}${extra}; one verdict per finding, by its id; default to refuted=true when unsure. ${readAt(sha)}
+Findings: ${JSON.stringify(fs.map(({ id, file, line, issue, finding, why }) => ({ id, file, line, issue, finding, why })))}`, { agentType: 'batch-reader', label, phase: 'Review', schema: VERDICTS, effort: 'medium' })
+// refutedIds: the ids an answer refuted, of those asked; a dead refuter refutes nothing.
+const refutedIds = (v, fs) => new Set(v ? v.verdicts.filter((x) => x.refuted && fs.some((f) => f.id === x.id)).map((x) => x.id) : [])
+const verifyAll = async (fs, rtag, sha) => {
+  if (!fs.length) return []
+  const [v1, js] = await Promise.all([
+    refuteAll(fs, `refute ${rtag}`, sha, ''),
+    Promise.all(fs.map((f) => JEV ? command(`jev ${f.id}`, 'Review', `batch-jev --set finding --state-b64 ${b64({ finding: { text: f.finding, file: f.file, line: f.line }, issue: { title: issuesById[f.issue] ? issuesById[f.issue].title : '' } })}`,
+      { json: JEVF, retry: false, note: `Finding: ${JSON.stringify(f)}` }).then((v) => v && { keep: v.route.keep, kind: v.route.kind, raw: v.answers }) : null)),
   ])
-  // A dead refuter refutes nothing: the finding stands. The second refuter runs only when the first refuted.
-  let real = !r1 || !r1.refuted
-  if (!real) {
-    const r2 = await refute(`refute2 ${tag}`, '; read the code at the line yourself')
-    real = !r2 || !r2.refuted
-  }
-  const keep = j ? j.keep : 'unsettled'
-  if (real && keep === 'no') jevDropped.push(f)
-  return { ...f, id: tag, confirmed: real && keep !== 'no', jev: j }
+  // A finding stands when either refuter fails to refute it; the second runs only over what the first refuted.
+  const once = refutedIds(v1, fs)
+  const asked = fs.filter((f) => once.has(f.id))
+  const twice2 = asked.length ? refutedIds(await refuteAll(asked, `refute2 ${rtag}`, sha, '; read the code at each line yourself'), asked) : new Set()
+  return fs.map((f, i) => {
+    const real = !twice2.has(f.id)
+    const j = js[i]
+    const keep = j ? j.keep : 'unsettled'
+    if (real && keep === 'no') jevDropped.push(f)
+    return { ...f, confirmed: real && keep !== 'no', jev: j }
+  })
 }
 
 // Reviewed again until nothing is found, then gated and through CI the same way.
@@ -704,7 +713,7 @@ const totals = { rounds: 0, found: 0, confirmed: 0 }
 const disputed = [] // findings a fixer disputed and a refuter then refuted
 let reviewedHead = null // the tip the last review read
 let round = 0
-let redo = [] // slices whose lens found more than it may report: read again in full
+let redo = false // a lens found more than it may report: the next round reads the whole branch again
 // moved: origin's head moved past the reviewed one, by a push no step of this run made (batch-land held the PR for it,
 // or CI ran at another head). The next review first brings the worktree to origin's tip, a fast-forward or a stop, and
 // reads exactly the sha that sync returns.
@@ -712,7 +721,8 @@ let moved = false
 // headless: an ok answer with a head that isn't a full sha is a dead step.
 const headless = (v) => (v && v.ok && !SHA_RE.test(v.head) ? null : v)
 
-// reviewOnce: one round over what the branch changed since the last one, every slice through both lenses. Returns the
+// reviewOnce: one round over what the branch changed since the last one, read whole by each lens: the lenses do
+// different jobs, never different parts of the change (the builder already reviewed its own issue's diff). Returns the
 // confirmed findings and the tip it read, { confirmed, head }, or { why } when the review couldn't be done.
 const reviewOnce = async () => {
   round++
@@ -739,24 +749,28 @@ const reviewOnce = async () => {
   const at = scope.head
   const since = reviewedHead
   // No slices: the round has nothing to read (a merge of main that resolved cleanly adds nothing), so no lens starts, and
-  // the round is clean at its head. A slice read again in full (redo) still is.
+  // the round is clean at its head, unless a lens hit its limit last round and reads the whole branch again.
+  // batch-slices' slices only scope the round: their paths and issues are joined into one read, which every lens reads whole.
   if (!scope.slices.length) log(`review round ${round}: nothing changed${since ? ` since ${since}` : ` against ${BASE}`}, so no slice to read`)
-  const slices = [...scope.slices.map((x) => ({ ...x, since })), ...redo.map((x) => ({ ...x, id: `${x.id}again` }))]
-  redo = []
+  const join = (xs, extra) => ({ paths: [...new Set(xs.flatMap((x) => x.paths))], issues: [...new Set(xs.flatMap((x) => x.issues))].sort((a, b) => a - b), ...extra })
+  // A lens at its limit last round: the branch against the base, read again in full, which covers what came since.
+  const reads = redo ? [{ paths: null, issues: merged, tag: ' again', since: null }]
+    : scope.slices.length ? [join(scope.slices, { tag: '', since })] : []
+  redo = false
   let dead = false
   const found = await pipeline(
-    slices,
+    reads,
     (x) => parallel(['spec', 'standards'].map((lens) => () => twice(() => step(`${ctx()}
-Section: Review, the ${lens} lens. Review slice ${x.id} of ${setup.branch} at ${at}, ${x.since ? `since ${x.since} (git diff ${x.since}..${at})` : `against ${BASE} (git diff ${BASE}...${at})`}: paths ${JSON.stringify(x.paths)}; issues ${JSON.stringify(x.issues.map((n) => ({ n, title: issuesById[n] ? issuesById[n].title : '' })))}. Round ${round}. Report at most ${MAX_FINDINGS} findings, the most severe first. ${readAt(at)}`,
-      { agentType: 'batch-reader', label: `${lens} ${x.id} r${round}`, phase: ph, schema: FINDINGS })))),
-    (rs, x) => {
+Section: Review, the ${lens} lens. Review ${setup.branch} at ${at}, the whole of it, ${x.since ? `since ${x.since} (git diff ${x.since}..${at})` : `against ${BASE} (git diff ${BASE}...${at})`}${x.paths ? `: paths ${JSON.stringify(x.paths)}` : ''}; issues ${JSON.stringify(x.issues.map((n) => ({ n, title: issuesById[n] ? issuesById[n].title : '' })))}. Round ${round}. Report at most ${MAX_FINDINGS} findings, the most severe first. ${readAt(at)}`,
+      { agentType: 'batch-reader', label: `${lens}${x.tag} r${round}`, phase: ph, schema: FINDINGS })))),
+    (rs) => {
       if (!rs || rs.some((r) => !r)) { dead = true; return [] }
-      if (rs.some((r) => r.findings.length >= MAX_FINDINGS)) redo.push(x)
+      if (rs.some((r) => r.findings.length >= MAX_FINDINGS)) redo = true
       // One verification per distinct finding: the same text at the same line from both lenses counts once.
       const all = rs.flatMap((r) => r.findings.slice(0, MAX_FINDINGS))
       return [...new Map(all.map((f) => [`${f.file}:${f.line}:${f.finding.trim().toLowerCase()}`, f])).values()]
     },
-    (fs, x) => parallel(fs.map((f, i) => () => verify(f, `${x.id}.${i} r${round}`, at))),
+    (fs, x) => verifyAll(fs.map((f, i) => ({ ...f, id: `${x.tag ? 'again.' : ''}${i} r${round}` })), `${x.tag ? 'again ' : ''}r${round}`, at),
   )
   if (dead || found.some((x) => !x)) return { why: `review round ${round} lost a reviewer twice, so part of the branch is unreviewed` }
   const all = found.flat().filter(Boolean)
@@ -778,8 +792,8 @@ const reviewClean = async () => {
     reviewedHead = r.head
     open = [...open, ...r.confirmed]
     if (!open.length) {
-      if (!redo.length) return { ok: true, why: '' }
-      const stop = giveUp('review', redo.map((x) => `slice ${x.id}`))
+      if (!redo) return { ok: true, why: '' }
+      const stop = giveUp('review', ['the findings limit'])
       if (stop) return { ok: false, why: stop }
       continue
     }
@@ -795,15 +809,18 @@ Section: Fix. On ${setup.branch} (worktree ${setup.worktree}), fix these confirm
 Findings: ${JSON.stringify(mine.map(({ id, file, line, finding, why }) => ({ id, file, line, finding, why })))}`,
         { agentType: 'batch-builder', label: `fix #${n}`, phase: 'Fix', schema: FIX })
       if (!fix) { left.push(...mine); continue }
-      // The fixer may call a finding wrong: a refuter decides.
-      for (const nf of fix.not_fixed) {
-        const f = mine.find((x) => x.id === nf.id)
-        if (!f) { left.push({ id: nf.id, file: `#${n}`, line: 0, issue: Number(n), finding: nf.why, why: 'left unfixed' }); continue }
-        const v = await step(`${ctx()}
-Section: Refute. The fixer says this confirmed finding on ${setup.branch} at ${reviewedHead} is wrong: is the fixer right? refuted is true only if so; when unsure, false. ${readAt(reviewedHead)}
-Finding: ${JSON.stringify({ file: f.file, line: f.line, finding: f.finding, why: f.why })}
-The fixer: ${nf.why}`, { agentType: 'batch-reader', label: `refute dispute ${f.id}`, phase: 'Fix', schema: VERDICT, effort: 'medium' })
-        if (v && v.refuted) disputed.push(f)
+      // The fixer may call findings wrong: one refuter decides them all.
+      const asked = fix.not_fixed.map((nf) => ({ nf, f: mine.find((x) => x.id === nf.id) }))
+      asked.filter((a) => !a.f).forEach(({ nf }) => left.push({ id: nf.id, file: `#${n}`, line: 0, issue: Number(n), finding: nf.why, why: 'left unfixed' }))
+      const known = asked.filter((a) => a.f)
+      if (!known.length) continue
+      const v = await step(`${ctx()}
+Section: Refute. The fixer says these confirmed findings on ${setup.branch} at ${reviewedHead} are wrong: for each, is the fixer right? refuted is true only if so; when unsure, false. One verdict per finding, by its id. ${readAt(reviewedHead)}
+Disputes: ${JSON.stringify(known.map(({ f, nf }) => ({ id: f.id, file: f.file, line: f.line, finding: f.finding, why: f.why, fixer: nf.why })))}`,
+        { agentType: 'batch-reader', label: `refute dispute #${n} r${round}`, phase: 'Fix', schema: VERDICTS, effort: 'medium' })
+      const won = refutedIds(v, known.map((a) => a.f))
+      for (const { f, nf } of known) {
+        if (won.has(f.id)) disputed.push(f)
         else left.push({ ...f, why: `${f.why} A fixer disputed it and was overruled: ${nf.why}` })
       }
     }
