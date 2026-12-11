@@ -4,7 +4,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 failed=()
 node "$here/workflow.cjs" || failed+=(workflow.cjs)
-for t in guard files step capacity id leaf panel parents scope land gate settings jev branch merge ledger main ci split slices pr; do
+for t in guard files step capacity id leaf panel parents scope land gate settings jev branch merge ledger main ci split slices pr tally; do
     "$here/$t.sh" || failed+=("$t.sh")
 done
 ((${#failed[@]} == 0)) || { echo "batch tests: failed: ${failed[*]}"; exit 1; }

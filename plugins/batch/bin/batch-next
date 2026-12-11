@@ -12,7 +12,8 @@ Prints one JSON object:
 starts from origin/main; when nothing there can build, from the oldest open batch PR that passed (labeled
 BATCH_PASSED_LABEL: it waits on the owner) and that a waiting issue needs. Whether a skipped issue waits or is out
 for the run is its `kind`, never its words; a kind it doesn't know exits 1. Closes a parent whose sub-issues are all
-closed (batch-parents). Exits 0, 2 on usage, 1
+closed (batch-parents). First it sends the telemetry records of every finished round not sent yet (batch-tally
+--pending --send); a failure there is only a warning. Exits 0, 2 on usage, 1
 when GitHub can't be read (with --wait, it tries again).
 """
 import argparse
@@ -95,6 +96,20 @@ def stamp():
         return 0
 
 
+def tally():
+    """Sends the telemetry records of every finished round not sent yet (batch-tally --pending --send): its own
+    failure is a warning, never the run's."""
+    try:
+        r = subprocess.run([str(HERE / "batch-tally"), "--pending", "--send"], capture_output=True, text=True, timeout=120)
+        sent = [x["batch"] for x in json.loads(r.stdout or "[]") if x.get("sent") is True] if r.returncode == 0 else []
+        if r.returncode != 0 or r.stderr.strip():
+            sys.stderr.write(f"next: batch-tally: {(r.stderr.strip() or f'exit {r.returncode}').splitlines()[-1]}\n")
+        if sent:
+            sys.stderr.write(f"next: sent the telemetry records of {', '.join(sent)}\n")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        sys.stderr.write(f"next: batch-tally didn't run ({e}); its records wait for the next round\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wait", action="store_true")
@@ -109,6 +124,7 @@ def main():
         sys.exit(2)
     # A round picks its own id and base.
     args = {k: v for k, v in args.items() if k not in ("batch", "base")}
+    tally()
     while True:
         before = stamp()
         try:
