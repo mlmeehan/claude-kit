@@ -331,7 +331,8 @@ function fakes(o) {
       // o.long: each finding's file and text far past what a round record carries.
       if (o.many) return { findings: Array.from({ length: o.many }, (_, i) => ({ file: o.long ? 'src/' + 'x'.repeat(300) : 'f1', line: i, issue: 1, finding: (o.long ? 'y'.repeat(400) : 'bug ') + i, why: '' })) }
       const text = o.twoOnLine && l.startsWith('standards') ? 'tenant_id unbound' : o.quote ? "it's a bug" : 'bug'
-      return { findings: [{ file: 'f1', line: 1, issue: 1, finding: text, why: '' }] }
+      // o.twoIssues: a second finding, for issue 2, beside issue 1's.
+      return { findings: [{ file: 'f1', line: 1, issue: 1, finding: text, why: '' }, ...(o.twoIssues ? [{ file: 'f2', line: 2, issue: 2, finding: 'bug 2', why: '' }] : [])] }
     }
     // A refuter is one agent for all it is given: it answers each finding, or dispute, by the id on its prompt's last line.
     if (l.startsWith('refute')) {
@@ -603,6 +604,13 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('each after what it shares a file with', calls.indexOf('build #3') > calls.indexOf('merge #1') && calls.indexOf('build #5') > calls.indexOf('merge #3'))
   check('and told so', /Shares files with #1, merged into 1-batch-x/.test(prompts['build #3']) && /Shares files with #3,/.test(prompts['build #5']))
   check('a lockfile shares nothing', !/Shares files/.test(prompts['build #2']))
+  // A generated path (BATCH_GENERATED, ignoring case) shares nothing either: issues sharing only one build side by side.
+  ;({ r, calls, prompts } = await run({ par: 4, slow: { 1: 30 }, asks: [], order: [1, 2, 3], settings: { generated: '^openapi/.*\\.json$|^web/src/api/types\\.d\\.ts$' },
+    files: { 1: ['OpenAPI/api.json', 'web/src/api/types.d.ts', 'a'], 2: ['openapi/api.json', 'b'], 3: ['openapi/api.json', 'a'] } }, { parallel: 4 }))
+  check('issues sharing only a generated path build side by side', JSON.stringify(r.merged) === '[1,2,3]' && calls.indexOf('build #2') < calls.indexOf('merge #1') && !/Shares files/.test(prompts['build #2']))
+  check('one sharing a path that is not generated still builds after', calls.indexOf('build #3') > calls.indexOf('merge #1') && /Shares files with #1,/.test(prompts['build #3']))
+  ;({ r, calls, prompts } = await run({ par: 4, slow: { 1: 30 }, asks: [], order: [1, 2], settings: { generated: '(' }, files: { 1: ['openapi/x.json'], 2: ['openapi/x.json'] } }, { parallel: 4 }))
+  check("a generated pattern the script can't read counts every path as shared", calls.indexOf('build #2') > calls.indexOf('merge #1'))
   ;({ r, calls } = await run({ asks: [], order: [1, 5], blocked: { 5: [1] }, stuck: 1, files: { 1: ['x'], 5: ['x'] } }))
   check('a blocker that shares a file still sticks what it blocks', r.stuck.some((s) => s.number === 5 && /blocker #1/.test(s.why)) && !calls.includes('build #5'))
 
@@ -646,8 +654,13 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ ...boss, order: [2] }))
   check('a round with only questions goes on to what comes next', r.outcome === 'nothing' && calls.includes('round') && /batch-next/.test(r.next))
   const many = Array.from({ length: 40 }, (_, i) => i + 10)
-  ;({ r, calls } = await run({ ...boss, order: many, asks: many.slice(0, 20) }))
-  check('triage goes on until the round is half full', calls.filter((c) => c.startsWith('triage')).length === 36 && r.merged.length === 10)
+  ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many.slice(0, 20) }))
+  check('triage goes on down the order, but for at most two waves', calls.filter((c) => c.startsWith('triage')).length === 24 && r.merged.length === 4
+    && logs.includes('triage stopped after 2 waves with the round under half full: 16 in the order left untriaged, for a later round to go on from'))
+  ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many }))
+  check('  every issue waiting on a question still stops triage after two waves', calls.filter((c) => c.startsWith('triage')).length === 24 && r.outcome === 'nothing' && logs.some((l) => /left untriaged/.test(l)))
+  ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many.slice(0, 8) }))
+  check('  a round half full by its second wave logs no cap', calls.filter((c) => c.startsWith('triage')).length === 24 && !logs.some((l) => /left untriaged/.test(l)))
   ;({ r, calls } = await run({ order: many, asks: [] }))
   check('and no further', calls.filter((c) => c.startsWith('triage')).length === 12 && r.merged.length === 10 && r.dropped.filter((d) => d.why === 'round full').length === 2)
   ;({ r } = await run({ triageOnce: 1 }))
@@ -710,7 +723,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // Review fails closed.
   ;({ r, calls } = await run({ findings: true }))
   check('both lenses finding one problem verify it once', r.review.found === 1)
-  check('a confirmed finding is fixed and re-reviewed', calls.includes('fix #1') && calls.includes('slices r2'))
+  check('a confirmed finding is fixed and re-reviewed', calls.includes('fix r1') && calls.includes('slices r2'))
   check('clean after the fix round', r.outcome === 'merged')
   check('the second refuter runs only when the first refutes', !calls.some((c) => c.startsWith('refute2')))
   // Readers read the commit the round reviews, by the sha the slicer returned, never a branch, HEAD, the worktree or the
@@ -722,7 +735,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     check(`${l} reads the sha the slicer returned, and nothing else`, prompts[l] && prompts[l].includes(`Read the code at ${H(1)} only: git show ${H(1)}:<path>`) && /never the worktree's files, a branch name, HEAD or the session's checkout/.test(prompts[l]))
   }
   check('round 1 diffs the base against that sha', prompts['spec r1'].includes(`at ${H(1)}, the whole of it, against origin/main (git diff origin/main...${H(1)})`))
-  check('round 2 diffs the last reviewed head against its own', prompts['spec r2'].includes(`at ${H(2)}, the whole of it, since ${H(1)} (git diff ${H(1)}..${H(2)})`) && prompts['refute dispute #1 r1'] === undefined)
+  check('round 2 diffs the last reviewed head against its own', prompts['spec r2'].includes(`at ${H(2)}, the whole of it, since ${H(1)} (git diff ${H(1)}..${H(2)})`) && prompts['refute dispute r1'] === undefined)
   // The Jev finding step gets one plain command, built here, with the state as one base64 argument.
   ;({ prompts } = await run({ findings: true, quote: true }))
   const jp = prompts['jev 0 r1'] || ''
@@ -731,14 +744,14 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r } = await run({ findings: true, twoOnLine: true }))
   check('two different findings on one line are both verified', r.review.found === 2)
   ;({ r, calls } = await run({ findings: true, findRounds: 3 }))
-  check('findings are fixed round after round until none is left', r.outcome === 'merged' && r.review.rounds === 4 && calls.filter((c) => c === 'fix #1').length === 3 && calls.filter((c) => c === 'gate').length === 1)
+  check('findings are fixed round after round until none is left', r.outcome === 'merged' && r.review.rounds === 4 && calls.filter((c) => /^fix r\d+$/.test(c)).length === 3 && calls.filter((c) => c === 'gate').length === 1)
   ;({ r, calls } = await run({ findings: true, sticky: true }))
-  check('one that never clears stops after three rounds of fixing, a draft', r.outcome === 'escalated' && r.draft && has(r, /f1 still failed after 3 rounds/) && calls.filter((c) => c === 'fix #1').length === 3)
+  check('one that never clears stops after three rounds of fixing, a draft', r.outcome === 'escalated' && r.draft && has(r, /f1 still failed after 3 rounds/) && calls.filter((c) => /^fix r\d+$/.test(c)).length === 3)
   check('the draft PR still opens, with no gate, CI or merge', calls.includes('pr') && !calls.includes('gate') && !calls.includes('ci') && !calls.includes('ready') && !calls.includes('land'))
   ;({ r, calls } = await run({ findings: true, disputes: true, fixerRight: true }))
   check('a disputed finding the refuter drops no longer holds the batch, and is reported', r.outcome === 'merged' && r.review.disputed === 1)
   ;({ r, calls } = await run({ findings: true, disputes: true }))
-  check('one the refuter upholds goes back to be fixed, then stops', r.outcome === 'escalated' && calls.filter((c) => c === 'fix #1').length === 3)
+  check('one the refuter upholds goes back to be fixed, then stops', r.outcome === 'escalated' && calls.filter((c) => /^fix r\d+$/.test(c)).length === 3)
   ;({ r, prompts } = await run({ findings: true, jevKeep: 'no' }))
   check('a finding Jev calls a nit is not confirmed, and is reported though the PR merged', r.review.confirmed === 0 && r.review.jev_dropped === 1 && r.outcome === 'merged' && /\*\*Findings only Jev dropped\*\*\n- /.test(commentOf(prompts.round)))
   ;({ r, calls } = await run({ findings: true, refuted: true }))
@@ -752,7 +765,17 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   {
     const { calls, refuterAsked } = await run({ findings: true, many: 3, disputes: true, fixerRight: true })
     const d = refuterAsked.filter(([l]) => l.startsWith('refute dispute'))
-    check("a fixer's disputes go to one refuter together", d.length >= 1 && d[0][0] === 'refute dispute #1 r1' && d[0][1].length === 3 && count2(calls, 'refute dispute #1 r1') === 1)
+    check("a fixer's disputes go to one refuter together", d.length >= 1 && d[0][0] === 'refute dispute r1' && d[0][1].length === 3 && count2(calls, 'refute dispute r1') === 1)
+  }
+  // One fixer per round, whatever issues its findings are for; its disputes go to one refuter.
+  {
+    const { r, calls, prompts, refuterAsked } = await run({ findings: true, twoIssues: true, disputes: true, fixerRight: true })
+    const fixes = calls.filter((c) => /^fix /.test(c))
+    const fp = JSON.parse(prompts['fix r1'].split('Findings: ')[1])
+    const d = refuterAsked.filter(([l]) => l.startsWith('refute dispute'))
+    check("one round's findings for two issues go to one fixer, and its disputes to one refuter", r.outcome === 'merged' && JSON.stringify(fixes) === '["fix r1"]'
+      && JSON.stringify(fp.map((f) => f.issue).sort()) === '[1,2]' && /one commit per issue you changed/.test(prompts['fix r1'])
+      && JSON.stringify(d) === JSON.stringify([['refute dispute r1', fp.map((f) => f.id)]]) && r.review.disputed === 2)
   }
   ;({ r } = await run({ findings: true, refuterDies: true, refuted: true }))
   check('a dead refuter refutes nothing', r.review.confirmed === 1)
@@ -791,7 +814,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls, prompts } = await run({ findings: true, many: 20 }))
   check('a lens at its findings limit reads the whole branch again next round, against the base, in place of what came since', r.outcome === 'merged' && calls.includes('spec again r2') && calls.includes('standards again r2') && !calls.includes('spec r2') && prompts['spec again r2'].includes(`, the whole of it, against origin/main (git diff origin/main...${H(2)})`))
   ;({ r, calls } = await run({ findings: true, fixDies: true }))
-  check('a fix step that keeps dying stops', r.outcome === 'escalated' && calls.filter((c) => c === 'fix #1').length === 3)
+  check('a fix step that keeps dying stops', r.outcome === 'escalated' && calls.filter((c) => /^fix r\d+$/.test(c)).length === 3)
   ;({ r, calls } = await run({ findings: true, jevDown: true }))
   check('with Jev down, no Jev step runs and findings still verify', !calls.some((c) => c.startsWith('jev ')) && r.review.confirmed === 1)
 
