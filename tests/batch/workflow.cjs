@@ -153,7 +153,7 @@ const broken = []
 const NOTE = ' Note: the command printed this.'
 
 function fakes(o) {
-  const calls = [], prompts = {}, trace = []
+  const calls = [], prompts = {}, trace = [], refuterAsked = []
   // Each call's label, prompt and the options the script passed (model, effort, schema, agentType).
   const seen = []
   const died = {}
@@ -212,7 +212,7 @@ function fakes(o) {
     seen[seen.length - 1].model = tag[4]
     seen[seen.length - 1].effort = tag[5]
     if (+tag[6] !== (o.par || 2)) throw new Error(`${l}: tag parallel ${tag[6]}`)
-    const n = +(l.split('#')[1] || 0)
+    const n = +((l.match(/#(\d+)/) || [])[1] || 0)
     if (+tag[3] !== n) throw new Error(`${l}: tag issue ${tag[3]}`)
     const blocked = o.blocked || {}
     if (deaths[l] > 0) { deaths[l]--; return null }
@@ -312,7 +312,7 @@ function fakes(o) {
       const first = !died[`slices ${l}`]
       died[`slices ${l}`] = 1
       let slices
-      if (!m[2]) slices = o.noChanges ? [] : [{ id: 's1', paths: ['f1', ...(o.ownerPaths || []), ...(o.slicePaths || [])], issues: [1], lines: 10 }]
+      if (!m[2]) slices = o.noChanges ? [] : [{ id: 's1', paths: ['f1', ...(o.ownerPaths || []), ...(o.slicePaths || [])], issues: [1], lines: 10 }, ...(o.moreSlices ? [{ id: 's2', paths: ['g/'], issues: [2, 1], lines: 1400 }, { id: 's3', paths: ['h1'], issues: [3], lines: 1500 }] : [])]
       else slices = Array.from({ length: k - from }, (_, i) => kinds[from + 1 + i]).some((x) => x !== 'main') ? [{ id: 's1', paths: ['f1', ...(o.latePaths || [])], issues: [1], lines: 5 }] : []
       if (o.countOff && first) slices = []
       const changed = o.countOff && first ? 3 : slices.reduce((n, x) => n + x.paths.length, 0)
@@ -333,9 +333,16 @@ function fakes(o) {
       const text = o.twoOnLine && l.startsWith('standards') ? 'tenant_id unbound' : o.quote ? "it's a bug" : 'bug'
       return { findings: [{ file: 'f1', line: 1, issue: 1, finding: text, why: '' }] }
     }
-    if (l.startsWith('refute dispute')) return { refuted: !!o.fixerRight, why: '' }
-    if (l.startsWith('refute2')) return { refuted: !!o.refuted, why: '' }
-    if (l.startsWith('refute')) return o.refuterDies ? null : { refuted: !!o.refuted, why: '' }
+    // A refuter is one agent for all it is given: it answers each finding, or dispute, by the id on its prompt's last line.
+    if (l.startsWith('refute')) {
+      const ids = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1).replace(/^(Findings|Disputes): /, '')).map((f) => f.id)
+      refuterAsked.push([l, ids])
+      // o.refuteIds: only these ids refuted (by both refuters), in place of o.refuted's all or none.
+      const say = (refuted) => ({ verdicts: ids.map((id) => ({ id, refuted: o.refuteIds && !l.startsWith('refute dispute') ? o.refuteIds.includes(id) : refuted, why: '' })) })
+      if (l.startsWith('refute dispute')) return say(!!o.fixerRight)
+      if (l.startsWith('refute2')) return say(!!o.refuted)
+      return o.refuterDies ? null : say(!!o.refuted)
+    }
     if (l.startsWith('jev')) return J({ answers: { more_than_nit: { noul: 0.9 } }, route: { keep: o.jevKeep || 'yes', kind: 'defect' } })
     if (l.startsWith('fix')) {
       if (o.fixDies) return null
@@ -452,7 +459,7 @@ function fakes(o) {
     for (const s of stages) { try { v = await s(v, it, i) } catch { return null } }
     return v
   }))
-  return { agent, parallel, pipeline, calls, prompts, trace, seen, gates }
+  return { agent, parallel, pipeline, calls, prompts, trace, seen, gates, refuterAsked }
 }
 
 const run = (o, args) => runRaw(o, { batch: '2026-12-05-1', parallel: 2, ...args })
@@ -463,7 +470,7 @@ async function runRaw(o, args) {
   const logs = []
   const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'return (async () => {' + (o.body || body) + '})()')
   const r = await fn(args, f.agent, f.parallel, f.pipeline, () => {}, (m) => logs.push(String(m)))
-  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs, gates: f.gates }
+  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs, gates: f.gates, refuterAsked: f.refuterAsked }
 }
 
 let checks = 0, failures = 0
@@ -711,14 +718,14 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls, prompts } = await run({ findings: true }))
   check('round 1 slices the branch against the base by batch-slices, with no --since or --at', cmdLine(prompts.slices) === 'batch-slices 1-batch-x --base origin/main' && relayed(prompts.slices))
   check('a later round slices only what came since the reviewed head, with no --at when nothing was synced', cmdLine(prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)}`)
-  for (const l of ['spec s1 r1', 'standards s1 r1', 'refute s1.0 r1']) {
+  for (const l of ['spec r1', 'standards r1', 'refute r1']) {
     check(`${l} reads the sha the slicer returned, and nothing else`, prompts[l] && prompts[l].includes(`Read the code at ${H(1)} only: git show ${H(1)}:<path>`) && /never the worktree's files, a branch name, HEAD or the session's checkout/.test(prompts[l]))
   }
-  check('round 1 diffs the base against that sha', prompts['spec s1 r1'].includes(`at ${H(1)}, against origin/main (git diff origin/main...${H(1)})`))
-  check('round 2 diffs the last reviewed head against its own', prompts['spec s1 r2'].includes(`at ${H(2)}, since ${H(1)} (git diff ${H(1)}..${H(2)})`) && prompts['refute dispute s1.0 r1'] === undefined)
+  check('round 1 diffs the base against that sha', prompts['spec r1'].includes(`at ${H(1)}, the whole of it, against origin/main (git diff origin/main...${H(1)})`))
+  check('round 2 diffs the last reviewed head against its own', prompts['spec r2'].includes(`at ${H(2)}, the whole of it, since ${H(1)} (git diff ${H(1)}..${H(2)})`) && prompts['refute dispute #1 r1'] === undefined)
   // The Jev finding step gets one plain command, built here, with the state as one base64 argument.
   ;({ prompts } = await run({ findings: true, quote: true }))
-  const jp = prompts['jev s1.0 r1'] || ''
+  const jp = prompts['jev 0 r1'] || ''
   check('the Jev finding step gets its exact command', /\nbatch-jev --set finding --state-b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}\n/.test(jp) && JSON.parse(b64(jp, '--state-b64')).finding.text.length > 0)
   check("a quote in the finding reaches Jev as written, off the command line", JSON.parse(b64(jp, '--state-b64')).finding.text === "it's a bug" && !/\nbatch-jev[^\n]*it's/.test(jp))
   ;({ r } = await run({ findings: true, twoOnLine: true }))
@@ -736,11 +743,22 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('a finding Jev calls a nit is not confirmed, and is reported though the PR merged', r.review.confirmed === 0 && r.review.jev_dropped === 1 && r.outcome === 'merged' && /\*\*Findings only Jev dropped\*\*\n- /.test(commentOf(prompts.round)))
   ;({ r, calls } = await run({ findings: true, refuted: true }))
   check('a finding both refuters refute is not confirmed', r.review.confirmed === 0 && calls.some((c) => c.startsWith('refute2')))
+  // Refuting is one job: one agent per round for every finding, a second over only what the first refuted.
+  {
+    const { r, calls, refuterAsked } = await run({ findings: true, many: 3, refuteIds: ['1 r1'] })
+    check('one refuter reads every finding of the round, and one more only the ones it refuted', count2(calls, 'refute r1') === 1 && count2(calls, 'refute2 r1') === 1
+      && JSON.stringify(refuterAsked.filter(([l]) => / r1$/.test(l))) === JSON.stringify([['refute r1', ['0 r1', '1 r1', '2 r1']], ['refute2 r1', ['1 r1']]]) && r.review.found === 3 && r.review.confirmed === 2)
+  }
+  {
+    const { calls, refuterAsked } = await run({ findings: true, many: 3, disputes: true, fixerRight: true })
+    const d = refuterAsked.filter(([l]) => l.startsWith('refute dispute'))
+    check("a fixer's disputes go to one refuter together", d.length >= 1 && d[0][0] === 'refute dispute #1 r1' && d[0][1].length === 3 && count2(calls, 'refute dispute #1 r1') === 1)
+  }
   ;({ r } = await run({ findings: true, refuterDies: true, refuted: true }))
   check('a dead refuter refutes nothing', r.review.confirmed === 1)
   ;({ r } = await run({ lensDies: true }))
   check('a lens dead twice leaves a draft', r.outcome === 'escalated' && r.draft && has(r, /unreviewed/))
-  ;({ r } = await run({ deaths: { 'spec s1 r1': 1, slices: 1, ledger: 1, pr: 1 } }))
+  ;({ r } = await run({ deaths: { 'spec r1': 1, slices: 1, ledger: 1, pr: 1 } }))
   check('a step dead once is run again', r.outcome === 'merged')
   ;({ r } = await run({ deaths: { slices: 2 } }))
   check('a slicer dead twice leaves a draft', r.outcome === 'escalated' && r.draft && has(r, /could not slice/))
@@ -749,13 +767,13 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls, logs } = await run({ noChanges: true }))
   check('no slices (nothing changed against the base) starts no lens, and the round is clean at the head the script read', r.outcome === 'merged' && !calls.some((c) => /^(spec|standards) /.test(c)) && r.review.rounds === 1 && r.reviewed_head === H(1) && logs.includes('review round 1: nothing changed against origin/main, so no slice to read'))
   ;({ r, calls, logs } = await run({ mainSeq: ['moved'] }))
-  check('a clean merge of main adds nothing: its round reads no slice, starts no lens, and the gate runs once, at its head', r.outcome === 'merged' && count2(calls, 'slices r2') === 1 && !calls.some((c) => /^(spec|standards) .* r2$/.test(c)) && r.review.rounds === 2 && r.reviewed_head === H(2) && count2(calls, 'gate') === 1 && logs.includes(`review round 2: nothing changed since ${H(1)}, so no slice to read`))
-  ;({ r, calls } = await run({ findings: true, many: 8, disputes: true, fixerRight: true }))
-  check('a round with no slices still reads again a slice whose lens hit its limit', calls.includes('spec s1again r2') && !calls.includes('spec s1 r2') && r.outcome === 'merged')
+  check('a clean merge of main adds nothing: its round reads no slice, starts no lens, and the gate runs once, at its head', r.outcome === 'merged' && count2(calls, 'slices r2') === 1 && !calls.some((c) => /^(spec|standards)( again)? r2$/.test(c)) && r.review.rounds === 2 && r.reviewed_head === H(2) && count2(calls, 'gate') === 1 && logs.includes(`review round 2: nothing changed since ${H(1)}, so no slice to read`))
+  ;({ r, calls } = await run({ findings: true, many: 20, disputes: true, fixerRight: true }))
+  check('a round with no slices still reads the whole branch again when a lens hit its limit', calls.includes('spec again r2') && !calls.includes('spec r2') && r.outcome === 'merged')
   ;({ r, calls } = await run({ countOff: true }))
-  check('no slices with paths changed is a dead step: asked again, then read', count2(calls, 'slices') === 2 && r.outcome === 'merged' && calls.includes('spec s1 r1'))
+  check('no slices with paths changed is a dead step: asked again, then read', count2(calls, 'slices') === 2 && r.outcome === 'merged' && calls.includes('spec r1'))
   ;({ r, calls } = await run({ badCrc: true }))
-  check("slices that don't match their crc (a character the relay miscopied) are a dead step: asked again, then read", count2(calls, 'slices') === 2 && r.outcome === 'merged' && calls.includes('spec s1 r1'))
+  check("slices that don't match their crc (a character the relay miscopied) are a dead step: asked again, then read", count2(calls, 'slices') === 2 && r.outcome === 'merged' && calls.includes('spec r1'))
   {
     const { r, calls } = await run({ headOff: true })
     check('a head a character off, still a full sha, fails the crc: a dead step, asked again, and the reviewed head is the real one', count2(calls, 'slices') === 2 && r.outcome === 'merged' && r.reviewed_head === H(1))
@@ -763,11 +781,15 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ badCrc: true, deaths: { slices: 1 } }))
   check('a dead slicer, then a crc mismatch, stops the round: a draft, no lens', count2(calls, 'slices') === 2 && r.outcome === 'escalated' && r.draft && has(r, /review round 1 could not slice the diff/) && !calls.some((c) => /^(spec|standards) /.test(c)))
   ;({ r, calls, prompts } = await run({ slicePaths: ['src/', 'docs/café ✓ 😀.md'] }))
-  check('a directory prefix and a non-ASCII path pass the crc, and reach the lenses as given', r.outcome === 'merged' && count2(calls, 'slices') === 1 && prompts['spec s1 r1'].includes('"src/"') && prompts['spec s1 r1'].includes('café ✓ 😀'))
+  check('a directory prefix and a non-ASCII path pass the crc, and reach the lenses as given', r.outcome === 'merged' && count2(calls, 'slices') === 1 && prompts['spec r1'].includes('"src/"') && prompts['spec r1'].includes('café ✓ 😀'))
+  // Reviewers do different jobs, never different parts: however batch-slices cuts the change, each lens reads all of it.
+  ;({ r, calls, prompts } = await run({ moreSlices: true }))
+  check('several slices still start one reader per lens, each over every path and issue of the round', r.outcome === 'merged' && count2(calls, 'spec r1') === 1 && count2(calls, 'standards r1') === 1 && calls.filter((c) => /^(spec|standards) /.test(c)).length === 2
+    && ['spec r1', 'standards r1'].every((l) => prompts[l].includes('the whole of it') && prompts[l].includes('paths ["f1","g/","h1"]') && /issues \[\{"n":1,[^\]]*\{"n":2,[^\]]*\{"n":3,/.test(prompts[l])))
   ;({ prompts } = await run({}, { base: 'origin/7-batch-z' }))
   check("a round on another batch's branch slices against it", cmdLine(prompts.slices) === 'batch-slices 1-batch-x --base origin/7-batch-z')
-  ;({ r, calls, prompts } = await run({ findings: true, many: 8 }))
-  check('a lens at its findings limit reads the slice again in full', r.outcome === 'merged' && calls.includes('spec s1again r2') && /against origin\/main/.test(prompts['spec s1again r2']) && prompts['spec s1 r2'].includes(`since ${H(1)}`))
+  ;({ r, calls, prompts } = await run({ findings: true, many: 20 }))
+  check('a lens at its findings limit reads the whole branch again next round, against the base, in place of what came since', r.outcome === 'merged' && calls.includes('spec again r2') && calls.includes('standards again r2') && !calls.includes('spec r2') && prompts['spec again r2'].includes(`, the whole of it, against origin/main (git diff origin/main...${H(2)})`))
   ;({ r, calls } = await run({ findings: true, fixDies: true }))
   check('a fix step that keeps dying stops', r.outcome === 'escalated' && calls.filter((c) => c === 'fix #1').length === 3)
   ;({ r, calls } = await run({ findings: true, jevDown: true }))
@@ -859,14 +881,14 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls, prompts } = await run({ landSeq: [4, 0] }))
   check('a moved head is synced before the next review', calls.indexOf('sync r2') > calls.indexOf('land') && calls.indexOf('sync r2') < calls.indexOf('slices r2') && count2(calls, 'sync r2') === 1)
   check('the slicer is given the synced sha as --at, after --since the reviewed head, and its head is the reviewed one', cmdLine(prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)} --at ${H(2)}` && r.reviewed_head === H(2))
-  check('every reader of that round reads the synced sha', ['spec s1 r2', 'standards s1 r2'].every((l) => prompts[l].includes(`at ${H(2)}, since ${H(1)} (git diff ${H(1)}..${H(2)})`) && prompts[l].includes(`git show ${H(2)}:<path>`)))
+  check('every reader of that round reads the synced sha', ['spec r2', 'standards r2'].every((l) => prompts[l].includes(`at ${H(2)}, the whole of it, since ${H(1)} (git diff ${H(1)}..${H(2)})`) && prompts[l].includes(`git show ${H(2)}:<path>`)))
   check('and lands at it', prompts.land.includes(`\nbatch-land 9 '${H(2)}'\n`))
   ;({ r, calls, prompts } = await run({ landSeq: [4, 0], findings: true, findIn: [2] }))
-  check("a moved head's refuter reads the synced sha too", calls.indexOf('refute s1.0 r2') > calls.indexOf('sync r2') && prompts['refute s1.0 r2'].includes(`on 1-batch-x at ${H(2)}`) && prompts['refute s1.0 r2'].includes(`git show ${H(2)}:<path>`) && r.outcome === 'merged' && r.reviewed_head === H(3))
+  check("a moved head's refuter reads the synced sha too", calls.indexOf('refute r2') > calls.indexOf('sync r2') && prompts['refute r2'].includes(`on 1-batch-x at ${H(2)}`) && prompts['refute r2'].includes(`git show ${H(2)}:<path>`) && r.outcome === 'merged' && r.reviewed_head === H(3))
   ;({ r, calls } = await run({ findings: true }))
   check('a review after a fix of its own syncs nothing', calls.includes('slices r2') && !calls.some((c) => c.startsWith('sync')))
   ;({ r, calls } = await run({ landSeq: [4, 0], staleSlice: true }))
-  check("a slicer whose head isn't the synced sha is a dead step: asked again, then the round stops", r.outcome === 'escalated' && r.draft && count2(calls, 'slices r2') === 2 && has(r, /review round 2 could not slice the diff/) && count2(calls, 'land') === 1 && !calls.includes('spec s1 r2'))
+  check("a slicer whose head isn't the synced sha is a dead step: asked again, then the round stops", r.outcome === 'escalated' && r.draft && count2(calls, 'slices r2') === 2 && has(r, /review round 2 could not slice the diff/) && count2(calls, 'land') === 1 && !calls.includes('spec r2'))
   ;({ r, calls } = await run({ landSeq: [4, 0], syncRefused: true }))
   check("a sync that isn't a fast-forward stops the round with its reason, before any review", r.outcome === 'escalated' && r.draft && has(r, /^review round 2 could not bring 1-batch-x to origin's tip, which moved: 1-batch-x isn't behind origin\/1-batch-x: it diverged/) && !calls.includes('slices r2') && count2(calls, 'draft') === 1)
   ;({ r, calls } = await run({ landSeq: [4, 0], deaths: { 'sync r2': 2 } }))
@@ -984,7 +1006,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   }
   ;({ r, calls } = await run({ deaths: { round: 2 } }))
   check('one with no findings to drop is not sent a third time', count2(calls, 'round') === 2 && !r.recorded)
-  ;({ r, prompts } = await run({ findings: true, many: 8, long: true, jevKeep: 'no' }))
+  ;({ r, prompts } = await run({ findings: true, many: 20, long: true, jevKeep: 'no' }))
   {
     const rep = JSON.parse(b64(prompts.round)).report, cmd = prompts.round.split('\n').pop()
     const cut = rep.jev_dropped.every((f) => f.file.length <= 160 && f.finding.length <= 160)
@@ -1102,7 +1124,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('so does one of the wrong shape', r.outcome === 'failed' && r.step === 'scope')
   ;({ r, calls } = await run({ raw: { leftovers: J({ removed: [], kept: [], left: [] }, 1) } }))
   check('a script that exits non-zero is no answer, though it printed JSON', r.outcome === 'merged' && count2(calls, 'leftovers') === 2)
-  ;({ r, calls } = await run({ findings: true, raw: { 'jev s1.0 r1': { exit: 1, out: 'batch-jev: the request failed' } } }))
+  ;({ r, calls } = await run({ findings: true, raw: { 'jev 0 r1': { exit: 1, out: 'batch-jev: the request failed' } } }))
   check('a Jev finding that failed is unsettled: the finding stands', r.review.confirmed === 1 && r.review.jev_dropped === 0)
   ;({ r, calls } = await run({ findings: true, jevKeep: 'no' }))
   check("Jev's route is read from batch-jev's JSON", r.review.jev_dropped === 1)
@@ -1234,7 +1256,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     { label: 'owner check', cmd: 'batch-land --owner 9', model: 'haiku', args: { land: false }, n: 1, died: 2 },
     { label: 'land', cmd: `batch-land 9 '${H(1)}'`, model: 'sonnet', n: 1, died: 1 },
     { label: 'parents', cmd: 'batch-parents 1 2 3', model: 'haiku', n: 1, died: 1 },
-    { label: 'jev s1.0 r1', cmd: /^batch-jev --set finding --state-b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', o: { findings: true }, n: 1, died: 1 },
+    { label: 'jev 0 r1', cmd: /^batch-jev --set finding --state-b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', o: { findings: true }, n: 1, died: 1 },
     { label: 'passed', cmd: 'batch-land --passed 9', model: 'haiku', args: { land: false }, n: 1, died: 2, no: 2, noOpt: { passedFails: true } },
     { label: 'draft', cmd: `batch-land --hold 9 ${H(1)}`, model: 'haiku', o: { landAlways: 9 }, n: 1, died: 2, no: 2, noOpt: { draftFails: true } },
     { label: 'hold 42', cmd: 'batch-land --hold 42', model: 'haiku', o: { landing: [42] }, n: 1, died: 2 },
@@ -1717,9 +1739,9 @@ exit 0
       // The slicer as a command step, and the relays' bare prompts.
       ['slices without the crc check', ' && v.crc === sumOf({ head: v.head, slices: v.slices })', '', async (b) => count2((await run({ body: b, badCrc: true })).calls, 'slices') === 2],
       ['slices at a head not the synced one', '(!synced || v.head === synced) && ', '', async (b) => { const x = await run({ body: b, landSeq: [4, 0], staleSlice: true }); return x.r.outcome === 'escalated' && count2(x.calls, 'slices r2') === 2 }],
-      ['slices and changed unchecked', ' && (v.slices.length === 0) === (v.changed === 0)', '', async (b) => { const x = await run({ body: b, countOff: true }); return count2(x.calls, 'slices') === 2 && x.calls.includes('spec s1 r1') }],
-      ['lenses on empty slices', 'const slices = [...scope.slices.map(', "const slices = [...(scope.slices.length ? scope.slices : [{ id: 'all', paths: ['.'], issues: merged, lines: 0 }]).map(",
-        async (b) => { const x = await run({ body: b, mainSeq: ['moved'] }); return x.r.outcome === 'merged' && !x.calls.some((c) => /^(spec|standards) .* r2$/.test(c)) }],
+      ['slices and changed unchecked', ' && (v.slices.length === 0) === (v.changed === 0)', '', async (b) => { const x = await run({ body: b, countOff: true }); return count2(x.calls, 'slices') === 2 && x.calls.includes('spec r1') }],
+      ['lenses on empty slices', "scope.slices.length ? [join(scope.slices, { tag: '', since })] : []", "[join(scope.slices, { tag: '', since })]",
+        async (b) => { const x = await run({ body: b, mainSeq: ['moved'] }); return x.r.outcome === 'merged' && !x.calls.some((c) => /^(spec|standards)( again)? r2$/.test(c)) }],
       ['slices with no --since', "${reviewedHead ? ` --since ${reviewedHead}` : ''}", '', async (b) => cmdLine((await run({ body: b, findings: true })).prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)}`],
       ['slices with no --at', "${synced ? ` --at ${synced}` : ''}", '', async (b) => cmdLine((await run({ body: b, landSeq: [4, 0] })).prompts['slices r2']) === `batch-slices 1-batch-x --base origin/main --since ${H(1)} --at ${H(2)}`],
       // The gate as a command step: its word taken only with its crc, at the reviewed head; a repair's push reviewed
