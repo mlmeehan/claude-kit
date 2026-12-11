@@ -388,7 +388,16 @@ log(pn ? `panel: ${pn.out.trim()}` : "the panel didn't start: run batch-panel up
 // The findings in it are capped (FINDINGS_SENT each, their file and text cut), since the relay retypes the payload; a round
 // step that dies twice with them is sent once more without them, their count kept.
 const unasked = [], failing = []
-const short = (x) => String(x).slice(0, 300)
+// A reason kept to 300 characters ends where a sentence or clause does, else at a word, and says it goes on (…).
+const SHORT = 300
+const short = (x) => {
+  const t = String(x)
+  if (t.length <= SHORT) return t
+  const cut = t.slice(0, SHORT - 2)
+  const end = Math.max(...['. ', '; ', ': ', '! ', '? '].map((p) => cut.lastIndexOf(p)))
+  const at = end >= SHORT / 2 ? end + 1 : cut.lastIndexOf(' ') >= SHORT / 2 ? cut.lastIndexOf(' ') : cut.length
+  return `${t.slice(0, at).trimEnd()} …`
+}
 const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 const finish = async ({ report = null, ...result }) => {
@@ -403,7 +412,7 @@ const finish = async ({ report = null, ...result }) => {
   }
   const commented = !!rec && ['posted', 'updated'].includes(rec.comment)
   const unsaid = report && base.pr && !commented ? `The verdict didn't reach PR #${base.pr} as a comment (${rec ? rec.why || rec.comment : 'the round step died'}): tell the owner its outcome and reasons yourself. ` : ''
-  const then = result.outcome === 'failed' ? 'Stop here and tell the owner why: a failed round starts no other.'
+  const then = result.outcome === 'failed' ? `Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
     : `Now run batch-next --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
   return { ...result, unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${unasked.length ? 'First put each of unasked on the panel with batch-panel ask, its JSON on stdin (batch-runbook Panel). ' : ''}${then}` }
 }

@@ -46,7 +46,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
 - **Commands on the Bash `PATH`:**
   - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-split`, `batch-leaf`, `batch-branch`, `batch-capacity`, `batch-wt-setup`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-gate`, `batch-ci`, `batch-pr`, `batch-land`, `batch-parents` and `batch-next`;
   - the owner's view: `batch-panel` and `batch-runbook`;
-  - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-jev`, `batch-record` and `batch-telemetry`.
+  - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-jev`, `batch-record`, `batch-tally` and `batch-telemetry`.
 
 ## Safety
 
@@ -122,7 +122,7 @@ All are off until set.
   - `BATCH_JEV=1` turns it on, to add a second opinion to triage, the Decider and review findings.
   - The key comes from `TYPESAFE_API_KEY`, or from what `BATCH_JEV_KEY_CMD` prints, such as a secret manager's read command.
   - `BATCH_JEV_SETS` names a project's own question sets, which replace `lib/jev.json`; `BATCH_JEV_MODEL` and `BATCH_JEV_URL` name another model or endpoint.
-- **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. Set and empty in the environment, it turns telemetry off whatever the file says.
+- **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. A round's issue and batch records come from `batch-tally`, which `batch-next` runs. Set and empty in the environment, it turns telemetry off whatever the file says.
   - Records spool under the state folder while the collector is unreachable.
   - `lib/dashboard.json` is a Grafana board for them, which reads a Loki data source.
 

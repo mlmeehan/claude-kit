@@ -273,7 +273,7 @@ function fakes(o) {
     if (l.startsWith('build')) {
       if (o.slow && o.slow[n]) await new Promise((res) => setTimeout(res, o.slow[n])) // a build that takes a while
       if (o.buildDies === n) return null
-      return { number: n, status: o.stuck === n ? 'stuck' : 'done', leaf_branch: 'leaf', worktree: '/l', tests_run: [], self_review_fixed: 0, open_notes: [], summary: o.stuck === n ? 'too hard' : '' }
+      return { number: n, status: o.stuck === n ? 'stuck' : 'done', leaf_branch: 'leaf', worktree: '/l', tests_run: [], self_review_fixed: 0, open_notes: [], summary: o.stuck === n ? (o.why || 'too hard') : '' }
     }
     // batch-merge: exit 3 on a conflict, which a builder's resolve #n takes (o.unresolved: it can't).
     if (l.startsWith('merge #')) {
@@ -624,8 +624,18 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('no panel stops nothing', r.outcome === 'merged')
   ;({ r, prompts } = await run({ stuck: 1 }))
   check('a stuck issue is recorded against it', /"stuck":\[\{"number":1,"why":"too hard"\}\]/.test(b64(prompts.round)))
+  {
+    const long = `${'The first sentence says what failed. '.repeat(6)}Then ${'more words '.repeat(30)}`
+    ;({ prompts } = await run({ stuck: 1, why: long }))
+    const why = JSON.parse(b64(prompts.round)).stuck[0].why
+    check('a long reason ends at a sentence, and says it goes on', why.length <= 300 && why.endsWith('what failed. …') && long.startsWith(why.slice(0, -2)))
+    ;({ prompts } = await run({ stuck: 1, why: 'word '.repeat(80) }))
+    const w = JSON.parse(b64(prompts.round)).stuck[0].why
+    check('  one with no sentence end ends at a word', w.length <= 300 && /word …$/.test(w))
+  }
   ;({ r, calls } = await run({ deaths: { 'integration branch': 1 } }))
-  check('a failed round is recorded and starts no other', r.outcome === 'failed' && calls.includes('round') && /Stop here/.test(r.next))
+  check('a failed round is recorded and starts no other', r.outcome === 'failed' && calls.includes('round') && /stop here/.test(r.next))
+  check('  and sends its telemetry records first', /^Run batch-tally --batch \d{4}-\d{2}-\d{2}-\d+ --send /.test(r.next))
   ;({ r, calls } = await run({ ...boss, order: [2] }))
   check('a round with only questions goes on to what comes next', r.outcome === 'nothing' && calls.includes('round') && /batch-next/.test(r.next))
   const many = Array.from({ length: 40 }, (_, i) => i + 10)
