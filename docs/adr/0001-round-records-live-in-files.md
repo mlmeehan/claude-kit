@@ -6,5 +6,5 @@ Tuning the batch workflow needs each round's full record for months, including t
 
 - The wording of questions, findings and decisions stays in the state folder and the project's own bucket. It never goes to the collector or to GitHub.
 - The collector can lose or lack a round without the record being wrong. Imported rounds are never sent to it.
-- Claude Code's run files are undocumented, so a compressed copy of the files each record was worked out from is kept beside it. A measure thought of later can then be worked out for past rounds too. Those copies hold whole agent transcripts, code and command output included, so they stay on the computer that ran the round: the bucket gets the record alone.
+- Claude Code's run files are undocumented, so a compressed copy of the files each record was worked out from is kept beside it. A measure thought of later can then be worked out for past rounds too. Those copies hold whole agent transcripts, code and command output included, so they stay on the computer that ran the round: the bucket gets only the record and its escalations.
 - A record holds raw token counts, never a price. Claude Code's own telemetry carries each request's cost under its agent id.

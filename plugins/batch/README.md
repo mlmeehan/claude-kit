@@ -46,7 +46,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
 - **Commands on the Bash `PATH`:**
   - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-split`, `batch-leaf`, `batch-branch`, `batch-capacity`, `batch-wt-setup`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-gate`, `batch-ci`, `batch-pr`, `batch-land`, `batch-parents` and `batch-next`;
   - the owner's view: `batch-panel` and `batch-runbook`;
-  - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-jev`, `batch-record`, `batch-tally` and `batch-telemetry`.
+  - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-bucket`, `batch-jev`, `batch-record`, `batch-tally` and `batch-telemetry`.
 
 ## Safety
 
@@ -126,6 +126,11 @@ All are off until set.
 - **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. A round's come from its record (below). Set and empty in the environment, it turns telemetry off whatever the file says.
   - Records spool under the state folder while the collector is unreachable.
   - `lib/dashboard.json` is a Grafana board for them, which reads a Loki data source.
+- **A bucket for the round records.** `BATCH_S3_URL` and `BATCH_S3_BUCKET`, on any S3 service addressed by path, keep a copy of each [round's record](#round-records), so the rounds of one project can be read together whichever computer ran them.
+  - **What it will hold:** each round's `round.json` and `escalations.json`, with the wording of the questions put to you, your answers, the review findings, the Decider's decisions and the reasons a round stopped, and your settings. Use a bucket only you can read, and `https` unless you trust the network. Never the transcripts (`history/raw/`).
+  - `BATCH_S3_PREFIX` puts them under a folder, and `BATCH_S3_REGION` (`us-east-1`) names the region the service expects. `<project>/` follows the prefix, so one bucket can serve every project.
+  - The credentials are never a setting, since the file can be committed. `BATCH_S3_KEY_CMD` names a command that prints the access key id, then the secret (then a session token, if there is one), a line each, such as two reads of a secret manager. It must not wait for you: it has 10 seconds, and runs when there is something to copy. Give it a key that can reach this one bucket and nothing else: the guard refuses the role agents `batch-bucket` and the setting's name, but an agent that reads the settings file could run the command itself. Without it they are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in the environment of your session, which every agent it starts inherits: prefer the command.
+  - `batch-next` copies what is new or changed after each round, for up to 15 seconds. When it can't, it says so in one line and the records wait for the next round. `batch-bucket --push`, run by hand, shows whether the settings work; `batch-bucket --pull` brings the other computers' records down, to `history/bucket/` in the state folder. Nothing is ever deleted from the bucket.
 
 ## Round records
 

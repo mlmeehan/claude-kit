@@ -43,6 +43,7 @@
 #            a base= field, merges, git/refs written, mergePullRequest, markPullRequestReadyForReview,
 #            enablePullRequestAutoMerge, enqueuePullRequest, mergeBranch, updateRef, updateRefs,
 #            createCommitOnBranch); never the App's token (batch-app but --check, app_token, its cache app-token.json);
+#            never the round records' bucket (batch-bucket, BATCH_S3_KEY_CMD);
 #            and but for the command role (which takes no $ at all): never a command name built from an expansion
 #            ($b, ${b}nd, a$b; $HOME/bin/x is fine), eval, or a pipe into a shell
 #
@@ -186,6 +187,7 @@ has 'git[^;&|]*worktree[[:space:]]+remove[^;&|]*[[:space:]](--force|-f+)([[:spac
 has 'git[^;&|]*branch[[:space:]][^;&|]*(-[dD]|--delete)[^;&|]*(leaf|unfinished)-' && refuse "batch-leaf clears a leaf; an unfinished branch is the owner's to delete"
 has 'batch-leaf[[:space:]]+drop' && refuse "an unfinished branch is the owner's to delete"
 has '(^|[/[:space:]"'"'"'=])gate/[^[:space:];&|]*\.json' && refuse "the gate's records are batch-gate's: read its log, never write a result"
+has '(^|[^[:alnum:]_-])batch-bucket|BATCH_S3_KEY_CMD' && refuse "the records' bucket and its credentials are the owner's session's"
 has "(127\\.0\\.0\\.1|localhost):${BATCH_PANEL_PORT:-8790}|panel\\.json|batch-panel[[:space:]]+serve" && refuse "the panel takes only the owner's answers"
 has "${ghpr}(merge|ready)([[:space:]]|\$)" && refuse "a batch PR is marked ready and merged only by batch-land, in the Land step"
 [[ $role == command ]] || { has 'batch-land' && refuse "only the Land steps run batch-land"; }

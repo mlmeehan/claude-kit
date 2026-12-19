@@ -91,6 +91,10 @@ bash_as batch:batch-builder S1 a1 'ls'
 ok "a batch step's Bash call marks its session" test -f "$marks/S1/a1"
 bash_as Explore S1 b1 'batch-gh pr merge 9'
 ok "then another agent of that session: a merge is refused" test $? = 2
+bash_as Explore S1 b1 'batch-bucket --pull'
+ok "  the round records' bucket too" test $? = 2
+bash_as Explore S1 b1 'grep BATCH_S3_KEY_CMD /x/batch.env'
+ok "  and what prints its credentials" test $? = 2
 bash_as general-purpose S1 b2 'batch-land 12 0123456789012345678901234567890123456789'
 ok "and batch-land" test $? = 2
 bash_as general-purpose S1 b2 'git push origin HEAD:main'

@@ -213,6 +213,11 @@ for c in 'batch-id ; ls' 'batch-ci 9 --wait ;batch-gh pr merge 9' 'batch-setting
     "batch-panel round --b64 'e30=' --sum 2:99bc3c4a ; batch-land 9 1"; do
     check command 2 "$c"
 done
+# The round records' bucket, and the command that prints its credentials, are for the owner's session alone.
+for r in builder gater reader runner command; do
+    check "$r" 2 'batch-bucket --pull'
+    check "$r" 2 'grep BATCH_S3_KEY_CMD /x/batch.env'
+done
 # The security review's bypasses: each is refused.
 s40=0123456789012345678901234567890123456789
 # shellcheck disable=SC2016 # the commands are the text the guard reads
