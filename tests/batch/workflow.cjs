@@ -232,7 +232,7 @@ function fakes(o) {
     }
     if (l.startsWith('answers r')) {
       if (o.answersDie) return null
-      const asked = prompt.split('--issues ')[1].trim().split(' ').map(Number)
+      const asked = prompt.split('--issues ')[1].split('\n')[0].split(' ').filter((x) => /^\d+$/.test(x)).map(Number)
       const got = (answerSeq.shift() || []).filter((x) => asked.includes(x))
       got.forEach((x) => answeredOn.add(x))
       return J({ answered: got })
@@ -265,6 +265,12 @@ function fakes(o) {
     }
     if (l.startsWith('decide')) {
       if (o.decideDies) return null
+      // A review's Decider (decide #n r<k>) settles what the fixer raised, or, with o.reviewAsks, sends it to the owner.
+      if (/ r\d+$/.test(l)) {
+        if (o.reviewDecideDies) return null
+        const put = JSON.parse(prompt.split('Decisions: ')[1])
+        return { number: n, settled: o.reviewAsks ? [] : put.map((x) => ({ id: x.id, answer: 'keep it', sources: ['doc'] })), escalate: o.reviewAsks ? put.map((x) => ({ id: x.id, question: x.question, recommendation: 'keep it', options: ['keep it', 'change it'], recommended: 0, why: 'policy' })) : [], jev: {} }
+      }
       if (o.unanswered) return { number: n, settled: [], escalate: [], jev: {} }
       return { number: n, settled: o.escalate ? [] : [{ id: 'd1', answer: 'r', sources: [] }], escalate: o.escalate ? [{ id: 'd1', question: 'q', recommendation: 'r', options: ['q', 'r'], recommended: 1, why: 'policy' }] : [], jev: {} }
     }
@@ -347,10 +353,13 @@ function fakes(o) {
     if (l.startsWith('jev')) return J({ answers: { more_than_nit: { noul: 0.9 } }, route: { keep: o.jevKeep || 'yes', kind: 'defect' } })
     if (l.startsWith('fix')) {
       if (o.fixDies) return null
-      const ids = JSON.parse(prompt.split('Findings: ')[1]).map((x) => x.id)
-      if (o.disputes) return { fixed: [], not_fixed: ids.map((id) => ({ id, why: 'it is fine' })) }
-      push('fix')
-      return { fixed: ids, not_fixed: [] }
+      const fs_ = JSON.parse(prompt.split('Findings: ')[1]), ids = fs_.map((x) => x.id)
+      if (o.disputes) return { fixed: [], not_fixed: ids.map((id) => ({ id, why: 'it is fine' })), undecided: [] }
+      // o.undecides: issue 1's findings turn on a decision until they come back with its answer ('always': then too).
+      const un = fs_.filter((f) => o.undecides && f.issue === 1 && (o.undecides === 'always' || !f.answer))
+      const did = ids.filter((id) => !un.some((f) => f.id === id))
+      if (did.length && !o.asBuilt) push('fix') // o.asBuilt: the answer keeps what is there
+      return { fixed: did, not_fixed: [], undecided: un.map((f) => ({ id: o.strangeId ? '9 r9' : f.id, issue: f.issue, question: 'SECRET keep or change?', recommendation: 'keep it', sources: ['#1: both'] })) }
     }
     // batch-gate --into <branch> --at <sha> [--again], as its contract gives it: runs are keyed by sha. The first call
     // for a sha, or --again on its finished run, checks the preconditions, else refuses (origin's tip isn't the sha: the
@@ -788,6 +797,55 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     const { calls, refuterAsked } = await run({ findings: true, many: 3, disputes: true, fixerRight: true })
     const d = refuterAsked.filter(([l]) => l.startsWith('refute dispute'))
     check("a fixer's disputes go to one refuter together", d.length >= 1 && d[0][0] === 'refute dispute r1' && d[0][1].length === 3 && count2(calls, 'refute dispute r1') === 1)
+  }
+  // A decision a fixer may not make: the Decider's, else the owner's, and never a failed fix while it waits.
+  {
+    const fixes = (calls) => calls.filter((c) => /^fix r\d+$/.test(c)).length
+    const given = (prompts, l) => JSON.parse(prompts[l].split('Findings: ')[1])
+    const U = { findings: true, undecides: true, order: [1, 2, 3] }
+    let { r, calls, prompts } = await run(U)
+    check('a decision raised by a fixer goes to a Decider, whose answer goes back to the next fixer', r.outcome === 'merged' && calls.includes('decide #1 r1') && fixes(calls) === 2
+      && given(prompts, 'fix r2').length === 1 && given(prompts, 'fix r2')[0].answer === 'keep it' && !('answer' in given(prompts, 'fix r1')[0]) && !calls.some((c) => c.startsWith('refute dispute')))
+    const told = JSON.parse(b64(prompts['ask #1 r1']))
+    check("and is saved on the issue under the finding's id, beside the questions there", told.keep === true && told.questions.length === 0 && told.answers[0].id === 'review-0-r1' && told.answers[0].question === 'SECRET keep or change?')
+    check('the pass that raised it counts once as found, and coming back with its answer not at all', r.measured.failures['review f1'] === 1)
+
+    ;({ r, calls, prompts } = await run({ ...U, reviewAsks: true, answerSeq: [[], [], [1]] }))
+    check("what the Decider won't settle waits on the owner: the gate runs meanwhile, the PR doesn't open", r.outcome === 'merged'
+      && calls.indexOf('answers r1') < calls.indexOf('gate') && calls.indexOf('gate') < calls.indexOf('answers r2') && calls.indexOf('answers r3') < calls.indexOf('fix r3') && calls.indexOf('fix r3') < calls.indexOf('pr'))
+    check('the panel is read once before the gate, then waited on', /--issues 1$/.test(prompts['answers r1'].trim()) && /--issues 1 --wait$/.test(prompts['answers r2'].trim()))
+    const asked = JSON.parse(b64(prompts['ask #1 r1']))
+    check("the question is put as the Decider's, beside those open", asked.keep === true && asked.questions[0].id === 'review-0-r1' && asked.questions[0].recommended === 0 && asked.answers.length === 0)
+    check("the fixer is told where the owner's answer is", /## Decided section under `review-0-r1`/.test(given(prompts, 'fix r3')[0].answer))
+    check('and what it changed is reviewed and gated again', calls.lastIndexOf('gate') > calls.indexOf('fix r3') && calls.includes('spec r4'))
+    ;({ r, calls } = await run({ ...U, reviewAsks: true, asBuilt: true, answerSeq: [[], [1]] }))
+    check('an answer that keeps what is built changes nothing, so nothing is read or gated again', r.outcome === 'merged' && calls.filter((c) => c === 'gate').length === 1 && !calls.includes('spec r4'))
+    ;({ r, calls } = await run({ ...U, reviewAsks: true, answerSeq: [[1]] }))
+    check('an answer already in when the review ends is applied before the gate', r.outcome === 'merged' && calls.indexOf('fix r3') < calls.indexOf('gate') && calls.filter((c) => c === 'gate').length === 1)
+    ;({ r, calls } = await run({ ...U, twoIssues: true, reviewAsks: true, answerSeq: [[], [1]] }))
+    check("the round's other findings are fixed meanwhile", r.outcome === 'merged' && fixes(calls) === 2)
+
+    ;({ r, calls, prompts } = await run({ ...U, reviewAsks: true }))
+    check('with no answer the round ends on a draft PR, saying whose answer it waits on', r.outcome === 'escalated' && r.draft && JSON.stringify(r.reasons) === JSON.stringify(["the review's question on #1 waits on your answer (the batch panel)"])
+      && calls.filter((c) => c.startsWith('answers r')).length === 13 && calls.includes('pr') && !calls.includes('ci') && !calls.includes('land'))
+    check('it is held for the question, and no failure', JSON.stringify(r.measured.held) === '["question"]' && r.measured.failures['review f1'] === 1)
+    // Stopping and resuming: a copy with ANSWERS_AGAIN raised asks the panel anew; every prompt before that read is the same.
+    const copy = body.replace('const ANSWERS_AGAIN = 0', 'const ANSWERS_AGAIN = 1')
+    const again = await run({ ...U, reviewAsks: true, answerSeq: [[1]], body: copy })
+    const upTo = again.calls.indexOf('answers r1')
+    check("a copy that raises ANSWERS_AGAIN changes the panel's read and nothing before it", copy !== body && again.r.outcome === 'merged' && upTo > 0
+      && again.calls.slice(0, upTo).every((l, i) => l === calls[i] && again.prompts[l] === prompts[l]) && again.prompts['answers r1'] !== prompts['answers r1'])
+    check('what comes next says how it goes on once answered', /once it is answered you can finish this round.*Stopping and resuming/.test(r.next))
+    check('no word of the question leaves in the round record', !/SECRET/.test(b64(prompts.round)))
+
+    ;({ r, calls } = await run({ ...U, reviewAsks: true, deaths: { 'ask #1 r1': 2 } }))
+    check("a question the panel didn't get is never taken as answered: the round stops and names it unasked", r.outcome === 'escalated' && !calls.some((c) => c.startsWith('answers r')) && r.unasked.length === 1 && r.unasked[0].keep === true && r.unasked[0].questions[0].id === 'review-0-r1')
+    ;({ r, prompts } = await run({ ...U, reviewDecideDies: true, answerSeq: [[1]] }))
+    check("a Decider that dies leaves the question to the owner, in the fixer's words", r.outcome === 'merged' && JSON.parse(b64(prompts['ask #1 r1'])).questions[0].question === 'SECRET keep or change?')
+    ;({ r, calls } = await run({ ...U, undecides: 'always' }))
+    check('one sent back with its answer in hand counts as a failed fix, and stops', r.outcome === 'escalated' && has(r, /f1 still failed after 3 rounds/) && calls.filter((c) => c.startsWith('decide #1')).length === 1)
+    ;({ r, calls, prompts } = await run({ ...U, strangeId: true }))
+    check('one under an unknown id is asked of nobody, and goes back to the fixer', !calls.some((c) => c.startsWith('decide #1')) && given(prompts, 'fix r2')[0].id === '9 r9' && given(prompts, 'fix r2')[0].finding === 'SECRET keep or change?')
   }
   // One fixer per round, whatever issues its findings are for; its disputes go to one refuter.
   {

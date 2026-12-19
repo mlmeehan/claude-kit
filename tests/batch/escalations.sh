@@ -51,11 +51,14 @@ steps = [
     ("decide #6", {"settled": [], "escalate": [esc("D"), esc("E")], "jev": {"D": route([], policy=0.2), "E": {"skipped": "Jev is off", "owner": True}}}),
     ("triage #7", {"number": 7, "decisions": []}),
     ("build #2", {"number": 2, "status": "done"}),
+    ("fix r1", {"fixed": [], "not_fixed": [], "undecided": [{"id": "0 r1", "issue": 1, "question": "SECRET keep?", "recommendation": "SECRET r", "sources": []},
+                                                            {"id": "1 r1", "issue": 1, "question": "SECRET drop?", "recommendation": "SECRET r", "sources": []}]}),
+    ("decide #1 r1", {"settled": [{"id": "review-1-r1", "answer": "SECRET no", "sources": ["SECRET q"]}], "escalate": [esc("review-0-r1")], "jev": {"review-0-r1": route(["product_direction"], product_direction=0.7)}}),
     ("gate", {"passed": True}),
 ]
 with open(f"{d}/journal.jsonl", "w") as j:
     for n, (label, answer) in enumerate(steps):
-        at = start + 600 if label == "gate" else start + 300 if label == "build #2" else start + n
+        at = start + 600 if label == "gate" else start + 300 if label == "build #2" else start + 400 if label.endswith(" r1") else start + n
         j.write(json.dumps({"type": "started", "key": f"k{n}", "agentId": f"a{n}", "label": label, "phase": "x"}) + "\n")
         if answer is not None:
             j.write(json.dumps({"type": "result", "key": f"k{n}", "agentId": f"a{n}", "result": answer}) + "\n")
@@ -88,7 +91,7 @@ check "  an answer in time for the round" f '.escalations[1] | .joined and .outc
 check "  the rest open" f '[.escalations[] | select(.outcome == "open")] | length == 7'
 check "  what was settled without the owner, its words and scores" f '.decisions[0] | .outcome == "settled" and .answer == "SECRET yes" and .sources == ["SECRET quote"] and .scores.policy == 0.1'
 check "  readable by its owner alone" test -z "$(find "$state/history" -perm -040 -o -perm -004)"
-check "the round's telemetry counts them" test "$(jq -rs '.[] | select(.event == "batch_run") | [."asked.question", ."asked.task", ."asked.pr", ."decisions.settled", ."decisions.escalated", ."decisions.died", ."decisions.unanswered"] | join(" ")' "$spool")" = "5 1 1 1 3 1 1"
+check "the round's telemetry counts them" test "$(jq -rs '.[] | select(.event == "batch_run") | [."asked.question", ."asked.task", ."asked.pr", ."decisions.settled", ."decisions.escalated", ."decisions.died", ."decisions.unanswered"] | join(" ")' "$spool")" = "5 1 1 2 4 1 1"
 check "one that ended is sent" test "$(sent 'map(.escalation) | join(" ")')" = 2.1
 check "  with its kind, which the record's own doesn't hide" test "$(sent '.[0] | "\(.asked_kind) \(.kind)"')" = "question batch"
 check "  with its wait, topics and choice" test "$(sent '.[0] | [.wait_s, .topics, .choice, .joined, ."scores.policy", .issue] | join(" ")')" = "100 policy,product_direction recommended true 0.33 2"
@@ -177,6 +180,20 @@ tally --pending --panel "$tmp/old.json"
 check "  it goes with --import alone: exit 2" test "$rc" = 2
 tally --pending --send
 check "  never sent" test "$(sent length)" = 0
+
+# A question the review raised, answered before the round ended: in time for it, though its issue was built long before.
+rm -rf "$state/history" "$state/tally" "$spool" "$log"
+asked 1.8 1 review-0-r1 question
+done_ 1.8 $((start + 450)) recommended
+asked 1.9 1 review-2-r1 question
+done_ 1.9 $((now - 5)) own
+jq -n --arg b "$B" '{rounds: [{batch: $b, outcome: "escalated", pr: 40, merged: [1], stuck: [], reasons: ["x"], plugin: "abcdef012345"}]}' >"$state/panel.json"
+tally --pending --send
+check "a review's question says why it went to the owner, and that it was answered in time" f '.escalations[] | select(.uid == "1.8") | .topics == ["product_direction"] and .joined'
+check "  one answered after the round ended wasn't" f '.escalations[] | select(.uid == "1.9") | .outcome == "answered" and (.joined | not)'
+check "  what the review's Decider settled is kept, with the fixer's question" f '.decisions[] | select(.id == "review-1-r1") | .outcome == "settled" and .question == "SECRET drop?"'
+check "  and triage's settled choice on the same issue stays settled" f '.decisions[] | select(.id == "SECRET-one") | .outcome == "settled"'
+check "  no words are sent" test "$(grep -c SECRET "$spool")" = 0
 
 echo "test escalations: $checks checks, $failures failures"
 [[ $failures == 0 ]]

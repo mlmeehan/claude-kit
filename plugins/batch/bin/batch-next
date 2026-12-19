@@ -119,10 +119,10 @@ def unasked(batch):
             new = [q for q in rounds.dicts(u.get("questions")) if " ".join(str(q.get("question")).split()) not in there]
             if not new:
                 continue
-            # batch-panel takes an issue's open questions whole: one left out is withdrawn.
+            # batch-panel takes an issue's open questions whole, so one left out is withdrawn, unless they say keep.
             still = [q for q in rounds.dicts(u.get("questions")) if not there.get(" ".join(str(q.get("question")).split()))]
             r = subprocess.run([sys.executable, str(HERE / "batch-panel"), "ask", "--issue", str(n)], capture_output=True, text=True, timeout=60,
-                               input=json.dumps({"title": u.get("title"), "batch": batch, "questions": still}))
+                               input=json.dumps({"title": u.get("title"), "batch": batch, "questions": still, "keep": u.get("keep") is True}))
             if r.returncode != 0:
                 lost.append(f"#{n}: {(r.stderr.strip() or f'exit {r.returncode}').splitlines()[-1]}")
             else:

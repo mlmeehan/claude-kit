@@ -35,9 +35,11 @@ TOPICS = (
     "no-jev",              # the Decider sent it, with no word of Jev's
     "decider-died", "decider-unanswered",
     "task", "nothing-to-build", "stuck",
-    "owner-paths", "stacked", "land-off", "problem",  # a PR's, or a stopped round's
+    "owner-paths", "stacked", "question", "land-off", "problem",  # a PR's, or a stopped round's
     "unknown",             # its Decider's answer is gone
 )
+# The id workflows/batch.js gives a question the review raises: its finding's.
+REVIEW_ID = re.compile(r"review-(again\.)?\d+-r\d+(-\d+)?")
 OF_KIND = {"task": "task", "notready": "nothing-to-build", "stuck": "stuck"}
 PICK = object()  # no pick given: work it out from the text
 
@@ -198,12 +200,18 @@ def scores(route):
 
 
 def decisions(its):
-    """Each open choice the round's triage found, and what the Decider did with it: settled, escalated, unanswered, or
-    died. The last word on each counts: an issue answered in time is triaged again."""
-    out, choices = {}, {}
+    """Each open choice the round's triage or its review found, and what the Decider did with it: settled, escalated,
+    unanswered, or died. The last word on each counts: an issue answered in time is triaged again."""
+    out, choices, raised = {}, {}, {}
     for run in its:
         for label, r in answers(run):
-            m = re.fullmatch(r"(triage|decide) #(\d+)", label)
+            fix = re.fullmatch(r"fix r(\d+)", label)
+            if fix:
+                # What the pass's fixer may not decide, under the ids the workflow gives it.
+                raised[fix.group(1)] = [(u.get("issue"), "review-" + re.sub(r"[^\w.-]+", "-", str(u.get("id")), flags=re.A), u)
+                                        for u in rounds.dicts((r if isinstance(r, dict) else {}).get("undecided"))]
+                continue
+            m = re.fullmatch(r"(triage|decide) #(\d+)(?: r(\d+))?", label)
             if not m:
                 continue
             n, r = int(m.group(2)), r if isinstance(r, dict) else None
@@ -213,7 +221,9 @@ def decisions(its):
             settled = {str(d.get("id")): d for d in rounds.dicts((r or {}).get("settled"))}
             sent = {str(d.get("id")): d for d in rounds.dicts((r or {}).get("escalate"))}
             jev = r.get("jev") if r and isinstance(r.get("jev"), dict) else {}
-            for i in {**choices.get(n, {}), **settled, **sent}:
+            # A review's Decider is asked only what that pass raised, never triage's choices again.
+            put = {i: u for k, i, u in raised.get(m.group(3), []) if k == n} if m.group(3) else choices.get(n, {})
+            for i in {**put, **settled, **sent}:
                 # A Decider with Jev off may say so here, in words of its own: only a route has a list of why.
                 route = jev.get(i) if isinstance(jev.get(i), dict) and isinstance(jev[i].get("why"), list) else None
                 what = "died" if r is None else "escalated" if i in sent else "settled" if i in settled else "unanswered"
@@ -227,7 +237,7 @@ def decisions(its):
                     topics = ["no-jev"] if route is None else [t for t in route["why"] if t in TOPICS] or ["decider"]
                 d = settled.get(i) or {}
                 out[(n, i)] = {"issue": n, "id": i, "outcome": what, "topics": topics, "scores": scores(route),
-                               "sources_settle": (route or {}).get("sources_settle"), "question": str((choices.get(n, {}).get(i) or sent.get(i) or {}).get("question") or ""),
+                               "sources_settle": (route or {}).get("sources_settle"), "question": str((put.get(i) or sent.get(i) or {}).get("question") or ""),
                                "answer": str(d.get("answer") or ""), "sources": [str(s) for s in d.get("sources") or []] if isinstance(d.get("sources"), list) else []}
     return [out[k] for k in sorted(out)]
 
@@ -251,7 +261,7 @@ def held(record, its):
 
 def build(record, its, log, marked=None):
     pr = held(record, its)
-    f = {"schema": SCHEMA, "batch": record["batch"], "project": record["project"], "version": record["version"], "imported": bool(record.get("imported")),
+    f = {"schema": SCHEMA, "batch": record["batch"], "ended_at": record["ended_at"], "project": record["project"], "version": record["version"], "imported": bool(record.get("imported")),
          "decisions": decisions(its), "builds": {str(i["issue"]): i["build_started_at"] for i in record["issues"] if i.get("build_started_at")},
          "escalations": [pr] if pr else []}
     return refresh(f, log, marked)
@@ -279,8 +289,10 @@ def refresh(f, log, marked=None):
         built = f["builds"].get(str(q["issue"]))
         e = {**q, "topics": [OF_KIND[q["kind"]]] if q["kind"] in OF_KIND else d.get("topics") or ["unknown"], "scores": d.get("scores") or {},
              "sources_settle": d.get("sources_settle"),
-             # Answered in time for the round that asked: its build started after.
-             "joined": bool(q["outcome"] == "answered" and built and q["ended_at"] and built >= q["ended_at"])}
+             # Answered in time for the round that asked: its build started after, or, for a question of the review's,
+             # which comes once all is built, the round ended after.
+             "joined": bool(q["outcome"] == "answered" and q["ended_at"] and (
+                 (f.get("ended_at") or 0) >= q["ended_at"] if REVIEW_ID.fullmatch(str(q["id"])) else built and built >= q["ended_at"]))}
         if "sent" in had.get(uid, {}):
             e["sent"] = had[uid]["sent"]
         out[uid] = e

@@ -13,7 +13,11 @@ run's progress and takes the owner's answers.
                                            Decider's answers, as decided does, in the same call. Either list may be
                                            empty, not both. Prints, last, {"asked": N, "saved": N, "unsaved": why}:
                                            answers GitHub refused are unsaved, and still exit 0 once the questions
-                                           are asked
+                                           are asked. An open question of the issue's that the call leaves out is
+                                           withdrawn, unless the JSON says "keep": true
+  batch-panel answered --issues N ... [--wait]   prints {"answered": [N, ...]}: those of these issues whose every
+                                           question is answered, none while the run is paused. With --wait it asks
+                                           again until there is one, for BATCH_ANSWER_WAIT_S (480) seconds at most
   batch-panel decided --issue N --b64 B64 --sum SUM B64: {"answers": [...]}
                                            saves the Decider's answers in the issue's Decided section, each id once:
                                            [{id, question, answer, sources}]
@@ -195,11 +199,12 @@ def check_questions(v):
     return out
 
 
-def ask(n, title, batch, questions):
+def ask(n, title, batch, questions, keep=False):
+    """Puts an issue's questions on the panel. keep: beside those open there (a review pass's), else in their place."""
     with state() as s:
         it = issue_of(s, n, title)
         # What an earlier round asked and this one didn't is no longer open: its triage read the issue afresh.
-        gone = [x for x in it["questions"] if is_open(x) and x["id"] not in {q["id"] for q in questions}]
+        gone = [] if keep else [x for x in it["questions"] if is_open(x) and x["id"] not in {q["id"] for q in questions}]
         for q in gone:
             escalations.event("withdrawn", uid_of(s, n, q))
         it["questions"] = [x for x in it["questions"] if x not in gone]
@@ -222,6 +227,14 @@ def answered(issues):
             continue
         out.append(n)
     return out
+
+
+def answered_wait(issues):
+    """answered(), asked again until it names one, for BATCH_ANSWER_WAIT_S seconds at most."""
+    until = time.monotonic() + min(540, float(setting("BATCH_ANSWER_WAIT_S", "480")))
+    while not (got := answered(issues)) and time.monotonic() < until:
+        time.sleep(min(5, max(0.1, until - time.monotonic())))
+    return got
 
 
 def stamped(r):
@@ -747,7 +760,9 @@ def main():
             c.add_argument("--issue", type=int, required=True)
         c.add_argument("--b64", default=None)
         c.add_argument("--sum", default=None)
-    sub.add_parser("answered").add_argument("--issues", nargs="*", type=int, default=[])
+    reads = sub.add_parser("answered")
+    reads.add_argument("--issues", nargs="*", type=int, default=[])
+    reads.add_argument("--wait", action="store_true")
     sub.add_parser("serve")
     v = ap.parse_args()
     try:
@@ -760,7 +775,7 @@ def main():
             answers = check_answers(j.get("answers") or [])
             qs = check_questions(j.get("questions")) if j.get("questions") or not answers else []
             if qs:
-                ask(v.issue, str(j.get("title") or ""), str(j.get("batch") or ""), qs)
+                ask(v.issue, str(j.get("title") or ""), str(j.get("batch") or ""), qs, keep=j.get("keep") is True)
             unsaved = ""
             if answers:
                 try:
@@ -770,7 +785,7 @@ def main():
             print(f"asked {len(qs)} on #{v.issue}; saved {0 if unsaved else len(answers)}")
             print(json.dumps({"asked": len(qs), "saved": 0 if unsaved else len(answers), "unsaved": unsaved}))
         elif v.cmd == "answered":
-            print(json.dumps({"answered": answered(v.issues)}))
+            print(json.dumps({"answered": (answered_wait if v.wait else answered)(v.issues)}))
         elif v.cmd == "decided":
             answers = json_in(v.b64, v.sum).get("answers")
             decided(v.issue, answers)

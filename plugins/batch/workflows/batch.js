@@ -70,6 +70,10 @@ const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait
 const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
 const GATE_TRIES = 8 // gate waits of BATCH_GATE_WAIT_S (480 s by default) each: about an hour of gate
 const FIX_ROUNDS = 3 // rounds of fixing one failure: the next time it fails, the batch stops
+const ANSWER_TRIES = 12 // waits of up to 480 s each (batch-panel answered --wait) for the owner's answer to a review's question
+// Raised by one in a copy of a run's script, to resume a round that ended before the owner answered (the runbook,
+// Stopping and resuming): the reads of the panel run again, and all before them replays.
+const ANSWERS_AGAIN = 0
 // Waves of triage a round takes at most (each max + 2 issues): when questions and blockers keep a round from filling,
 // the rest of the order waits for a later round, which triages it then, rather than one round triaging the whole scope.
 const TRIAGE_WAVES = 2
@@ -149,7 +153,9 @@ const FINDINGS = S({ findings: ARR(S({ file: STR, line: INT, issue: INT, finding
 // A refuter's answer: one verdict per finding it was given, by id. A finding it gives none for is not refuted.
 const VERDICTS = S({ verdicts: ARR(S({ id: STR, refuted: BOOL, why: STR })) })
 const JEVF = S({ answers: { type: 'object' }, route: S({ keep: { type: 'string', enum: ['yes', 'no', 'unsettled'] }, kind: STR }) })
-const FIX = S({ fixed: ARR(STR), not_fixed: ARR(S({ id: STR, why: STR })) })
+// undecided: findings whose fix turns on a decision the fixer may not make (Fix), each with the decision; issue is the
+// finding's, which the round's record reads.
+const FIX = S({ fixed: ARR(STR), not_fixed: ARR(S({ id: STR, why: STR })), undecided: ARR(S({ id: STR, issue: INT, question: STR, recommendation: STR, sources: ARR(STR) })) })
 // batch-gate --into's JSON: the run at head (the sha it was given) pass, fail, pending (still running) or refused (why),
 // failed its failures' names (["exit N"] when the gate named none), log the run's log, and crc the --sum of
 // {state, head, failed} as printed, which the Gate step checks against what was relayed.
@@ -404,6 +410,8 @@ log(pn ? `panel: ${pn.out.trim()}` : "the panel didn't start: run batch-panel up
 // The findings in it are capped (FINDINGS_SENT each, their file and text cut), since the relay retypes the payload; a round
 // step that dies twice with them is sent once more without them, their count kept.
 const unasked = [], failing = []
+// onOwner: the review's confirmed findings whose fix waits on the owner's answer, each with its question, q (decideOpen).
+const onOwner = []
 // A reason kept to 300 characters ends where a sentence or clause does, else at a word, and says it goes on (…).
 const SHORT = 300
 const short = (x) => {
@@ -418,7 +426,7 @@ const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
 // the arguments that shape a round, what each issue built after, how often each failure came back, and why the PR is
-// the owner's to merge, by kind (held: owner-paths, stacked, problem or land-off).
+// the owner's to merge, by kind (held: owner-paths, stacked, question, problem or land-off).
 const measured = { max: MAX, parallel: PAR, land: A.land !== false, chosen: [], failures: {}, held: [] }
 const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
 const finish = async ({ report = null, ...result }) => {
@@ -435,9 +443,10 @@ const finish = async ({ report = null, ...result }) => {
   const unsaid = report && base.pr && !commented ? `The verdict didn't reach PR #${base.pr} as a comment (${rec ? rec.why || rec.comment : 'the round step died'}): tell the owner its outcome and reasons yourself. ` : ''
   // batch-next takes them word for word from this run's own file: sending them again here would be the same retyping.
   const ask = unasked.length ? ` --unasked ${A.batch}` : ''
+  const later = onOwner.length ? `Tell the owner that ${waitsWhy()}, and that once it is answered you can finish this round from where it stopped (batch-runbook 'Stopping and resuming'). ` : ''
   const then = result.outcome === 'failed' ? `${ask ? `Run batch-next${ask} (it puts the questions that didn't reach the panel there). ` : ''}Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
     : `Now run batch-next${ask} --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
-  return { ...result, measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${then}` }
+  return { ...result, measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${later}${then}` }
 }
 
 const sel = GIVEN
@@ -473,6 +482,27 @@ const questionsOf = ({ t, d }) => {
   return [...tasks, ...d.escalate, ...choices.filter((x) => !answered.has(x.id)).map((x) => ({ ...x, why: 'the Decider left it unanswered' }))]
 }
 
+// tell: one call puts an issue's open questions on the panel and saves the Decider's answers on the issue, so a later
+// round doesn't decide them again, or otherwise. tag: '' at triage, else the review pass. Returns whether the questions
+// are on the panel; those that aren't go in unasked. Triage asks an issue's questions whole: one it leaves out is
+// withdrawn. A review pass only adds to them (keep).
+const tell = async (n, title, open, d, choices, ph, tag = '') => {
+  const of = Object.fromEntries(choices.map((x) => [x.id, x.question]))
+  const answers = d ? d.settled.map((x) => ({ id: x.id, question: of[x.id] || '', answer: x.answer, sources: x.sources })) : []
+  if (!open.length && !answers.length) return true
+  const keep = tag ? { keep: true } : {}
+  const items = open.map((q) => ({ id: q.id, kind: q.kind || 'question', question: q.question, options: q.options || [], recommendation: q.recommendation || '', ...(q.recommended >= 0 ? { recommended: q.recommended } : {}), why: q.why || '' }))
+  const sent = await command(`ask #${n}${tag}`, ph, `batch-panel ask --issue ${n} --b64 ${b64({ title, batch: A.batch, questions: items, answers, ...keep })}`, { json: ASKED })
+  if (!sent && items.length) unasked.push({ issue: n, title, questions: items, ...keep })
+  if (answers.length && (!sent || sent.unsaved)) log(`#${n}: the Decider's answers weren't saved on the issue${sent ? `: ${sent.unsaved}` : ''}`)
+  return !!sent
+}
+// decide: one Decider for an issue's open choices; null when it died.
+const decide = (n, choices, ph, tag = '') => step(`${ctx()}
+Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${JEV ? ', and ask Jev the decision set for each' : ''}.
+Decisions: ${JSON.stringify(choices)}`,
+  { agentType: 'batch-reader', label: `decide #${n}${tag}`, phase: ph, schema: DECIDE })
+
 const triageOne = async (c) => {
   const n = c.number // the issue the script chose, never the number an agent reported
   const t = await twice(() => step(`${ctx()}
@@ -492,23 +522,9 @@ Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its cla
     return s
   }
   const choices = t.ready ? t.decisions.filter((x) => x.kind !== 'task') : []
-  if (choices.length) {
-    s.d = await step(`${ctx()}
-Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${JEV ? ', and ask Jev the decision set for each' : ''}.
-Decisions: ${JSON.stringify(choices)}`,
-      { agentType: 'batch-reader', label: `decide #${n}`, phase: 'Triage', schema: DECIDE })
-  }
-  // One call puts the open questions on the panel and saves the Decider's answers on the issue, so a later round
-  // doesn't decide them again, or otherwise.
+  if (choices.length) s.d = await decide(n, choices, 'Triage')
   s.open = questionsOf(s)
-  const of = Object.fromEntries(choices.map((x) => [x.id, x.question]))
-  const answers = s.d ? s.d.settled.map((x) => ({ id: x.id, question: of[x.id] || '', answer: x.answer, sources: x.sources })) : []
-  if (s.open.length || answers.length) {
-    const items = s.open.map((q) => ({ id: q.id, kind: q.kind || 'question', question: q.question, options: q.options || [], recommendation: q.recommendation || '', ...(q.recommended >= 0 ? { recommended: q.recommended } : {}), why: q.why || '' }))
-    const sent = await command(`ask #${n}`, 'Triage', `batch-panel ask --issue ${n} --b64 ${b64({ title: c.title, batch: A.batch, questions: items, answers })}`, { json: ASKED })
-    if (!sent && items.length) unasked.push({ issue: n, title: c.title, questions: items })
-    if (answers.length && (!sent || sent.unsaved)) log(`#${n}: the Decider's answers weren't saved on the issue${sent ? `: ${sent.unsaved}` : ''}`)
-  }
+  await tell(n, c.title, s.open, s.d, choices, 'Triage')
   return s
 }
 
@@ -745,6 +761,7 @@ const giveUp = (kind, ids) => {
 }
 const totals = { rounds: 0, found: 0, confirmed: 0 }
 const disputed = [] // findings a fixer disputed and a refuter then refuted
+const answered = [] // findings the owner has answered since: the next fix gets them
 let reviewedHead = null // the tip the last review read
 let round = 0
 let redo = false // a lens found more than it may report: the next round reads the whole branch again
@@ -816,32 +833,83 @@ Section: Review, the ${lens} lens. Review ${setup.branch} at ${at}, the whole of
   return { confirmed, head: at }
 }
 
-// reviewClean: review and fix until a round leaves nothing open, moving reviewedHead to each tip a round read.
-// Returns { ok }, or { ok: false, why } when it can't get there.
+// decideOpen: the decisions a fixer may not make, each { f: its finding, u: the fixer's word }: one Decider for each
+// issue, as at triage. What it settles is returned, each finding with its answer, for the next fix. What it doesn't goes
+// on the panel, its finding set aside in onOwner. One the panel didn't get waits too, but is never read there: an answer
+// to the issue's other questions isn't one to it.
+const decideOpen = async (asks) => {
+  const back = []
+  await parallel([...new Set(asks.map((a) => a.f.issue))].map((n) => async () => {
+    const mine = asks.filter((a) => a.f.issue === n).map((a) => ({ ...a, id: `review-${a.f.id.replace(/[^\w.-]+/g, '-')}` }))
+    const choices = mine.map(({ id, u }) => ({ id, kind: 'question', question: u.question, recommendation: u.recommendation, sources: u.sources }))
+    const tag = ` r${round}`
+    const d = await decide(n, choices, 'Fix', tag)
+    const open = questionsOf({ t: { ready: true, decisions: choices }, d }).filter((q) => mine.some((m) => m.id === q.id))
+    const sent = await tell(n, issuesById[n].title, open, d, choices, 'Fix', tag)
+    for (const { f, id } of mine) {
+      const q = open.find((x) => x.id === id)
+      if (q) onOwner.push({ ...f, q, asked: sent })
+      else back.push({ ...f, answer: d.settled.find((x) => x.id === id).answer, fresh: true })
+    }
+  }))
+  return back
+}
+// answersIn: the waiting findings whose issues the owner has answered, moved to answered; whether there are any. wait:
+// ask again until there are, up to ANSWER_TRIES times; else read the panel once.
+const answersIn = async (wait) => {
+  for (let i = 0; i < (wait ? ANSWER_TRIES : 1); i++) {
+    const asked = [...new Set(onOwner.filter((f) => f.asked).map((f) => f.issue))]
+    if (!asked.length) return false
+    joins++
+    const r = await command(`answers r${joins}`, 'Fix', `batch-panel answered --issues ${asked.join(' ')}${wait ? ' --wait' : ''}`,
+      { json: ANSWERED, wait, note: ANSWERS_AGAIN ? `Asked again after a resume: ${ANSWERS_AGAIN}.` : '' })
+    const got = r ? r.answered : []
+    const back = onOwner.filter((f) => f.asked && got.includes(f.issue))
+    if (!back.length) continue
+    onOwner.splice(0, onOwner.length, ...onOwner.filter((f) => !back.includes(f)))
+    answered.push(...back.map(({ q, asked: _, ...f }) => ({ ...f, answer: `the owner's, in #${f.issue}'s ## Decided section under \`${q.id}\``, fresh: true })))
+    log(`answered on the panel: ${[...new Set(back.map((f) => '#' + f.issue))].join(' ')}; the next fix applies it`)
+    return true
+  }
+  return false
+}
+const waitsWhy = () => `the review's question${onOwner.length === 1 ? '' : 's'} on ${[...new Set(onOwner.map((f) => '#' + f.issue))].join(' ')} wait${onOwner.length === 1 ? 's' : ''} on your answer (the batch panel)`
+
+// reviewClean: review and fix until a round leaves nothing open but what waits on the owner, moving reviewedHead to each
+// tip a round read. Returns { ok }, or { ok: false, why } when it can't get there.
 const reviewClean = async () => {
   let open = []
   for (;;) {
     const r = await reviewOnce()
     if (!r.confirmed) return { ok: false, why: r.why }
     reviewedHead = r.head
-    open = [...open, ...r.confirmed]
+    open = [...open, ...answered.splice(0), ...r.confirmed]
     if (!open.length) {
       if (!redo) return { ok: true, why: '' }
       const stop = giveUp('review', ['the findings limit'])
       if (stop) return { ok: false, why: stop }
       continue
     }
-    const stop = giveUp('review', open.map((f) => f.file))
+    // A finding back with its decision (fresh) is no failed fix: its file isn't counted for it.
+    const counted = open.filter((f) => !f.fresh).map((f) => f.file)
+    const stop = counted.length ? giveUp('review', counted) : ''
     if (stop) return { ok: false, why: stop }
     // One fixer for the round: every open finding, each with its issue, one commit per issue, one push. They share one
     // worktree, so fixers per issue could only run in turn, each loading the project again.
-    const left = []
+    const left = [], back = [] // what the next round fixes: what this one didn't, and what came back with a decision
     const fix = await step(`${ctx()}
 Section: Fix. On ${setup.branch} (worktree ${setup.worktree}), fix these confirmed findings, each for the issue it names, run the directly affected tests, commit each issue's fixes as "GH #<n>: review fixes" (one commit per issue you changed) and push once.
-Findings: ${JSON.stringify(open.map(({ id, file, line, issue, finding, why }) => ({ id, issue, file, line, finding, why })))}`,
+Findings: ${JSON.stringify(open.map(({ id, file, line, issue, finding, why, answer }) => ({ id, issue, file, line, finding, why, ...(answer ? { answer } : {}) })))}`,
       { agentType: 'batch-builder', label: `fix r${round}`, phase: 'Fix', schema: FIX })
     if (!fix) left.push(...open)
     else {
+      // A decision the fixer may not make goes to the Decider, then the owner; once for a finding, so one the fixer
+      // sends back with its answer in hand counts as a failed fix, like one that names no issue of the round.
+      const undecided = fix.undecided.map((u) => ({ u, f: open.find((x) => x.id === u.id) }))
+      const may = undecided.filter(({ f }) => f && !f.answer && issuesById[f.issue])
+      undecided.filter((a) => !may.includes(a)).forEach(({ u, f }) => left.push(f ? { ...f, why: `${f.why} The fixer left it undecided: ${u.question}` }
+        : { id: u.id, file: 'a finding the fixer named by an unknown id', line: 0, issue: 0, finding: u.question, why: 'left undecided' }))
+      if (may.length) back.push(...await decideOpen(may))
       // The fixer may call findings wrong: one refuter decides them all.
       const asked = fix.not_fixed.map((nf) => ({ nf, f: open.find((x) => x.id === nf.id) }))
       asked.filter((a) => !a.f).forEach(({ nf }) => left.push({ id: nf.id, file: 'a finding the fixer named by an unknown id', line: 0, issue: 0, finding: nf.why, why: 'left unfixed' }))
@@ -858,7 +926,7 @@ Disputes: ${JSON.stringify(known.map(({ f, nf }) => ({ id: f.id, issue: f.issue,
         }
       }
     }
-    open = left
+    open = [...left.map((f) => ({ ...f, fresh: false })), ...back]
   }
 }
 
@@ -960,7 +1028,9 @@ const green = async ({ dirty = false } = {}) => {
       phase(round ? 'Fix' : 'Review')
       const rc = await reviewClean()
       if (!rc.ok) return rc
-      dirty = false
+      // An answer already in is applied before the gate runs, not after.
+      dirty = onOwner.length > 0 && await answersIn(false)
+      if (dirty) continue
     }
     if (!(gate && gate.passed && same(gate.head, reviewedHead))) {
       phase('Gate')
@@ -1005,6 +1075,13 @@ const green = async ({ dirty = false } = {}) => {
         dirty = true
         continue
       }
+    }
+    // The review left a question with the owner: the branch is reviewed and gated but for that, so the round waits here,
+    // before its PR says what was decided. An answer goes to a fixer, and what it changes is reviewed and gated again.
+    if (onOwner.length) {
+      if (!await answersIn(true)) return { ok: false, why: waitsWhy() }
+      dirty = true
+      continue
     }
     phase('Ship')
     if (!ship) {
@@ -1207,7 +1284,10 @@ if (ship && landTried && !landed && !holdDone) {
 }
 
 const outcome = landed ? 'merged' : !ship ? 'failed' : waits().length ? 'escalated' : 'clean'
-if (reasons.length) measured.held.push('problem')
+// What stopped the round may have come before its questions were answered: they are said either way.
+if (onOwner.length && !reasons.includes(waitsWhy())) reasons.push(waitsWhy())
+if (onOwner.length) measured.held.push('question')
+if (reasons.some((x) => !onOwner.length || x !== waitsWhy())) measured.held.push('problem')
 if (outcome === 'clean') measured.held.push('land-off')
 let parents = null
 if (landed) {
