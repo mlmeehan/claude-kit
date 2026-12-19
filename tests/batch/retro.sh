@@ -90,7 +90,7 @@ escaped 1 final '[{"kind": "reopened", "issue": 101, "pr": null, "by": null, "at
 escaped 2 final '[]'
 escaped 3 watched '[{"kind": "reverted", "issue": null, "pr": 3, "by": 901, "at": 1}]'
 retro --offline
-check "  read: each kind, and how many rounds may still get one" q '.current.all.escaped_defects == {"reopened": 1, "reverted": 1, "named": 1, "final_rounds": 2, "still_watched_rounds": 1, "unread_rounds": 1}'
+check "  read: each kind, and how many rounds may still get one" q '.current.all.escaped_defects == {"reopened": 1, "reverted": 1, "named": 1, "unfixed": 0, "final_rounds": 2, "still_watched_rounds": 1, "unread_rounds": 1}'
 check "  the figure is of the rounds whose 14 days are over alone" q '.current.all.figures.escaped_per_issue == 0.5'
 check "  and which they are" q '.current.each[0].escaped == [{"kind": "reopened", "issue": 101, "pr": null, "by": null}, {"kind": "named", "issue": null, "pr": 1, "by": 900}] and .current.each[3].escaped == null'
 done_ "[$(proposal setting)]"
