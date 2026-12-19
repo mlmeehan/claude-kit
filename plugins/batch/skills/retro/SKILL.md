@@ -11,13 +11,14 @@ A retro of the batch workflow, for its owner. `batch-retro` does every sum; you 
 
 2. Tell the owner, briefly and in plain words:
    - **What was read:** rounds compared, rounds that merged something, rounds left out and why, the version and the settings that matter.
-   - **The figures** of `current`: the baseline, and beside it the later rounds with `change_pct`. Minutes and hours, not seconds. When `later_enough` is false, say the later rounds are too few to conclude from. Give escaped defects beside any gain in speed, or that they aren't recorded.
+   - **The figures** of `current`: the baseline, and beside it the later rounds with `change_pct`. Minutes and hours, not seconds. When `later_enough` is false, say the later rounds are too few to conclude from. Give escaped defects beside any gain in speed, by kind, with how many rounds are still inside their 14 days: those can still get one, so never call them clean. Name each from `each` (`escaped`), so the owner can check it.
    - **What became of `past` proposals:** for each approved one, its figure `before`, and `now` over the rounds since (`since`). With no round since, or not `enough`, say it is too early to tell. A plugin change works only once the plugin was updated: with `same_version_and_settings`, it isn't in these rounds.
 
 3. When `may_propose` is false, say why (`why_not`), propose nothing, not even as a hint, and go to step 6 with an empty list.
 
-4. Answer two questions first, from the report:
+4. Answer three questions first, from the report:
    - **Why do rounds wait on the owner?** `owner.topics`: which topics hold the PR or the issues, how long, and how often the answer was the recommendation. With `jev` false, every open choice goes to the owner as `no-jev`, whatever it is about: say so, since turning Jev on is then the first thing to weigh. It sends issue text to an outside service, so say that with it.
+   - **Was the owner asked too little?** `owner.settled_differs`, of `owner.decisions.settled`: what they'd have decided differently. Marking is optional, so none marked isn't none wrong: say so. The marks and their notes are in `escalations/` (`decisions`, `differs`), under the folder `records` names.
    - **Is refuting worth what it costs?** `refuting`: what it removed, what each removal cost, beside what each fix costs; and what it let through (`disputed`: findings only the fixer caught).
 
 5. Put at most three proposals to the owner, the largest gain first; fewer is fine, and none is an answer. For each: the evidence (figures, with how many rounds or questions they rest on), the exact change, the gain you expect, and the one figure of `figures` that would show it worked. Don't repeat a declined one unless the figures changed. Ask for a yes or no on each, and wait. Change nothing before that.

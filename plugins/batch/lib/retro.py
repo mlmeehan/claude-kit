@@ -15,6 +15,7 @@ import re
 import statistics
 import time
 
+import defects
 import escalations
 import rounds
 from common import STATE, setting
@@ -38,6 +39,8 @@ FIGURES = {
     "escalations_per_issue": "what went to the owner, for each issue a round took up",
     "owner_held_share": "the share of rounds with a PR that the owner had to merge or close",
     "refuted_share": "the share of findings that refuting removed",
+    "escaped_per_issue": "escaped defects for each merged issue, over the rounds merged at least 14 days ago alone",
+    "differs_share": "the share of decisions settled without the owner that they marked as ones they'd have made differently (marking is optional: at least this many)",
     **{f"{k}_per_issue": f"{k.replace('_', ' ')} for each merged issue, rounds that merged nothing counted, rounds still waiting not" for k in rounds.KINDS},
 }
 KINDS = ("setting", "run", "plugin", "settle")  # run: an argument of /batch:batch, which has no setting
@@ -91,16 +94,6 @@ def unfit(rec):
     return "findings-miscounted" if rec.get("findings_agree") is False else None
 
 
-def merge_of(rec, esc):
-    """(merged, waiting, closed or none; when; by whom): what became of the round's PR."""
-    pr = next((e for e in (esc or {}).get("escalations", []) if e["kind"] == "pr"), None)
-    if rec["outcome"] == "merged":
-        return "merged", rounds.landed_at(rec), "workflow"
-    if pr and pr["outcome"] in ("merged", "closed"):
-        return pr["outcome"], pr["ended_at"], "owner"
-    return ("waiting", None, None) if rec.get("pr") else ("none", None, None)
-
-
 def merge_split(rec, at, by):
     """The time from the round's last review to its merge, by what it went to. None when it can't be told."""
     machine, until = rounds.after_review(rec, at)
@@ -111,7 +104,7 @@ def merge_split(rec, at, by):
 
 def row(rec, esc, here):
     """One round's own figures."""
-    what, at, by = merge_of(rec, esc)
+    what, at, by = escalations.merge_of(rec, esc)
     split = merge_split(rec, at, by) if what == "merged" else None
     machine = round(sum(v for k, v in split.items() if k != "owner_s"), 1) if split else None
     return {
@@ -121,7 +114,10 @@ def row(rec, esc, here):
         "parallel_builds": rec["build_parallelism"]["average"] or None, "merge_s": round(machine + split["owner_s"], 1) if split else None,
         "merge_machine_s": machine, "merge_split": split,
         # What went to the owner isn't known of a round kept before that was.
-        "escalations": len(esc["escalations"]) if esc else None, "tokens": tokens_of(rec["steps"]),
+        "escalations": len(esc["escalations"]) if esc else None, "settled": len(escalations.settled(esc)) if esc else None, "differs": len(escalations.marked_issues(esc)) if esc else None,
+        # None: never read. What came back of a round can still grow until 14 days after it merged.
+        "escaped": [{k: x[k] for k in ("kind", "issue", "pr", "by")} for x in esc["defects"]["found"]] if what == "merged" and esc and (esc.get("defects") or {}).get("read_at") is not None else None,
+        "escaped_final": what == "merged" and bool(esc) and defects.over(esc.get("defects")), "tokens": tokens_of(rec["steps"]),
     }
 
 
@@ -134,7 +130,7 @@ def leads(every):
                 first[i["issue"]] = min(first.get(i["issue"], i["triaged_at"]), i["triaged_at"])
     out = {}
     for rec, esc, _ in every:
-        what, at, _ = merge_of(rec, esc)
+        what, at, _ = escalations.merge_of(rec, esc)
         if what == "merged" and at is not None:
             out[(rec["batch"], rec["runs"][0])] = [at - first[i["issue"]] for i in rec["issues"] if i["outcome"] == "merged" and i["issue"] in first]
     return out
@@ -150,6 +146,7 @@ def figures(some, lead):
     # A round whose PR still waits has spent its tokens and merged nothing yet: counted, it would make the newest rounds
     # look dear.
     settled = [r for r in rows if r["pr"] != "waiting"]
+    final, back = [r for r in merged if r["escaped_final"]], [x for r in merged for x in r["escaped"] or []]
     out = {
         "round_s": mid([r["round_s"] for r in merged]), "issues_per_round": ratio(issues, len(merged)),
         "passes_per_round": ratio(sum(r["passes"] for r in merged), len(merged)), "parallel_builds": mid([r["parallel_builds"] for r in merged], 2),
@@ -159,10 +156,16 @@ def figures(some, lead):
         "escalations_per_issue": ratio(sum(r["escalations"] for r in known), sum(r["issues"] for r in known)),
         "owner_held_share": ratio(sum(r["outcome"] != "merged" for r in with_pr), len(with_pr)),
         "refuted_share": ratio(sum(f["fate"] == "refuted" for f in found), len(found), 3),
+        "escaped_per_issue": ratio(sum(len(r["escaped"]) for r in final), sum(r["issues_merged"] for r in final)),
+        "differs_share": ratio(sum(r["differs"] for r in known), sum(r["settled"] for r in known), 3),
         **{f"{k}_per_issue": ratio(sum(r["tokens"][k] for r in settled), issues, 0) for k in rounds.KINDS},
     }
     return {"rounds": len(rows), "merged_rounds": len(merged), "waiting_rounds": sum(r["pr"] == "waiting" for r in rows), "issues_merged": issues,
-            "figures": out, "escaped_defects": "not recorded"}
+            "figures": out,
+            # Of every merged round, those still inside their 14 days included: more can come of these.
+            "escaped_defects": {**{k: sum(x["kind"] == k for x in back) for k in defects.KINDS}, "final_rounds": len(final),
+                                "still_watched_rounds": sum(r["escaped"] is not None and not r["escaped_final"] for r in merged),
+                                "unread_rounds": sum(r["escaped"] is None for r in merged)}}
 
 
 # --- where it went --------------------------------------------------------------------
@@ -240,6 +243,7 @@ def owner(some):
     for _, esc, _ in some:
         for d in (esc or {}).get("decisions", []):
             out["decisions"][d["outcome"]] = out["decisions"].get(d["outcome"], 0) + 1
+    out["settled_differs"] = sum(len(escalations.marked_issues(esc)) for _, esc, _ in some if esc)
     for t in MAY_SETTLE:
         # Only a question with no other topic: one that also touches a policy is the owner's whatever else it is.
         mine = [e for _, e in every if e["kind"] == "question" and e["topics"] == [t] and e["outcome"] == "answered"]
@@ -255,7 +259,7 @@ def windows(some, lead):
     """The baseline, up to the fifth round that merged, and the rounds after it."""
     n, cut = 0, None
     for at, x in enumerate(some):
-        n += merge_of(x[0], x[1])[0] == "merged" and row(*x)["issues_merged"] > 0
+        n += escalations.merge_of(x[0], x[1])[0] == "merged" and row(*x)["issues_merged"] > 0
         if n == BASELINE:
             cut = at + 1
             break

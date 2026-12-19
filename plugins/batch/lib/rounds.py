@@ -61,7 +61,7 @@ def plugin_commit():
 # What ships with the plugin but shapes no round: what measures one afterwards, and what only shows it. A change to these
 # alone leaves the workflow's version as it was. README.md, skills/ and the manifest are outside PARTS already.
 PARTS = ("workflows", "agents", "hooks", "bin", "lib", "reference")
-MEASURING = {"batch-tally", "batch-telemetry", "batch-record", "batch-bucket", "batch-retro", "rounds.py", "escalations.py", "retro.py",
+MEASURING = {"batch-tally", "batch-telemetry", "batch-record", "batch-bucket", "batch-retro", "rounds.py", "escalations.py", "defects.py", "retro.py",
              "s3.py", "telemetry.py", "telemetry.sh", "dashboard.json", "dashboard-trends.json", "panel.html"}
 MEASURING_SECTIONS = ("Contents", "Round records", "Retro", "Telemetry", "Board")
 
