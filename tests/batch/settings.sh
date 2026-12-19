@@ -127,11 +127,12 @@ cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >>"$FIX/ghcalls"
 [[ -e $FIX/failonce ]] && { rm "$FIX/failonce"; exit 1; }
+[[ $* == *'milestone(number:'* && -e $FIX/milestone ]] && { cat "$FIX/milestone"; exit; }
 [[ $1 == pr && -e $FIX/landing ]] || exit 1
 cat "$FIX/landing"
 GH
 chmod +x "$tmp/bin/curl" "$tmp/bin/gh"
-start() { (cd "$BATCH_ROOT" && FIX=$tmp PATH=$tmp/bin:$PATH BATCH_GH=$tmp/bin/gh TYPESAFE_API_KEY=k "$root/batch-settings" --start) >"$tmp/out" 2>&1; rc=$?; }
+start() { (cd "$BATCH_ROOT" && FIX=$tmp PATH=$tmp/bin:$PATH BATCH_GH=$tmp/bin/gh TYPESAFE_API_KEY=k "$root/batch-settings" --start "$@") >"$tmp/out" 2>&1; rc=$?; }
 sj() { [[ $rc == 0 ]] && tail -1 "$tmp/out" | jq -e "$1" >/dev/null; }
 printf 'BATCH_GATE=make check\n' >"$file"
 echo '[{"number": 42}, {"number": 7}]' >"$tmp/landing"
@@ -177,6 +178,32 @@ printf 'BATCH_OWNER_PATHS=^(oops\n' >"$file"
 echo '[{"number": 42}]' >"$tmp/landing"
 start
 check "--start with problems still reads each part: the script decides" sj '(.problems | length) == 2 and .landing == [42]'
+# --milestone: the run's milestone, read before anything is claimed.
+printf 'BATCH_GATE=make check\n' >"$file"
+stone() { jq -nc --argjson m "$1" '{data: {repository: {milestone: $m}}}' >"$tmp/milestone"; }
+start
+check "--start with no milestone: null" sj '.milestone == null and .problems == []'
+stone '{"number": 3, "title": "v \"1\"", "state": "OPEN", "issues": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []}}'
+start --milestone 3
+check "--start --milestone: an open one is named, no problem" sj '.milestone == 3 and .problems == [] and .landing == [42]'
+stone '{"number": 3, "title": "v1", "state": "CLOSED", "issues": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []}}'
+start --milestone 3
+check "  a closed one is a problem" sj '.milestone == null and .problems == ["milestone 3 is closed: reopen it on GitHub to run it"]'
+stone null
+start --milestone 3
+check "  one that isn't there is another" sj '.milestone == null and (.problems | length == 1 and (.[0] | startswith("the repository has no milestone 3:")))'
+stone '{"number": 3, "title": "v1", "state": "OPEN", "issues": {"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []}}'
+touch "$tmp/failonce"
+start --milestone 3
+check "  a read that fails once is asked again" sj '.milestone == 3 and .problems == []'
+rm "$tmp/milestone"
+start --milestone 3
+check "  one GitHub won't give is a problem, never taken as open" sj ".milestone == null and (.problems | length == 1 and (.[0] | startswith(\"milestone 3 couldn't be read\")))"
+for bad in '--start --milestone' '--start --milestone x' '--start --milestone 0' '--milestone 3' '--check --milestone 3' '--start --milestone 3 4'; do
+    # shellcheck disable=SC2086 # the words are the arguments
+    (cd "$BATCH_ROOT" && "$root/batch-settings" $bad) >"$tmp/out" 2>&1; rc=$?
+    check "$bad is usage" test "$rc" = 2
+done
 (cd "$BATCH_ROOT" && "$root/batch-settings" --start extra) >"$tmp/out" 2>&1; rc=$?
 check "--start with an extra argument is usage" test "$rc" = 2
 

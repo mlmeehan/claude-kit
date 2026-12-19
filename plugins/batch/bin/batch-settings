@@ -19,7 +19,8 @@
 #                            seconds above 0, the wait 540 s or under), the branch names' settings are sound
 #                            (lib/common.py's branch_problems), and with BATCH_JEV=1, Jev answers (batch-jev --probe). Prints one line a problem; exits 0 with
 #                            none, 1 with any.
-#   batch-settings --start   the round's first step, before it claims an id: the same JSON object, plus a result for
+#   batch-settings --start [--milestone N]
+#                            the round's first step, before it claims an id: the same JSON object, plus a result for
 #                            each other part of the start, each read whatever the others found, so the workflow's
 #                            script decides on all of them (the runbook, Settings):
 #     jev_ok   with BATCH_JEV=1, whether Jev answers (batch-jev --probe); null when Jev is off, and nothing is asked
@@ -29,19 +30,26 @@
 #              project's root with no input, cut off after BATCH_PREFLIGHT_S (120) seconds; ok when it exited 0, why
 #              its exit and the last line it printed (300 characters at most) when it didn't. A project's own check
 #              that a run may start (another system that works the same issues is stopped, say). null when unset
+#     milestone  N when the run is given a milestone and it is open on GitHub (batch-scope --probe, asked twice when it
+#              fails); else null, and with N given, why among the problems: closed, missing or unread
 #                            Changes nothing itself, and exits 0 whatever it found; the probe and the preflight can
 #                            take up to 120 s each.
 # Exits 2 when there are no settings to read, or on usage.
 set -uo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
-check=0 start=0
+usage() { echo "usage: batch-settings [--check | --start [--milestone N]]" >&2; exit 2; }
+check=0 start=0 stone=''
 case ${1:-} in
 --check) check=1 ;;
 --start) start=1 ;;
 "") ;;
-*) echo "usage: batch-settings [--check | --start]" >&2; exit 2 ;;
+*) usage ;;
 esac
-(($# <= 1)) || { echo "usage: batch-settings [--check | --start]" >&2; exit 2; }
+if ((start && $# == 3)) && [[ $2 == --milestone && $3 =~ ^[1-9][0-9]*$ ]]; then
+    stone=$3
+elif (($# > 1)); then
+    usage
+fi
 # shellcheck source=../lib/common.sh
 . "$here/../lib/common.sh" || exit 2
 
@@ -97,6 +105,20 @@ listed() {
         jq -ce 'select(.landing | type == "array" and all(type == "number" and . >= 1 and . == floor)) | .landing' 2>/dev/null
 }
 landing=$(listed) || landing=$(listed) || landing=null
+# The run's milestone: only one GitHub says is open can be run.
+probed() {
+    "$here/batch-scope" --milestone "$stone" --probe 2>/dev/null | jq -re --argjson n "$stone" '.milestone | select(.number == $n) | .state' 2>/dev/null
+}
+milestone=null not_open=''
+if [[ -n $stone ]]; then
+    is=$(probed) || is=$(probed) || is=''
+    case $is in
+    open) milestone=$stone ;;
+    closed) not_open="milestone $stone is closed: reopen it on GitHub to run it" ;;
+    missing) not_open="the repository has no milestone $stone: its number is the one in its GitHub URL, .../milestone/<number>" ;;
+    *) not_open="milestone $stone couldn't be read from GitHub: run batch-scope --milestone $stone --probe" ;;
+    esac
+fi
 # The preflight, in the background under a watchdog, so a command that hangs is cut off.
 preflight_ok=null
 if [[ -n ${BATCH_PREFLIGHT:-} ]]; then
@@ -116,4 +138,5 @@ if [[ -n ${BATCH_PREFLIGHT:-} ]]; then
     else why="exit $rc${last:+: $last}"; fi
     preflight_ok=$(jq -nc --argjson ok "$( ((rc == 0)) && echo true || echo false)" --arg w "$why" '{ok: $ok, why: $w}')
 fi
-jq -c --argjson j "$jev_ok" --argjson l "$landing" --argjson p "$preflight_ok" '. + {jev_ok: $j, landing: $l, preflight_ok: $p}' <<<"$settings"
+jq -c --argjson j "$jev_ok" --argjson l "$landing" --argjson p "$preflight_ok" --argjson m "$milestone" --arg no "$not_open" \
+    '. + {jev_ok: $j, landing: $l, preflight_ok: $p, milestone: $m} | if $no == "" then . else .problems += [$no] end' <<<"$settings"

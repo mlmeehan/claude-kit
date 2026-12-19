@@ -20,7 +20,7 @@ in range and not its own. Bad parts change nothing.
 A part whose title matches one of N's sub-issues reuses it, as does an open issue an earlier run filed for N but
 couldn't make a sub-issue (its body ends with N's mark, <!-- batch-split of #N -->, and the owner, the App or batch-gh's
 login filed it), which is made one now. Each other part is created with `needs-triage` and N's own labels, less the
-triage ones (needs-triage, needs-info, ready-for-human, ready-for-agent, wontfix and batch), its body ending with N's
+triage ones (needs-triage, needs-info, ready-for-human, ready-for-agent, wontfix and batch), in N's milestone, its body ending with N's
 mark, and made a sub-issue of N at once. Then each part is marked blocked by the parts its `after` names (GitHub's issue dependencies), adding
 only what a reused part lacks. Nothing on N itself changes. A rerun creates nothing again.
 
@@ -185,8 +185,9 @@ def main():
     try:
         subs = {x["title"].strip(): x for x in gh("api", "--paginate", f"{REPO}/{a.n}/sub_issues")}
         lost = strays(a.n, authors(), set(subs))
-        (view,) = gh("issue", "view", str(a.n), "--json", "labels")
+        (view,) = gh("issue", "view", str(a.n), "--json", "labels,milestone")
         labels = ["needs-triage"] + [l["name"] for l in view.get("labels", []) if l["name"] not in TRIAGE]
+        stone = {"milestone": view["milestone"]["number"]} if view.get("milestone") else {}
         issue, reused = [], []
         for p in parts:
             old = subs.get(p["title"])
@@ -201,7 +202,7 @@ def main():
                 gh("api", "-X", "POST", f"{REPO}/{a.n}/sub_issues", "-F", f"sub_issue_id={old['id']}")
                 continue
             body = f"{p['body'].rstrip()}\n\n{mark(a.n)}"
-            (new,) = gh("api", "-X", "POST", REPO, "--input", "-", stdin=json.dumps({"title": p["title"], "body": body, "labels": labels}))
+            (new,) = gh("api", "-X", "POST", REPO, "--input", "-", stdin=json.dumps({"title": p["title"], "body": body, "labels": labels, **stone}))
             issue.append({"id": new["id"], "number": new["number"]})
             reused.append(False)
             made.append(f"#{new['number']}")

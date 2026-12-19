@@ -2,8 +2,9 @@
 """The batch workflow's control panel (the runbook, Panel): a page on this computer that shows a
 run's progress and takes the owner's answers.
 
-  batch-panel up [--issues N ...]    starts the server unless it runs already, records what the run works on
-                                           (none: the queue), and prints the page's address
+  batch-panel up [--issues N ... | --milestone M]
+                                           starts the server unless it runs already, records what the run works on
+                                           (neither: the queue), and prints the page's address
   batch-panel ask --issue N --b64 B64 --sum SUM     B64: {"title": T, "batch": B, "questions": [...], "answers": [...]}
                                            puts an issue's questions to the owner: [{id, kind, question, options,
                                            recommendation, recommended, why}], recommended the
@@ -124,7 +125,7 @@ def load():
         s = json.loads((DIR / "panel.json").read_text())
     except FileNotFoundError:
         s = {}
-    for k, v in (("goal", []), ("issues", {}), ("rounds", []), ("paused", False)):
+    for k, v in (("goal", []), ("milestone", None), ("issues", {}), ("rounds", []), ("paused", False)):
         s.setdefault(k, v)
     return s
 
@@ -410,9 +411,10 @@ class Github(threading.Thread):
         self.wake, self.scope, self.prs, self.kept, self.error, self.at = threading.Event(), None, [], [], "", 0
 
     def read(self):
-        goal = load()["goal"]
-        if goal:
-            out = subprocess.run([sys.executable, str(BIN / "batch-scope"), "--named", *map(str, goal), "--max", "998", "--status"],
+        s = load()
+        which = ["--named", *map(str, s["goal"])] if s["goal"] else ["--milestone", str(s["milestone"])] if s["milestone"] else []
+        if which:
+            out = subprocess.run([sys.executable, str(BIN / "batch-scope"), *which, "--max", "998", "--status"],
                                  capture_output=True, text=True, cwd=ROOT, timeout=300)
             if out.returncode != 0:
                 raise Refused(out.stderr.strip()[:300])
@@ -466,7 +468,7 @@ def view():
     for k, it in s["issues"].items():
         it["title"] = it["title"] or known.get(int(k), "")
     return {
-        "paused": s["paused"], "goal": s["goal"], "rounds": s["rounds"][::-1],
+        "paused": s["paused"], "goal": s["goal"], "milestone": s["milestone"], "rounds": s["rounds"][::-1],
         "issues": {k: v for k, v in s["issues"].items() if int(k) not in closed},
         "steps": [x for x in steps if x.get("status") == "running" and x["age_s"] < 900],
         "settled": settled_lately(), "scope": scope_now(s), "prs": GITHUB.prs, "kept": GITHUB.kept, "github_error": GITHUB.error, "github_at": GITHUB.at,
@@ -567,9 +569,9 @@ def panel_pid(v):
     return pid if out.returncode == 0 and re.search(r"(^|/)batch-panel serve$", out.stdout.strip()) else None
 
 
-def up(goal):
+def up(goal, milestone=None):
     with state() as s:
-        s["goal"] = goal
+        s["goal"], s["milestone"] = goal, milestone
     v = running()
     # A panel of this code is kept as it is; anything else is stopped only once it is shown to be an older panel.
     if v is not None and v.get("version") != VERSION:
@@ -736,7 +738,9 @@ def json_in(b64, total):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("up").add_argument("--issues", nargs="*", type=int, default=[])
+    works_on = sub.add_parser("up").add_mutually_exclusive_group()
+    works_on.add_argument("--issues", nargs="*", type=int, default=[])
+    works_on.add_argument("--milestone", type=int)
     for name in ("ask", "decided", "round"):
         c = sub.add_parser(name)
         if name != "round":
@@ -748,7 +752,7 @@ def main():
     v = ap.parse_args()
     try:
         if v.cmd == "up":
-            up(v.issues)
+            up(v.issues, v.milestone)
         elif v.cmd == "serve":
             serve()
         elif v.cmd == "ask":

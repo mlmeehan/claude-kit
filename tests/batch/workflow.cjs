@@ -249,7 +249,7 @@ function fakes(o) {
       // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer) and the PRs
       // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
       // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set.
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, ...o.settings }
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
       return o.settings === null ? null : J(v)
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
@@ -509,6 +509,21 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
 
   ;({ r, calls, prompts } = await run({}, { issues: [100] }))
   check('named issues resolve their scope with the script', calls.includes('scope') && /batch-scope --named 100/.test(prompts.scope))
+
+  // A milestone: checked before an id is claimed, read again by each round, and followed as named issues are.
+  ;({ r, calls, prompts } = await run({}, { milestone: 3, exclude: [5] }))
+  check('a milestone is checked by the start, and resolves its scope with the script', /\nbatch-settings --start --milestone 3$/.test(prompts.settings) && calls.includes('scope') && !calls.includes('select') && /\nbatch-scope --milestone 3 --exclude 5 --max 98$/.test(prompts.scope))
+  check('  the panel is told', /\nbatch-panel up --milestone 3$/.test(prompts.panel))
+  check('  the next round is given it, not its issues', /batch-next --args '\{[^']*"milestone":3[^']*\}'/.test(r.next) && !/"issues"/.test(r.next))
+  check("  and the round's record isn't: rounds over two milestones still compare", !('milestone' in r.measured))
+  ;({ prompts } = await run({}, { milestone: 3, base: 'origin/7-batch-2026-12-04-1' }))
+  check('  a round of it on an open PR takes only what needs it', /\nbatch-scope --milestone 3 --on origin\/7-batch-2026-12-04-1 --max 98$/.test(prompts.scope))
+  ;({ r, calls } = await run({ settings: { milestone: null, problems: ['milestone 3 is closed: reopen it on GitHub to run it'] } }, { milestone: 3 }))
+  check("a milestone that can't be run stops the run, no id claimed", r.outcome === 'failed' && r.step === 'settings' && /milestone 3 is closed/.test(r.reasons[0]) && !calls.includes('batch id'))
+  ;({ r, calls } = await run({ settings: { milestone: 4 } }, { milestone: 3 }))
+  check('a start that checked another milestone, or none, is a dead step', r.outcome === 'failed' && r.reasons[0] === 'the settings step died' && calls.filter((c) => c === 'settings').length === 2)
+  ;({ r } = await run({ settings: { milestone: null } }, { milestone: 3 }))
+  check('  with no problem given either', r.outcome === 'failed' && r.reasons[0] === 'the settings step died')
 
   // Triage and the Decider.
   const boss = { escalate: true }
@@ -1177,6 +1192,16 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     ;({ calls, prompts } = await runRaw({ par: 3 }, args))
     check(`args ${JSON.stringify(args)} name ${named}`, calls.includes('scope') && prompts.scope.includes(`--named ${named} --max 98`))
   }
+  for (const args of ['milestone 3', ' Milestone  #3 ', { milestone: 3 }, { milestone: '3' }, '{"milestone": 3}', { issues: [], milestone: 3 }]) {
+    ;({ calls, prompts } = await runRaw({ par: 3 }, args))
+    check(`args ${JSON.stringify(args)} take milestone 3`, calls.includes('scope') && !calls.includes('select') && /\nbatch-scope --milestone 3 --max 98$/.test(prompts.scope))
+  }
+  for (const [args, why] of [['milestone v1.2', /number, the one in its GitHub URL/], ['milestone', /number, the one in its GitHub URL/], ['milestone 3 48', /number, the one/], ["milestone 3 don't land", /number, the one/],
+    [{ milestone: 'v1.2' }, /number, the one/], [{ milestone: 0 }, /number, the one/], [{ milestone: [3, 4] }, /number, the one/], [{ milestone: 3, issues: [48] }, /a milestone or issues, not both/]]) {
+    let err = null
+    try { await runRaw({}, args) } catch (e) { err = e }
+    check(`args ${JSON.stringify(args)} are refused, saying why`, err && /^batch args: .*Starting a run/.test(err.message) && why.test(err.message))
+  }
   for (const args of [undefined, null, '', '  ', {}]) {
     ;({ calls } = await runRaw({ par: 3 }, args))
     check(`args ${JSON.stringify(args)} take the queue`, calls.includes('select') && !calls.includes('scope'))
@@ -1280,6 +1305,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     { label: 'settings', cmd: 'batch-settings --start', model: 'haiku', n: 1, died: 2 },
     { label: 'panel', cmd: 'batch-panel up', model: 'haiku', n: 1, died: 2, no: 2, noOpt: { noPanel: true } },
     { label: 'scope', cmd: 'batch-scope --named 100 --max 98', model: 'sonnet', args: { issues: [100] }, n: 1, died: 1 },
+    { label: 'scope', cmd: 'batch-scope --milestone 3 --max 98', model: 'sonnet', args: { milestone: 3 }, n: 1, died: 1 },
     { label: 'leftovers', cmd: 'batch-leaf leftovers 2026-12-05-1', model: 'haiku', n: 1, died: 2 },
     { label: 'capacity #1', cmd: /^batch-capacity --wait --reserve [01]$/, model: 'haiku', n: 1, died: 2, dies: 7, diedAll: 7, no: 7, noOpt: { noCap: 1 } },
     { label: 'owner check', cmd: 'batch-land --owner 9', model: 'haiku', args: { land: false }, n: 1, died: 2 },

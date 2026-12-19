@@ -176,6 +176,9 @@ check command 0 "batch-runbook 'Command'"
 check command 2 'batch-gh pr view 9 --json state --jq .state'
 check command 2 'batch-gh pr merge 9'
 check command 0 'batch-settings'
+check command 0 'batch-settings --start --milestone 3'
+check command 0 'batch-scope --milestone 3 --exclude 5 --max 98'
+check command 0 'batch-panel up --milestone 3'
 check command 0 'batch-capacity --wait --reserve 1'
 check command 0 'batch-parents 12 14'
 # batch-slices is read-only: the command role runs it (the Review slices step); every other role may too, and its

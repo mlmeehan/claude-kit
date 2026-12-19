@@ -82,12 +82,13 @@ A batch run makes thousands of GitHub calls: the scope, briefs, the panel's read
 
 ## Starting a run
 
-Run `/batch:batch 48`, or `/batch:batch #48, 50`, to name issues; with no argument it takes the queue. Each uses the defaults below. As soon as the run starts, the owner's session tells the owner the panel's address, `http://127.0.0.1:<BATCH_PANEL_PORT>`. For any other setting, give `args` as an object, or as JSON after the command. Words and keys the workflow doesn't know are refused before any agent starts.
+Run `/batch:batch 48`, or `/batch:batch #48, 50`, to name issues, or `/batch:batch milestone 3` for a GitHub milestone, by the number in its URL (`.../milestone/3`), never its title; with no argument it takes the queue. Each uses the defaults below. As soon as the run starts, the owner's session tells the owner the panel's address, `http://127.0.0.1:<BATCH_PANEL_PORT>`. For any other setting, give `args` as an object, or as JSON after the command. Words and keys the workflow doesn't know are refused before any agent starts.
 
 The object's keys, all optional:
 
 - `batch`: `<date>-<k>`, by default the next ([Batch id](#batch-id)).
 - `issues`: the named issues ([Scope](#scope)).
+- `milestone`: one milestone's number, in place of `issues` ([Scope](#scope)). Never both.
 - `exclude`: issues in a pending batch, or waiting on an owner answer.
 - `base`: `origin/main`, or a passed batch PR's branch, which then takes only the issues that need it.
 - `max`: 10.
@@ -103,13 +104,14 @@ A run goes on, a round at a time, until every issue it was given is closed or wa
 3. Run the command in the result's `next`, `batch-next --args '<next_args>'`, pass on its line when a [retro](#retro) is due, and do what it prints:
    - `run`: start `/batch:batch` again with its `args`, unchanged.
    - `wait`: nothing can build until the owner answers, merges or unpauses. Tell the owner, then run the same command with `--wait` as a background command, which costs nothing and wakes the session when it isn't `wait` any more.
-   - `done`: tell the owner what was left out, and stop.
+   - `done`: tell the owner what was left out, and stop. For a run over a milestone it names the `milestone`: give its title. When it is still open and nothing was left out, say that closing it is theirs to do.
 
 How a round starts, and why a run ends:
 
 - **The base.** A round starts from `origin/main`, so a PR that waits on the owner holds up only the issues that need it. When nothing there can build, one starts on the oldest passed batch PR (labeled `batch-passed`) that a waiting issue needs. A PR stacked so waits on the one below: the Ledger names the base's open issues, and the batch waits on the owner.
 - **No issue is tried for ever.** An issue that got stuck, or whose triage died, is tried again in the next round; the second time, the panel asks the owner what to do. A batch PR that didn't pass keeps its issues out until it closes or merges.
-- **The queue.** A run given no issue goes on until nothing in the queue can build.
+- **A milestone** is read again as each round starts, so an issue put in it joins the next round, and one taken out leaves, unless something still in scope reaches it. A round under way keeps the issues it has. The owner stops the run by closing the milestone: the round ends as it would, no other starts, and `done` lists what was still open. The run never closes a milestone, and never puts its PRs in one, since GitHub counts them in its progress.
+- **The queue.** A run given no issue and no milestone goes on until nothing in the queue can build.
 
 ## Panel
 
@@ -117,6 +119,7 @@ A page at `http://127.0.0.1:<BATCH_PANEL_PORT>` (8790 unless the settings name a
 
 - **Questions** are a decision that is the owner's, information an issue lacks, a task only the owner can do, an issue with nothing to build, or one stuck twice. They are there as soon as the issue's triage ends.
 - **An answer** goes into its issue's `## Decided` section, dated, under the question's id, and can be changed on the page until its issue builds. Once every question on an issue is answered, the issue joins the round if that round hasn't started its review, and otherwise the next round. Either way, its triage reads the answers there ([Owner questions](#owner-questions)).
+- **The top line** says what the run works on (the issues named, the milestone's title, or the queue) and how many issues are closed and open. A milestone's closed issues count, whoever closed them.
 - **Leftover work** lists each unfinished branch, and any batch's branch holding commits that aren't on GitHub.
 - **Skip** leaves an issue out of the run, and **Pause** lets the round finish and starts no other.
 - **Settled without you** lists the latest decisions the Decider [settled](#decider) itself, with each answer and its sources, once their round has ended. The owner can mark one as one they'd have made differently, with a note. Nothing asks for a mark, no round waits on one, and it changes neither the issue nor what was built: it goes in the round's [record](#round-records), for the next [retro](#retro).
@@ -278,7 +281,7 @@ The owner's reference to the command steps, in the order a round runs them: what
 
 ### Settings
 
-The first step, the start: `batch-settings --start`, in the foreground with a Bash timeout of 600000 ms. It reads three parts, each whatever the others found, and the script decides on all of them: the settings, the [Jev check](#jev-check) and the [landing marker](#landing-marker), one JSON object. The settings are what plain `batch-settings` prints: the owner's paths (`BATCH_OWNER_PATHS`), whether Jev is on (`BATCH_JEV`), the worktree folder (`worktrees`, which the script passes to the Integration branch and Build steps) and setup command, the gate and the land mode, and `problems`: what `batch-settings --check` finds (no gate, an owner pattern `grep -E` refuses, a panel port that isn't one, land settings `batch-land` would refuse: a `BATCH_LAND` that is none of `gh`, `ready` and `command`, `command` with no `BATCH_LAND_CMD`, a `BATCH_LAND_EXITS` that isn't `N=next` words, a land wait, poll, settle or auto-merge time that isn't whole seconds above 0, a call limit (`BATCH_LAND_CALL_S`) outside 1 to 60, a settle not shorter than the wait, or a wait and settle over 540 s together; a gate wait or poll, `BATCH_GATE_WAIT_S` and `BATCH_GATE_POLL_S`, that isn't whole seconds above 0, or a gate wait over 540 s), but Jev, which the [Jev check](#jev-check) asks. To them `--start` adds `jev_ok` and `landing`, below, and `preflight_ok`: with `BATCH_PREFLIGHT` set, the project's own check that a run may start, run once from the project's root and cut off after `BATCH_PREFLIGHT_S` (120) seconds, `{ok, why}`, why its exit and last line; a failed one ends the run, saying why. The script takes the object only when they agree with the settings (`jev_ok` null exactly when Jev is off, `landing` a list of PR numbers or null, `preflight_ok` null exactly when no preflight is set). The workflow's script reads no file, so this step reads them for it, and any step that needs a setting runs plain `batch-settings` itself. A failure ends the run, and so does any problem, before an id is claimed and before any PR is held.
+The first step, the start: `batch-settings --start`, in the foreground with a Bash timeout of 600000 ms. It reads three parts, each whatever the others found, and the script decides on all of them: the settings, the [Jev check](#jev-check) and the [landing marker](#landing-marker), one JSON object. The settings are what plain `batch-settings` prints: the owner's paths (`BATCH_OWNER_PATHS`), whether Jev is on (`BATCH_JEV`), the worktree folder (`worktrees`, which the script passes to the Integration branch and Build steps) and setup command, the gate and the land mode, and `problems`: what `batch-settings --check` finds (no gate, an owner pattern `grep -E` refuses, a panel port that isn't one, land settings `batch-land` would refuse: a `BATCH_LAND` that is none of `gh`, `ready` and `command`, `command` with no `BATCH_LAND_CMD`, a `BATCH_LAND_EXITS` that isn't `N=next` words, a land wait, poll, settle or auto-merge time that isn't whole seconds above 0, a call limit (`BATCH_LAND_CALL_S`) outside 1 to 60, a settle not shorter than the wait, or a wait and settle over 540 s together; a gate wait or poll, `BATCH_GATE_WAIT_S` and `BATCH_GATE_POLL_S`, that isn't whole seconds above 0, or a gate wait over 540 s), but Jev, which the [Jev check](#jev-check) asks. To them `--start` adds `jev_ok` and `landing`, below, and `preflight_ok`: with `BATCH_PREFLIGHT` set, the project's own check that a run may start, run once from the project's root and cut off after `BATCH_PREFLIGHT_S` (120) seconds, `{ok, why}`, why its exit and last line; a failed one ends the run, saying why. For a run over a milestone the command is `batch-settings --start --milestone <number>`, which adds `milestone`: the number when GitHub says it is open, else null, with a problem that says whether it is closed, missing or couldn't be read. The script takes the object only when they agree with the settings (`jev_ok` null exactly when Jev is off, `landing` a list of PR numbers or null, `preflight_ok` null exactly when no preflight is set, `milestone` the run's own, or null with a problem). The workflow's script reads no file, so this step reads them for it, and any step that needs a setting runs plain `batch-settings` itself. A failure ends the run, and so does any problem, before an id is claimed and before any PR is held.
 
 ### Jev check
 
@@ -294,17 +297,22 @@ After the start and the holds of the [landing marker](#landing-marker), and the 
 
 ### Scope
 
-When the run names issues, only they and what they reach are in scope: their sub-issues at any depth and their blockers, transitively, and those issues' own sub-issues and blockers. `batch-scope --named <issues> [--exclude <issues>] --max 98`, with `--on <base>` for a round on a batch PR's branch, resolves the graph through GitHub so every run reads it alike:
+When the run names issues (a milestone differs as below), only they and what they reach are in scope: their sub-issues at any depth and their blockers, transitively, and those issues' own sub-issues and blockers. `batch-scope --named <issues> [--exclude <issues>] --max 98`, with `--on <base>` for a round on a batch PR's branch, resolves the graph through GitHub so every run reads it alike:
 
 - **Only leaves build.** A parent is listed in `parents` and never built; a blocker that is a parent stands for its open leaves.
 - **Build order** is blockers first (a topological sort), ties by the order given, then number. A leaf waits on its own blockers and its ancestors'.
 - **Skips**, each with its reason (`why`, for people), its `kind` from a fixed list (`lib/common.py`'s `SKIP_KINDS`) and `final`, whether it stays out whatever the owner answers or merges this run: `batch-next` and the panel go by `kind`, never the words. The skips: the labels `wontfix` or `batch`; a question open on the [panel](#panel), or a skip there; `exclude`; an open PR that closes it; a `<n>-<slug>` branch on origin (the issue's work branch), but not a batch's whose PR doesn't close it; a dependency cycle; waiting on a skipped issue.
 - **`needs-info` and `ready-for-human`** issues are taken in, and triage asks the owner for what they lack.
+- **A milestone's** scope is `batch-scope --milestone <number> [--exclude <issues>] --max 98`, with `--on <base>` as above: the open issues it holds at that moment, whatever their triage labels, and what they reach. It goes by the rules above, but for these:
+  - A sub-issue in another milestone is left out with all under it (kind `other-milestone`), unless an issue in scope waits on it or on a parent above it. One in no milestone is taken.
+  - A blocker is taken whole, whatever milestone it or its sub-issues are in.
+  - Ties in the build order go by [Selection](#selection)'s ranking, over the whole scope.
+  - A milestone that is closed, or gone, builds nothing. Each issue still open in a closed one is skipped (kind `milestone-closed`), which ends the run.
 - A leaf builds only after each in-batch blocker merged to the integration branch, and stays out when a blocker left the batch; it may touch its blocker's files, since the two never build at once.
 
 ### Selection
 
-With no named issues, `batch-scope --queue [--exclude <issues>] --max <max>` (with `--on <base>` for a round on a batch PR's branch) ranks the queue in code: the open issues labeled `ready-for-agent` or `needs-triage`, by a `P1` to `P3` label where there is one (none comes after `P3`), then how many of those issues wait on it, then age. It then skips as Scope does, and also skips one labeled `needs-info` or `ready-for-human`, or with open sub-issues or an open blocker outside the queue. `queue_empty` is true when nothing eligible is left past the order.
+With no named issues and no milestone, `batch-scope --queue [--exclude <issues>] --max <max>` (with `--on <base>` for a round on a batch PR's branch) ranks the queue in code: the open issues labeled `ready-for-agent` or `needs-triage`, by a `P1` to `P3` label where there is one (none comes after `P3`), then how many of those issues wait on it, then age. It then skips as Scope does, and also skips one labeled `needs-info` or `ready-for-human`, or with open sub-issues or an open blocker outside the queue. `queue_empty` is true when nothing eligible is left past the order.
 
 ### Leftovers
 
@@ -312,7 +320,7 @@ With no named issues, `batch-scope --queue [--exclude <issues>] --max <max>` (wi
 
 ### Split
 
-`batch-split <n> --from-issue --sum <bytes>:<crc32>` files the parts triage returned ([Triage](#triage)). Whole issue bodies run to several KB, too long for a command agent to retype as base64, so triage posts them on the issue in an Agent Split comment, and the script reads the latest one posted by the repository's owner, or the batch App when one is set up, else the login `batch-gh` runs as (on an organization's repository the owner is the organization). Each part's body ends with `<!-- batch-split of #<n> -->`, so a rerun after a part was filed but not made a sub-issue links that one instead of filing it again. `--sum` is the UTF-8 length and CRC-32 of the parts triage returned, as compact JSON: parts on the issue that differ from them exit 65, and nothing is filed. (`--b64 '<base64>' --sum ...`, `--parts-file <file>` or stdin, for the owner's use.) It lists the issue's sub-issues first and reuses one with the same title. Each other part, in order, it files as a sub-issue of `<n>` with `needs-triage` and the issue's own other labels, its body on stdin, never on a command line; then it marks what each part's `after` names as blocking it (GitHub's issue dependencies), adding none twice. It changes nothing on the issue itself, and prints `{"created": [...]}`, every part's number.
+`batch-split <n> --from-issue --sum <bytes>:<crc32>` files the parts triage returned ([Triage](#triage)). Whole issue bodies run to several KB, too long for a command agent to retype as base64, so triage posts them on the issue in an Agent Split comment, and the script reads the latest one posted by the repository's owner, or the batch App when one is set up, else the login `batch-gh` runs as (on an organization's repository the owner is the organization). Each part's body ends with `<!-- batch-split of #<n> -->`, so a rerun after a part was filed but not made a sub-issue links that one instead of filing it again. `--sum` is the UTF-8 length and CRC-32 of the parts triage returned, as compact JSON: parts on the issue that differ from them exit 65, and nothing is filed. (`--b64 '<base64>' --sum ...`, `--parts-file <file>` or stdin, for the owner's use.) It lists the issue's sub-issues first and reuses one with the same title. Each other part, in order, it files as a sub-issue of `<n>` with `needs-triage` and the issue's own other labels, in the issue's milestone when it has one, its body on stdin, never on a command line; then it marks what each part's `after` names as blocking it (GitHub's issue dependencies), adding none twice. It changes nothing on the issue itself, and prints `{"created": [...]}`, every part's number.
 
 The parts join the next round, and the issue closes once they are all closed ([Parents](#parents)).
 

@@ -7,8 +7,20 @@ The language of claude-kit's plugins. So far it covers the batch workflow: agent
 ### The work
 
 **Run**:
-The whole loop over the issues the owner named, or over the queue, from the first **Round** until nothing is left to build.
+The whole loop over the issues the owner named, over a **Milestone**, or over the **Queue**, from the first **Round** until nothing is left to build.
 _Avoid_: session, job
+
+**Scope**:
+The issues a **Run** may build: the ones it was given, and what they reach.
+_Avoid_: goal, backlog
+
+**Queue**:
+The open issues labeled ready for an agent or waiting for triage, which a **Run** takes when it is given nothing else.
+_Avoid_: backlog
+
+**Milestone**:
+A GitHub milestone the **Owner** gives a **Run** in place of named issues. Its issues are whatever it holds as each **Round** starts, not what it held when the **Run** began.
+_Avoid_: epic, release, phase
 
 **Round**:
 One batch: a set of issues triaged, built, reviewed together and shipped in one pull request.

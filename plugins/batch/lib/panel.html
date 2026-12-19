@@ -108,7 +108,7 @@ const draw=()=>{
   const rows=g?[...g.order.map((x)=>({...x,why:busy.get(x.number)?`${busy.get(x.number)}, now`:x.blocked_by.length?`after ${x.blocked_by.map((b)=>'#'+b).join(', ')}`:'to build'})),...g.skipped.map((x)=>({...x,why:x.why.replace(' (skipped)','')}))].filter((x)=>!skipped.some((i)=>i.n===x.number)).map((x)=>({...x,why:waits.has(x.number)?'waits on your answer':x.why})):[]
   const tr=(n,title,why,act)=>el('tr',{},el('td',{},link(n)),el('td',{},el('div',{textContent:title}),el('div',{className:'mu',textContent:why})),el('td',{className:'act'},act))
   $('list').replaceChildren(
-    ...(rows.length||skipped.length?[el('div',{className:'card'},el('table',{},...rows.map((x)=>tr(x.number,x.title||'',x.why,skipBtn(x.number,true))),...skipped.map((i)=>tr(i.n,i.title,'skipped by you',skipBtn(i.n,false)))))]:[el('p',{className:'mu',textContent:S.goal.length?(g?'No issue is left.':'Reading GitHub…'):'This run takes the queue.'})]),
+    ...(rows.length||skipped.length?[el('div',{className:'card'},el('table',{},...rows.map((x)=>tr(x.number,x.title||'',x.why,skipBtn(x.number,true))),...skipped.map((i)=>tr(i.n,i.title,'skipped by you',skipBtn(i.n,false)))))]:[el('p',{className:'mu',textContent:S.goal.length||S.milestone?(g?'No issue is left.':'Reading GitHub…'):'This run takes the queue.'})]),
     ...(g&&g.done.length?[el('details',{},el('summary',{textContent:`${g.done.length} closed`}),el('table',{},...g.done.map((x)=>el('tr',{},el('td',{},link(x.number)),el('td',{textContent:x.title})))))]:[]))
   // Leftover work
   $('left').hidden=!S.kept.length
@@ -124,7 +124,9 @@ const draw=()=>{
   const said={merged:'Merged',clean:'Passed: merge its PR',escalated:'Needs you',nothing:'Built nothing',failed:'Failed'}
   $('rounds').replaceChildren(S.rounds.length?el('div',{className:'card'},el('table',{},...S.rounds.map((r)=>el('tr',{},el('td',{textContent:r.batch}),el('td',{},el('div',{},said[r.outcome]||r.outcome,r.pr?', ':'',r.pr?web(r.url,'PR #'+r.pr):'',r.merged&&r.merged.length?`: ${r.merged.map((n)=>'#'+n).join(', ')}`:''),...(r.reasons||[]).map((x)=>el('div',{className:'mu',textContent:x})),...(r.stuck||[]).map((x)=>el('div',{className:'mu',textContent:`#${x.number} stuck: ${x.why}`}))),el('td',{className:'mu act',textContent:ago(r.at)}))))):el('p',{className:'mu',textContent:'None yet.'}))
   // Top line
-  const parts=[S.goal.length?S.goal.map((n)=>'#'+n).join(', '):'The queue']
+  const stone=g&&g.milestone&&g.milestone.number===S.milestone?g.milestone:null // null until the milestone's first read
+  const parts=[S.goal.length?S.goal.map((n)=>'#'+n).join(', '):S.milestone?`Milestone ${stone&&stone.title||S.milestone}`:'The queue']
+  if(stone&&stone.state!=='open')parts.push(stone.state==='closed'?'closed, so no other round starts':'no longer on GitHub')
   if(g)parts.push(`${g.done.length} closed, ${g.order.length+g.skipped.filter((x)=>x.why!=='every sub-issue is closed').length} open`)
   if(nq)parts.push(`${nq} ${nq===1?'question':'questions'} for you`)
   if(S.paused)parts.push('paused')

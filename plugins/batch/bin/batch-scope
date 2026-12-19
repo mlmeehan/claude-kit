@@ -4,7 +4,9 @@
   batch-scope --named N [N ...]  [--exclude N ...] [--max 10]
   batch-scope --ranked N [N ...] [--exclude N ...] [--max 10]
   batch-scope --queue [--exclude N ...] [--max 10]
-  either with [--on BRANCH] [--status]
+  batch-scope --milestone M [--exclude N ...] [--max 10]
+  any with [--on BRANCH] [--status]
+  batch-scope --milestone M --probe
   batch-scope --landing
 
 --named: the scope is the named issues and everything they reach, transitively: each issue's sub-issues (children,
@@ -14,6 +16,11 @@ batch-next use --queue);
 an open blocker outside them, or open sub-issues, skips an issue.
 --queue: the Selection step's ranking, in code: the open issues labeled ready-for-agent or needs-triage, ranked by a P1
 to P3 label (none comes after P3), then how many of them wait on it (name it in blocked_by), then age; then as --ranked.
+--milestone: the open issues GitHub's milestone M (its number, as in its URL) holds now and everything they reach, as
+with --named, ranked as --queue ranks; but a sub-issue that is in another milestone is left out, with all under it,
+unless an issue in scope waits on it or on a parent above it. The object also has `milestone`: {"number", "title",
+"state"}, its state open, closed, or missing when the repository has none of that number. One that isn't open builds
+nothing: each issue still open in it is skipped. With --probe it prints {"milestone": {...}} alone, reading no issue.
 
 Only an open leaf (an issue with no open sub-issue) is built; a parent never is, and with --named one whose sub-issues
 are all closed is listed in `finished` with one of them, for batch-parents. A leaf waits on each open blocker of
@@ -27,7 +34,8 @@ a skipped issue.
 
 --on BRANCH: for a round built on an open batch PR's branch. The issues its commits carry ("GH #<n>:" subjects past
 origin/main) count as closed, and only the leaves that wait on one of them, or on such a leaf, are in the order.
---status adds `done`, the closed sub-issues, and titles to `skipped`, for the panel.
+--status adds `done`, the closed sub-issues (and the milestone's own closed issues), and titles to `skipped`, for the
+panel.
 
 `order` holds at most --max + 2 leaves, a prefix of the build order, so it never holds a leaf without what it waits on;
 `queue_empty` is true when nothing eligible is left past it.
@@ -39,7 +47,7 @@ the owner answers or merges in this run, beside `why`, the words for people: a r
 on every exit but one it couldn't hold (or one whose land command still runs): one still labeled was left by a land that never finished (a killed session) and
 may be ready, auto-merge on. The workflow holds each (batch-land --hold) before it starts. Prints {"landing": [n]}.
 
-Otherwise prints one JSON object: {"order": [{"number", "title", "blocked_by"}], "parents": [n], "skipped": [{"number", "kind", "final", "why"}],
+Otherwise prints one JSON object (with --milestone, plus `milestone`): {"order": [{"number", "title", "blocked_by"}], "parents": [n], "skipped": [{"number", "kind", "final", "why"}],
 "finished": [{"number", "child"}], "queue_empty": bool}. Exits 0, 2 on usage, 1 when GitHub can't be read. Reads GitHub
 through batch-gh (BATCH_GH overrides it, for tests) and branches through `git ls-remote origin`. The issues come through
 GraphQL, CHUNK to a call: REST took three calls an issue.
@@ -61,10 +69,15 @@ ASK_LABELS = ("needs-info", "ready-for-human")
 PANEL = STATE / "panel.json"
 CHUNK = 20
 FIELDS = """fragment f on Issue {
-  number title state labels(first: 100) { nodes { name } }
-  subIssues(first: 100) { pageInfo { hasNextPage } nodes { number title state } }
-  blockedBy(first: 100) { pageInfo { hasNextPage } nodes { number title state } }
+  number title state createdAt milestone { number } labels(first: 100) { nodes { name } }
+  subIssues(first: 100) { pageInfo { hasNextPage } nodes { number title state milestone { number } } }
+  blockedBy(first: 100) { pageInfo { hasNextPage } nodes { number title state milestone { number } } }
 }"""
+
+MILESTONE = """query($owner: String!, $repo: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $repo) {
+  milestone(number: $number) { number title state
+    issues(first: 100, after: $after, states: [STATES]) { pageInfo { hasNextPage endCursor } nodes { number title state } } }
+} }"""
 
 
 def gh(*args):
@@ -150,10 +163,34 @@ class Graph:
             self.needs_carried.add(n)
 
 
+def milestone(number, closed=False, probe=False):
+    """The milestone, and its open issues, with its closed ones if asked: ({"number", "title", "state"}, [issue]). A
+    probe reads the first page only, for the milestone alone."""
+    it, held, after = None, [], []
+    query = MILESTONE.replace("STATES", "OPEN, CLOSED" if closed else "OPEN")
+    while True:
+        it = gh("api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-F", f"number={number}", *after, "-f", f"query={query}")[0]["data"]["repository"]["milestone"]
+        if it is None:
+            return {"number": number, "title": "", "state": "missing"}, []
+        held += it["issues"]["nodes"]
+        page = it["issues"]["pageInfo"]
+        if probe or not page["hasNextPage"]:
+            break
+        after = ["-f", f"after={page['endCursor']}"]
+    for x in held:
+        x["state"] = x["state"].lower()
+    return {"number": it["number"], "title": it["title"], "state": it["state"].lower()}, held
+
+
 def queue(g):
-    """The queue in the Selection step's order: a P1 to P3 label, then how many queued issues wait on it, then age."""
+    """The queue, in the Selection step's order."""
     rows = gh("issue", "list", "--state", "open", "--limit", "500", "--search", "label:ready-for-agent,needs-triage", "--json", "number,labels,createdAt")
     g.load([r["number"] for r in rows])
+    return ranking(g, rows)
+
+
+def ranking(g, rows):
+    """The issues in the Selection step's order: a P1 to P3 label, then how many of them wait on it, then age."""
     waiting = {}
     for r in rows:
         for b in g.blockers.get(r["number"], []):
@@ -173,13 +210,19 @@ def main():
     mode.add_argument("--named", nargs="+", type=int)
     mode.add_argument("--ranked", nargs="+", type=int)
     mode.add_argument("--queue", action="store_true")
+    mode.add_argument("--milestone", type=int)
     mode.add_argument("--landing", action="store_true")
     ap.add_argument("--exclude", nargs="*", type=int, default=[])
     ap.add_argument("--max", type=int, default=10)
     ap.add_argument("--on")
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--probe", action="store_true")
     try:
         a = ap.parse_args()
+        if a.milestone is not None and a.milestone < 1:
+            ap.error(f"{a.milestone} isn't a milestone's number")
+        if a.probe and a.milestone is None:
+            ap.error("--probe goes with --milestone")
     except SystemExit as e:
         sys.exit(2 if e.code else 0)
 
@@ -187,22 +230,54 @@ def main():
         prs = gh("pr", "list", "--state", "open", "--label", LANDING, "--limit", "500", "--json", "number")
         print(json.dumps({"landing": sorted(p["number"] for p in prs)}))
         return
+    stone, held = milestone(a.milestone, a.status, a.probe) if a.milestone else (None, [])
+    if a.probe:
+        print(json.dumps({"milestone": stone}))
+        return
+    if stone and stone["state"] != "open":
+        # Closing it is how the owner stops a run over it: nothing builds, and nothing still open in it waits.
+        out = {"order": [], "parents": [], "finished": [], "queue_empty": True, "milestone": stone,
+               "skipped": [{"number": x["number"], "kind": "milestone-closed", "final": SKIP_KINDS["milestone-closed"], "why": f"milestone {a.milestone} is closed"}
+                           for x in sorted(held, key=lambda x: x["number"]) if x["state"] == "open"]}
+        if a.status:
+            titles = {x["number"]: x["title"] for x in held}
+            for x in out["skipped"]:
+                x["title"] = titles[x["number"]]
+            out["done"] = [{"number": n, "title": titles[n]} for n in sorted(x["number"] for x in held if x["state"] != "open")]
+        print(json.dumps(out))
+        return
     g = Graph(carried_by(a.on) if a.on else ())
     if a.queue:
         a.ranked = queue(g)
         if not a.ranked:
             print(json.dumps({"order": [], "parents": [], "skipped": [], "finished": [], "queue_empty": True}))
             return
-    given = a.named or a.ranked
-    rank = {n: i for i, n in enumerate(given)}
-    scope, level = [], list(dict.fromkeys(given))
-    # The scope: --named walks children and blockers transitively, a level at a time; --ranked takes the given issues alone.
+    given = a.named or a.ranked or [x["number"] for x in held if x["state"] == "open"]
+    # The scope: --named and --milestone walk children and blockers transitively, a level at a time; --ranked takes the
+    # given issues alone. `whole`: the issues wanted with every sub-issue, whatever its milestone: all of them with
+    # --named, and with --milestone each blocker and all under it, since what it blocks waits for the whole of it. One
+    # reached first without is walked again once it is wanted whole.
+    reach = bool(a.named or stone)
+    scope, level, whole, elsewhere = [], list(dict.fromkeys(given)), set(a.named or ()), {}
     while level:
         g.load(level)
         live = [n for n in level if g.is_open(g.issue[n])]
-        scope += live
-        reached = [x for n in live for x in g.children[n] + g.blockers[n]] if a.named else []
-        level = [x for x in dict.fromkeys(reached) if x not in g.children]
+        scope += [n for n in live if n not in scope]
+        reached = {}  # issue -> whether it is wanted whole
+        for n in live if reach else ():
+            for x in g.children[n]:
+                other = (g.issue[x].get("milestone") or {}).get("number", a.milestone)
+                if n in whole or other == a.milestone:
+                    reached[x] = reached.get(x, False) or n in whole
+                else:
+                    elsewhere[x] = other
+            for x in g.blockers[n]:
+                reached[x] = True
+        level = [x for x, all_of_it in reached.items() if x not in g.children or (all_of_it and x not in whole)]
+        whole |= {x for x, all_of_it in reached.items() if all_of_it}
+    if stone:
+        given = ranking(g, [g.issue[n] for n in scope])
+    rank = {n: i for i, n in enumerate(given)}
     in_scope = set(scope)
 
     parent_of = {}
@@ -223,10 +298,13 @@ def main():
         return out
 
     skipped = {}
-    finished = [n for n in scope if a.named and g.subs[n] and not g.children[n]]
+    finished = [n for n in scope if reach and g.subs[n] and not g.children[n]]
     leaves = [n for n in scope if not g.children[n] and n not in finished]
     for n in finished:
         skipped[n] = ("finished", "every sub-issue is closed")
+    for n, other in elsewhere.items():
+        if n not in in_scope:
+            skipped[n] = ("other-milestone", f"in another milestone ({other})")
     parents = sorted(n for n in scope if g.children[n])
     for n in parents:
         if a.ranked:
@@ -326,11 +404,15 @@ def main():
         "finished": [{"number": n, "child": g.subs[n][0]} for n in finished if not any(c in g.carried for c in g.subs[n])],
         "queue_empty": len(order) <= cap,
     }
+    if stone:
+        out["milestone"] = stone
     if a.status:
+        for x in held:
+            g.issue.setdefault(x["number"], x)
         title = lambda n: g.issue[n].get("title", "")
         for x in out["skipped"]:
             x["title"] = title(x["number"])
-        done = sorted({c for n in scope for c in g.subs[n] if not g.is_open(g.issue[c])})
+        done = sorted({c for n in scope for c in g.subs[n] if not g.is_open(g.issue[c])} | {x["number"] for x in held if not g.is_open(g.issue[x["number"]])})
         out["done"] = [{"number": n, "title": title(n)} for n in done]
     print(json.dumps(out))
 
