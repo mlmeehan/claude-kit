@@ -19,6 +19,11 @@
       "name": "batch",
       "source": "./plugins/batch",
       "description": "Runs a batch of GitHub issues through triage, test-first builds in worktrees, a whole-branch review, the project's gate and CI, and lands one PR per round, with the owner's questions on a local panel."
+    },
+    {
+      "name": "safe-cleanup",
+      "source": "./plugins/safe-cleanup",
+      "description": "Asks before a git cleanup that can lose work (a forced worktree removal, git branch -D, a remote branch deletion) and lists what would go, with a skill for tidying up after a merged PR."
     }
   ]
 }

@@ -44,7 +44,7 @@ for f in "$@"; do
     tests/batch/round.py) add tally.sh ;;
     tests/batch/env.sh | tests/batch/run.sh | plugins/batch/*) add ALL ;;
     tests/batch/*.sh) [[ -f $here/${f##*/} ]] && add "${f##*/}" ;;
-    plugins/* | tests/hooks.sh) add hooks.sh ;;
+    plugins/* | tests/hooks.sh | tests/safe-cleanup.sh) add hooks.sh ;;
     .claude/hooks/* | tests/privacy.sh | tests/tooling.sh | .gitleaks.toml) add tooling.sh ;;
   esac
 done
