@@ -13,8 +13,17 @@ check "an ordinary prompt passes" test -z "$out"
 code=$(printf 'c%.0s' {1..44})
 out=$(jq -n --arg p "here: $code" '{prompt: $p}' | "$otp")
 check "a prompt holding a key touch is blocked" test "$(jq -r .decision <<<"$out")" = block
+check "  and the block message leaves the prompt out" test "$(jq -r '.hookSpecificOutput | "\(.hookEventName) \(.suppressOriginalPrompt)"' <<<"$out")" = "UserPromptSubmit true"
+check "  nor does the hook's own output hold the code" test "${out/$code/}" = "$out"
 out=$(jq -n --arg p "${code:0:43}" '{prompt: $p}' | "$otp")
 check "43 modhex characters are not a key touch" test -z "$out"
+out=$(jq -n --arg p $'x\n'"${code:0:43}"$'\t'"${code:0:43}" '{prompt: $p}' | "$otp")
+check "  nor with the letter of a JSON escape before them" test -z "$out"
+out=$(jq -n --arg p $'a \\ b\n'"$code"$'\nc' '{prompt: $p}' | "$otp")
+check "a key touch on a line of its own is blocked" test "$(jq -r .decision <<<"$out")" = block
+mkdir "$tmp/nojq"; for c in bash sed grep; do ln -s "$(command -v $c)" "$tmp/nojq/$c"; done
+out=$(jq -n --arg p "$code" '{prompt: $p}' | PATH=$tmp/nojq "$(command -v bash)" "$otp")
+check "a key touch is blocked without jq" test "$(jq -r .decision <<<"$out")" = block
 out=$(echo 'not json' | "$otp"); status=$?
 check "bad input lets the prompt through" test $status = 0 -a -z "$out"
 

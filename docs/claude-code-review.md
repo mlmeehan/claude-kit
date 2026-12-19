@@ -56,14 +56,14 @@ Little to none for the two current plugins:
 
 Ranked by impact. Each item names the file, the doc page and section, and the fix.
 
-**1. The OTP guard's "never reaches … the transcript" claim is wrong per the docs (high).**
+**1. The OTP guard's "never reaches … the transcript" claim is wrong per the docs (high).** *Done 2026-12-19.*
 - Where the claim appears: the root `README.md` (Plugins table), `plugins/yubikey-otp-guard/README.md`, its `plugin.json` description, and the marketplace entry.
 - What the docs say: by default the block message ends with `Original prompt:` and the prompt text, unless the hook sets `hookSpecificOutput.suppressOriginalPrompt: true`. Even then, "the prompt can still appear in local files such as the session transcript and your prompt history. A blocking hook isn't a way to keep a secret off disk" ([`hooks.md`](claude-code/hooks.md), "What a blocked prompt leaves behind"; "UserPromptSubmit decision control").
 - What the script does: `hooks/block-otp.sh` prints only `decision` and `reason`, so the code is echoed back on screen.
 - Fix: add `"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": true}`, and reword the claim to "never reaches the model". Point users to [`claude-directory.md`](claude-code/claude-directory.md), "Plaintext storage" and "Clear local data". Add a test in `tests/hooks.sh` that checks the field.
 - Test the fix on the oldest version you support. The changelog has no entry for this field, so its minimum version is unknown. The docs don't say how an older version treats an unknown `hookSpecificOutput` key, and JSON that fails schema validation is a non-blocking error, which would let the prompt through ([`hooks.md`](claude-code/hooks.md), "Exit code output").
 
-**2. The OTP guard fails open when `jq` is missing, and a security hook is the case where the docs recommend failing closed (medium).**
+**2. The OTP guard fails open when `jq` is missing, and a security hook is the case where the docs recommend failing closed (medium).** *Done 2026-12-19, as (a).*
 - What the script does now: if `jq` is absent it exits 0, so codes pass silently.
 - What the docs recommend: for a check such as a secrets scanner, "you'd rather block … than let it through unscanned", using `onFailure: "block"` (v2.1.295+) ([`best-practices.md`](claude-code/best-practices.md), "Enforce steps with hooks"; [`hooks.md`](claude-code/hooks.md), "Block the action when a hook fails").
 - Options:
