@@ -90,6 +90,7 @@ check "  what was settled without the owner, its words and scores" f '.decisions
 check "  readable by its owner alone" test -z "$(find "$state/history" -perm -040 -o -perm -004)"
 check "the round's telemetry counts them" test "$(jq -rs '.[] | select(.event == "batch_run") | [."asked.question", ."asked.task", ."asked.pr", ."decisions.settled", ."decisions.escalated", ."decisions.died", ."decisions.unanswered"] | join(" ")' "$spool")" = "5 1 1 1 3 1 1"
 check "one that ended is sent" test "$(sent 'map(.escalation) | join(" ")')" = 2.1
+check "  with its kind, which the record's own doesn't hide" test "$(sent '.[0] | "\(.asked_kind) \(.kind)"')" = "question batch"
 check "  with its wait, topics and choice" test "$(sent '.[0] | [.wait_s, .topics, .choice, .joined, ."scores.policy", .issue] | join(" ")')" = "100 policy,product_direction recommended true 0.33 2"
 
 before=$(cksum "$file")

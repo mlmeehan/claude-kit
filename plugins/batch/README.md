@@ -126,7 +126,8 @@ All are off until set.
   - `BATCH_JEV_SETS` names a project's own question sets, which replace `lib/jev.json`; `BATCH_JEV_MODEL` and `BATCH_JEV_URL` name another model or endpoint.
 - **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. A round's come from its record (below). Set and empty in the environment, it turns telemetry off whatever the file says.
   - Records spool under the state folder while the collector is unreachable.
-  - `lib/dashboard.json` is a Grafana board for them, which reads a Loki data source.
+  - `lib/dashboard.json` is a Grafana board for a running batch, which reads a Loki data source with the uid `loki`.
+  - `lib/dashboard-trends.json` is a Grafana dashboard of [trends across rounds](#trends). It reads any Loki data source: pick it at the top.
 - **A bucket for the round records.** `BATCH_S3_URL` and `BATCH_S3_BUCKET`, on any S3 service addressed by path, keep a copy of each [round's record](#round-records), so the rounds of one project can be read together whichever computer ran them.
   - **What it will hold:** each round's `round.json` and `escalations.json`, with the wording of the questions put to you, your answers, the review findings, the Decider's decisions and the reasons a round stopped, and your settings. Use a bucket only you can read, and `https` unless you trust the network. Never the transcripts (`history/raw/`).
   - `BATCH_S3_PREFIX` puts them under a folder, and `BATCH_S3_REGION` (`us-east-1`) names the region the service expects. `<project>/` follows the prefix, so one bucket can serve every project.
@@ -147,9 +148,24 @@ To keep the rounds from before, run `batch-tally --import` once from the project
 - It makes at most three proposals, and applies none without your yes. A setting goes in `.claude/batch.env`. A change to the plugin becomes an issue on this repository, which is public: figures only, and you see the text first.
 - A script, `batch-retro`, does all the arithmetic, and needs no collector. Your answers to the proposals are kept in the state folder, `retros.json`, so the next retro can check whether a change worked.
 
+## Trends
+
+`lib/dashboard-trends.json`, imported into Grafana, shows whether rounds are getting better, from the records `BATCH_OTLP_URL` sends. Put one project's name in its box: rounds of different projects don't compare. ▲ marks the first round of a new workflow version.
+
+| Panels | What they need |
+| --- | --- |
+| Rounds, round time by what it waited on, the machine's merge time, issues, build parallelism, review passes, findings | The round's own record (`batch_run`), sent when `batch-next` runs after it. |
+| By workflow version | The same. Rounds sent before the plugin said which version ran are one group with no name. |
+| Tokens by model and by role | `batch_usage`. The box at the top picks the kind of token. |
+| The owner's merge time; escalations by kind and topic | `batch_escalation`, sent once each has ended: one still open isn't there. |
+| Cost per round | Claude Code's own telemetry (its logs, with `OTEL_LOGS_EXPORTER`) in the same Loki, and the plugin's `batch_step` records. If your sessions set `OTEL_SERVICE_NAME`, put that in the box. |
+
+- **A store that caps how far back one query reads.** Loki refuses a list of records over more than 30 days by default. Grafana asks for a longer one a day at a time, and the other panels ask for sums, which that cap doesn't refuse: 60 days worked with a cap of 30 (Grafana 13.3, Loki 3.7). If yours shows an error, pick a shorter range.
+- **What it can't show:** rounds the store has dropped, imported rounds and rounds sent over a week late, which never reach it, and over about 125 rounds at once in the panel of tokens by model (Loki's 500 series). The [round records](#round-records) on disk have them all, and `/batch:retro` reads those.
+
 ## Updating
 
-The plugin tracks this repository's commits. A run begun before an update that changes the workflow's prompts can't be resumed after it: finish or close its PR, then start again (the runbook's *Stopping and resuming*). An update to `lib/dashboard.json` reaches Grafana only when the board is imported again.
+The plugin tracks this repository's commits. A run begun before an update that changes the workflow's prompts can't be resumed after it: finish or close its PR, then start again (the runbook's *Stopping and resuming*). An update to `lib/dashboard.json` or `lib/dashboard-trends.json` reaches Grafana only when it is imported again.
 
 ## Tests
 

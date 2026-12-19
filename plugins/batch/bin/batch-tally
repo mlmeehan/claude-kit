@@ -85,12 +85,14 @@ def telemetry_of(rec):
         left[x["kind"] or "unknown"] = left.get(x["kind"] or "unknown", 0) + 1
     count = {w: sum(i["outcome"] == w for i in rec["issues"]) for w in ("merged", "stuck")}
     failures = rec["failures"] or {}
+    # To the merge, or to where the owner took the PR over: their own wait is in its batch_escalation record.
+    after, _ = rounds.after_review(rec, rounds.landed_at(rec) if rec["outcome"] == "merged" else rec["ended_at"]) if rec["pr"] else (None, None)
     run = {**of, "outcome": rec["outcome"], "pr": rec["pr"], "issues": [i["issue"] for i in rec["issues"]], **count,
            "escalated": rec["outcome"] == "escalated", "reasons": len(rec["reasons"]), "journals": len(rec["runs"]), "legs": rec["legs"], "untimed_steps": rec["untimed_steps"], "unread_steps": rec["unread_steps"], "steps": len(rec["steps"]),
            "dead_steps": sum(not s["answered"] for s in rec["steps"]), "tokens": rounds.total(rec["steps"]),
            "started_at": rec["started_at"], "seconds": rec["seconds"], "between_runs_s": rec["between_runs_s"],
            "phase_s": rec["waited_on"]["phase"], "role_s": rec["waited_on"]["role"], "idle_s": rec["waited_on"]["idle_s"],
-           "builds": rec["build_parallelism"], "left": left, "passes": len(rec["passes"]), "findings": len(rec["findings"]), "fates": fates,
+           "merge_s": after or {}, "new_workflow": rounds.new_workflow(rec), "builds": rec["build_parallelism"], "left": left, "passes": len(rec["passes"]), "findings": len(rec["findings"]), "fates": fates,
            # By kind of failure alone: a failure's own name can hold a file's.
            "failures": {k: sum(n for name, n in failures.items() if str(name).split(" ")[0] == k and isinstance(n, int))
                         for k in sorted({str(name).split(" ")[0] for name in failures})},

@@ -22,7 +22,6 @@ from common import STATE, setting
 BASELINE = 5       # rounds that merged something, before anything is proposed (GLOSSARY.md, Baseline)
 MOST_PROPOSALS = 3
 KEPT = STATE / "retros.json"
-REVIEWING = ("slices", "spec", "standards", "refute", "refute2", "jev", "dispute")
 # The only topics that may ever be settled without the owner, and what it takes to propose one: this many questions
 # answered that went to them for that topic alone, this share of them by the recommendation as it stood.
 MAY_SETTLE = ("product_direction", "adr_change")
@@ -96,28 +95,18 @@ def merge_of(rec, esc):
     """(merged, waiting, closed or none; when; by whom): what became of the round's PR."""
     pr = next((e for e in (esc or {}).get("escalations", []) if e["kind"] == "pr"), None)
     if rec["outcome"] == "merged":
-        landed = [s["end"] for s in rec["steps"] if s["role"] == "land" and s["end"] is not None]
-        return "merged", max(landed, default=rec["ended_at"]), "workflow"
+        return "merged", rounds.landed_at(rec), "workflow"
     if pr and pr["outcome"] in ("merged", "closed"):
         return pr["outcome"], pr["ended_at"], "owner"
     return ("waiting", None, None) if rec.get("pr") else ("none", None, None)
 
 
 def merge_split(rec, at, by):
-    """The time from the round's last review to its merge, by what it went to. None when it can't be told: no review,
-    or a round stopped and resumed, whose gap is nobody's."""
-    clean = max([s["end"] for s in rec["steps"] if s["role"] in REVIEWING and s["end"] is not None], default=None)
-    if clean is None or at is None or rec["legs"] != 1:
+    """The time from the round's last review to its merge, by what it went to. None when it can't be told."""
+    machine, until = rounds.after_review(rec, at)
+    if machine is None:
         return None
-    until = max(clean, min(at, rec["ended_at"]))
-    out = {"gate_s": 0.0, "ci_s": 0.0, "landing_s": 0.0, "other_s": 0.0}
-    charged, idle = rounds.charge(rec["steps"], clean, until)
-    for s, secs in charged:
-        land = s["role"] in ("land", "draft", "passed", "owner-check")
-        out["gate_s" if s["phase"] == "Gate" else "ci_s" if s["role"] == "ci" else "landing_s" if land else "other_s"] += secs
-    out["other_s"] += idle
-    out["owner_s"] = max(0.0, at - until) if by == "owner" else 0.0
-    return {k: round(v, 1) for k, v in out.items()}
+    return {**{f"{k}_s": v for k, v in machine.items()}, "owner_s": round(max(0.0, at - until), 1) if by == "owner" else 0.0}
 
 
 def row(rec, esc, here):
