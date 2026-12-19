@@ -23,7 +23,7 @@ check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures
 # The scripts run from a copy, beside a scope that prints what the test says.
 mkdir -p "$tmp/p/bin" "$tmp/p/lib" "$tmp/state"
 cp "$root"/batch-panel "$root"/batch-next "$tmp/p/bin/"
-cp "$plugin"/lib/panel.html "$plugin"/lib/common.py "$tmp/p/lib/"
+cp "$plugin"/lib/panel.html "$plugin"/lib/common.py "$plugin"/lib/rounds.py "$tmp/p/lib/"
 cat >"$tmp/p/bin/batch-scope" <<'EOF'
 import os, sys
 fix, a = os.environ["FIX"], sys.argv[1:]
@@ -141,6 +141,12 @@ panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":9,"why":"
 check "stuck twice asks the owner" is "[x['kind'] for x in d['issues']['9']['questions']]" "['stuck']"
 panel round <<<'{"batch":"B2","outcome":"merged","merged":[9]}'
 check "a round is listed once" is "[x['batch'] for x in d['rounds']]" "['B1', 'B2']"
+check "  its version unknown where the plugin's folder and git don't say" is "d['rounds'][-1]['plugin']" None
+mkdir "$tmp/0123456789ab" && cp -R "$tmp/p/bin" "$tmp/p/lib" "$tmp/0123456789ab/"
+BATCH_LAND=gh BATCH_JEV_KEY_CMD='echo k' BATCH_OTLP_URL=http://127.0.0.1:9 python3 "$tmp/0123456789ab/bin/batch-panel" round <<<'{"batch":"B2","outcome":"merged","merged":[9]}' >"$tmp/out" 2>"$tmp/err"
+check "  an installed plugin's folder is named by its commit" is "d['rounds'][-1]['plugin']" 0123456789ab
+check "  and the settings that shape a round" is "d['rounds'][-1]['settings']['BATCH_LAND']" gh
+check "  never a key or an address" is "sorted(k for x in d['rounds'] for k in x['settings'] if k in ('BATCH_JEV_KEY_CMD', 'BATCH_OTLP_URL', 'BATCH_APP_ENV', 'BATCH_JEV_URL'))" "[]"
 check "a merge clears the count" is "d['issues']['9']['attempts']" "0"
 panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'
 panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'

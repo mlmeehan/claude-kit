@@ -67,21 +67,21 @@ check "  and marks nothing" test ! -e "$state/tally/$B.sent"
 
 tally --batch "$B" --send
 check "--send: sent" q '.sent == true'
-check "  one batch_issue per issue and one batch_run" test "$(jq -r .event "$spool" | sort | uniq -c | tr -s ' ' | tr '\n' ',')" = " 2 batch_issue, 1 batch_run,"
+check "  one batch_issue per issue, one batch_usage per role and model, one batch_run" test "$(jq -r .event "$spool" | sort | uniq -c | tr -s ' ' | tr '\n' ',')" = " 2 batch_issue, 1 batch_run, 5 batch_usage,"
 check "  with the project and source" test "$(jq -r '"\(.project) \(.source)"' "$spool" | sort -u)" = "testproj batch_workflow"
 check "  maps flattened, as the sender does" test "$(jq -r 'select(.event == "batch_run") | ."tokens.output_tokens"' "$spool")" = 115
 check "  marked" test -f "$state/tally/$B.sent"
 tally --batch "$B" --send
-check "sent once: again is refused" q '.sent == "already"' && check "  nothing more spooled" test "$(wc -l <"$spool" | tr -d ' ')" = 3
+check "sent once: again is refused" q '.sent == "already"' && check "  nothing more spooled" test "$(wc -l <"$spool" | tr -d ' ')" = 8
 tally --batch "$B" --send --again
-check "--again sends it anyway" q '.sent == true' && check "  three more" test "$(wc -l <"$spool" | tr -d ' ')" = 6
+check "--again sends it anyway" q '.sent == true' && check "  eight more" test "$(wc -l <"$spool" | tr -d ' ')" = 16
 
 # A batch run again in another session: both journals count.
 d2=$(printf '%s\n' 'gate g2' | run s2 "$B")
 agent "$d2" aid claude-haiku 1 1 2031-02-03T11:00:00Z
 agent "$d2" g2 claude-haiku 5 5 2031-02-03T11:30:00Z
 tally --batch "$B"
-check "two runs of a batch: both journals" q '.run.journals == 2 and .run.steps == 9' && check "  seconds span both" q '.run.seconds == 5400'
+check "two runs of a batch: both journals" q '.run.journals == 2 and .run.steps == 9' && check "  the time of both, not the gap between" q '.run.seconds == 3000 and .run.between_runs_s == 2400'
 
 # --pending: rounds with a journal and no mark.
 B2=2031-02-03-2
@@ -105,17 +105,104 @@ printf '#!/usr/bin/env bash\nexit 1\n' >"$tmp/nogh" && chmod +x "$tmp/nogh"
 (cd "$BATCH_ROOT" && BATCH_GH=$tmp/nogh "$root/batch-next" --args '{}') >"$tmp/out" 2>"$tmp/err"; rc=$?
 check "batch-next sends a finished round's records first" test -f "$state/tally/$B4.sent" && check "  and says so" grep -q "sent the telemetry records of $B4" "$tmp/err"
 
-# Telemetry off: nothing sent, nothing marked.
-rm -rf "$state/tally" "$spool"
+# Telemetry off: nothing sent, nothing marked; the record is kept all the same.
+rm -rf "$state/tally" "$spool" "$state/history"
 BATCH_OTLP_URL='' tally --batch "$B" --send
-check "no collector: sent false" q '.sent == false' && check "  nothing spooled" test ! -e "$spool" && check "  not marked" test ! -e "$state/tally/$B.sent"
+check "no collector: sent false" q '.sent == false' && check "  nothing spooled" test ! -e "$spool" && check "  not marked" test ! -e "$state/tally/$B.sent" && check "  kept" test -s "$state/history/$B.json"
+BATCH_OTLP_URL='' tally --pending --send
+check "  --pending keeps the rest" q '[.[].batch] == ["'"$B2"'", "'"$B4"'"] and all(.[]; .kept and (.sent | not))'
+BATCH_OTLP_URL='' tally --pending
+check "  then nothing is pending, with no collector" q '. == []'
+tally --pending
+check "  with one, they wait to be sent" q 'length == 3'
+
+# A whole round, its run file beside the journal: what it waited on, each issue's wait, each finding's fate.
+B5=2031-02-03-5 s=$BATCH_JOURNALS_DIR/-proj/s6
+d5=$s/subagents/workflows/wf_1
+mkdir -p "$d5" "$s/workflows"
+python3 "$(dirname "$0")/round.py" "$s" "$d5" "$B5" "$BATCH_ROOT"
+jq --argjson r "{\"batch\": \"$B5\", \"outcome\": \"escalated\", \"pr\": 43, \"merged\": [1, 2, 3], \"stuck\": [], \"reasons\": [\"SECRET reason\"], \"plugin\": \"abcdef012345\", \"settings\": {\"BATCH_LAND\": \"gh\", \"BATCH_GATE\": \"SECRET gate\"}}" '.rounds += [$r]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
+tally --batch "$B5" --send
+rec=$state/history/$B5.json
+k() { jq -e "$1" "$rec" >/dev/null 2>&1 || { jq -c "${2:-.}" "$rec" >>"$tmp/err"; false; }; }
+check "a whole round is kept" test -s "$rec"
+check "  its version and settings" k '.version.plugin == "abcdef012345" and (.version.script | length) == 12 and .settings == {"BATCH_LAND": "gh", "BATCH_GATE": "SECRET gate", "max": 10, "parallel": 2, "land": true}' '.version, .settings'
+check "  every second is a step's or idle" k '(([.waited_on.phase[]] | add) + .waited_on.idle_s - .seconds) | fabs < 0.5' '.waited_on, .seconds'
+check "  a step the round didn't wait on is charged nothing" k '.waited_on.path | all(.[]; .label != "build #2")' .waited_on
+check "  the gate it waited on is" k '.waited_on.role.gate == 300' .waited_on
+check "  build parallelism" k '.build_parallelism == {"average": 1.25, "most": 2}' .build_parallelism
+check "  an issue that shares a file waited for it" k '.issues[2] | .issue == 3 and .after == [1] and .wait_shared_files_s == 301 and .wait_blocker_s == 0 and .wait_slot_s == 1 and .wait_capacity_s == 5' .issues
+check "  each finding's fate" k '[.findings[] | "\(.id) \(.fate)"] == ["0 r1 fixed", "1 r1 refuted", "2 r1 jev-dropped", "3 r1 disputed", "0 r2 open"]' .findings
+check "  found by both lenses, it is one finding" k '.findings[0].lenses == ["spec", "standards"]' .findings
+check "  as many as the script counted" k '.findings_agree' .findings_agree
+check "  why an issue was left out" k '.left == [{"number": 4, "kind": "owner-answer", "why": "SECRET answer"}]' .left
+check "  a helper's tokens are its step's" k '.steps[] | select(.label == "build #1") | .helpers == 1 and .tokens_by_model."claude-haiku".output_tokens == 9' .steps
+check "  a step that never answered" k '[.steps[] | select(.answered | not) | .label] == ["ci"]' .steps
+check "  its words stay here" test "$(grep -c SECRET "$spool")" = 0
+check "  its counts don't" q '.run | .fates == {"fixed": 1, "refuted": 1, "jev-dropped": 1, "disputed": 1, "open": 1} and .left == {"owner-answer": 1} and .failures == {"review": 2} and .dead_steps == 1'
+check "  the files it came from" test "$(tar tzf "$state/history/raw/$B5.tar.gz" | sort | tr '\n' ' ' | grep -c 'wf_1/agent-a1.jsonl .*wf_1/helpers/agent-h1.jsonl .*wf_1/journal.jsonl .*wf_1/run.json')" = 1
+check "  only its owner can read them" test -z "$(find "$state/history" -perm -040 -o -perm -004)"
+
+check "  nothing about it is missing but what has no answer" k '.legs == 1 and .untimed_steps == 0 and .unread_steps == 0'
+
+# The same round stopped in its gate and resumed an hour on: the run file gives what it replayed the resume's time.
+cp -R "$d5" "$tmp/whole" && cp "$s/workflows/wf_1.json" "$tmp/whole.json"
+python3 "$(dirname "$0")/round.py" "$s" "$d5" "$B5" "$BATCH_ROOT" resumed
+tally --batch "$B5"
+check "a resumed round: its time without the gap" q '.run.legs == 2 and .run.seconds == 1450 and .run.between_runs_s == 3870 and .run.role_s.gate == 350'
+check "  its builds keep their own times" q '.run.builds == {"average": 1.25, "most": 2}'
+check "  the gate that was stopped never answered" q '.run.dead_steps == 2 and .run.steps == 28'
+rm -r "$d5" && mv "$tmp/whole" "$d5" && mv "$tmp/whole.json" "$s/workflows/wf_1.json"
+
+# A run file of another shape, or none: less is known, and nothing fails.
+for odd in '{"workflowProgress":{"a":1},"result":["x"],"startTime":"noon","logs":7,"args":"1"}' '[]' 'not json' ''; do
+    if [[ -n $odd ]]; then printf '%s' "$odd" >"$s/workflows/wf_1.json"; else rm "$s/workflows/wf_1.json"; fi
+    tally --batch "$B5"
+    check "run file '${odd:0:12}': times come from the transcripts" test "$rc" = 0 && check "  " q '.run.seconds > 0 and .run.findings == 5 and .run.steps == 27'
+done
+
+# Another project's round of the same id isn't this one's.
+d6=$(printf '%s\n' 'build #99 b99' | run other "$B2")
+printf '{"cwd":"/somewhere/else"}\n' >"$d6/agent-aid.jsonl"
+tally --batch "$B2"
+check "another project's batch of the same id is left out" q '.run.journals == 1 and [.issues[].issue] == [20]'
+
+# --import: every batch with files, the panel's or not, in the shapes earlier versions wrote; once, and never sent.
+B7=2031-02-03-7
+d7=$(printf '%s\n' 'spec core r1 o1' 'refute core.0 r1 o2' 'fix #7 o3' | run s7 "$B7")
+sed -i.bak 's/"exit":0,"out":"'"$B7"'"/"ok":true,"line":"'"$B7"'"/' "$d7/journal.jsonl" && rm "$d7/journal.jsonl.bak"
+printf '%s\n' '{"type":"result","key":"k1","result":{"findings":[{"file":"a","line":1,"finding":"x"}]}}' '{"type":"result","key":"k2","result":{"refuted":false,"why":"y"}}' '{"type":"result","key":"k3","result":{"fixed":["core.0 r1"],"not_fixed":[]}}' >>"$d7/journal.jsonl"
+agent "$d7" o1 claude-opus 1 1 2031-02-03T10:00:00Z 2031-02-03T10:10:00Z
+touch -t 203001010000 "$d7/journal.jsonl"
+rm -rf "$state/history" "$state/tally" "$spool"
+find "$BATCH_JOURNALS_DIR" -name journal.jsonl -exec touch -t 202001010000 {} +
+touch "$d4/journal.jsonl"
+tally --import
+check "--import: every batch whose files are there" q '(.imported | length) == 5 and .failed == []' && check "  but one that may still run" q '.running == ["'"$B4"'"]'
+check "  an earlier version's answers are read" test "$(jq -c '[.imported, .outcome, (.findings | map(.id, .fate))]' "$state/history/$B7.json")" = '[true,"unfinished",["core.0 r1","fixed"]]'
+check "  nothing is sent" test ! -e "$spool"
+before=$(find "$state/history" -type f -exec cksum {} + | sort)
+tally --import
+check "again: nothing new" q '.imported == [] and (.kept | length) == 5' && check "  nothing changed" test "$before" = "$(find "$state/history" -type f -exec cksum {} + | sort)"
+tally --pending --send
+check "an imported round is never sent" q 'all(.[]; .batch == "'"$B4"'" or (.run.plugin == "abcdef012345"))'
+tally --import --send
+check "--import with --send: exit 2" test "$rc" = 2
+
+# A round that ended over a week ago is kept, not sent.
+B8=2020-02-03-1
+d8=$(printf '%s\n' 'build #8 b8' | run s8 "$B8")
+agent "$d8" b8 claude-opus 1 1 2020-02-03T10:00:00Z
+jq --argjson r "{\"batch\": \"$B8\", \"outcome\": \"clean\", \"merged\": [8], \"stuck\": []}" '.rounds += [$r]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
+tally --batch "$B8" --send
+check "an old round is kept and not sent" q '.kept and .sent == false'
 
 tally --batch 2031-02-03-9
 check "a batch with no journal: exit 1" test "$rc" = 1 && check "  says so" grep -q "no workflow journal" "$tmp/err"
 tally --batch 'x;y'
 check "a bad id: exit 2" test "$rc" = 2
 tally
-check "neither --batch nor --pending: exit 2" test "$rc" = 2
+check "no --batch, --pending or --import: exit 2" test "$rc" = 2
 
 echo "test tally: $checks checks, $failures failures"
 [[ $failures == 0 ]]

@@ -123,9 +123,15 @@ All are off until set.
   - `BATCH_JEV=1` turns it on, to add a second opinion to triage, the Decider and review findings.
   - The key comes from `TYPESAFE_API_KEY`, or from what `BATCH_JEV_KEY_CMD` prints, such as a secret manager's read command.
   - `BATCH_JEV_SETS` names a project's own question sets, which replace `lib/jev.json`; `BATCH_JEV_MODEL` and `BATCH_JEV_URL` name another model or endpoint.
-- **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. A round's issue and batch records come from `batch-tally`, which `batch-next` runs. Set and empty in the environment, it turns telemetry off whatever the file says.
+- **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. A round's come from its record (below). Set and empty in the environment, it turns telemetry off whatever the file says.
   - Records spool under the state folder while the collector is unreachable.
   - `lib/dashboard.json` is a Grafana board for them, which reads a Loki data source.
+
+## Round records
+
+Every finished round leaves a record on this computer, with or without telemetry: `history/<batch>.json` in the state folder, `~/.local/state/batch/<project>/`. It says what the round waited on, why each issue waited or was left out, what became of each finding, the tokens by step and model, and the plugin version and settings that ran. Beside it, `history/raw/` keeps the workflow's own files, transcripts included, compressed to at most about 30 MB a round; nothing deletes them but you. `batch-next` writes both. They are never sent anywhere.
+
+To keep the rounds from before, run `batch-tally --import` once from the project's checkout: Claude Code deletes their files after 30 days unless `cleanupPeriodDays` says otherwise. The runbook's *Round records* describes the fields.
 
 ## Updating
 

@@ -404,6 +404,10 @@ const short = (x) => {
 }
 const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
+// measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
+// the arguments that shape a round, what each issue built after, and how often each failure came back.
+const measured = { max: MAX, parallel: PAR, land: A.land !== false, chosen: [], failures: {} }
+const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
 const finish = async ({ report = null, ...result }) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
   const base = { batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: [...(result.reasons || []), ...(result.cleanup ? [result.cleanup] : [])].map(short), stuck: stuckNow, answers_unread: result.answers_unread || [] }
@@ -418,7 +422,7 @@ const finish = async ({ report = null, ...result }) => {
   const unsaid = report && base.pr && !commented ? `The verdict didn't reach PR #${base.pr} as a comment (${rec ? rec.why || rec.comment : 'the round step died'}): tell the owner its outcome and reasons yourself. ` : ''
   const then = result.outcome === 'failed' ? `Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
     : `Now run batch-next --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
-  return { ...result, unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${unasked.length ? 'First put each of unasked on the panel with batch-panel ask, its JSON on stdin (batch-runbook Panel). ' : ''}${then}` }
+  return { ...result, measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${unasked.length ? 'First put each of unasked on the panel with batch-panel ask, its JSON on stdin (batch-runbook Panel). ' : ''}${then}` }
 }
 
 const sel = NAMED
@@ -499,7 +503,8 @@ Decisions: ${JSON.stringify(choices)}`,
 // gate and CI. Lockfiles aren't shared files: a merge regenerates them. Nor is a path the project calls generated
 // (BATCH_GENERATED, matched ignoring case): it is regenerated from both sides' sources, never merged by hand.
 // admitMore adds to a pick and never takes back what it holds, so an issue answered while the round builds (lateJoin)
-// joins without moving one already building.
+// joins without moving one already building. Each issue left out carries its reason's kind, which the round's record
+// counts by, beside the words.
 const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/
 let GENERATED = null
 if (conf.generated) {
@@ -513,14 +518,14 @@ const admitMore = (p) => {
   for (const { c, t, d, open, split } of issues) {
     const n = c.number
     if (inRound.has(n)) continue
-    if (!t) { dropped.push({ number: n, why: 'triage died' }); continue }
-    if (split) { dropped.push({ number: n, why: 'too large: split into sub-issues' }); continue }
-    if (open.length) { dropped.push({ number: n, why: "waits on the owner's answer" }); continue }
+    if (!t) { dropped.push({ number: n, kind: 'triage-died', why: 'triage died' }); continue }
+    if (split) { dropped.push({ number: n, kind: 'split', why: 'too large: split into sub-issues' }); continue }
+    if (open.length) { dropped.push({ number: n, kind: 'owner-answer', why: "waits on the owner's answer" }); continue }
     const waitsOn = blockersOf[n] || []
     const missing = waitsOn.filter((b) => !inRound.has(b))
-    if (missing.length) { dropped.push({ number: n, why: `waits on ${missing.map((b) => '#' + b).join(', ')}, not in this round` }); continue }
-    if (p.chosen.length >= MAX) { dropped.push({ number: n, why: 'round full' }); continue }
-    if (t.migration && p.migrations >= 1) { dropped.push({ number: n, why: 'second migration' }); continue }
+    if (missing.length) { dropped.push({ number: n, kind: 'blocker', why: `waits on ${missing.map((b) => '#' + b).join(', ')}, not in this round` }); continue }
+    if (p.chosen.length >= MAX) { dropped.push({ number: n, kind: 'full', why: 'round full' }); continue }
+    if (t.migration && p.migrations >= 1) { dropped.push({ number: n, kind: 'migration', why: 'second migration' }); continue }
     const shared = t.files.filter((f) => !unshared(f))
     const after = [...new Set(shared.flatMap((f) => p.fileOwners[f] || []))].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
     shared.forEach((f) => { (p.fileOwners[f] = p.fileOwners[f] || []).push(n) })
@@ -547,6 +552,7 @@ for (let waves = 0; at < sel.order.length && picked.chosen.length < Math.ceil(MA
 if (at < sel.order.length && picked.chosen.length < Math.ceil(MAX / 2)) log(`triage stopped after ${TRIAGE_WAVES} waves with the round under half full: ${sel.order.length - at} in the order left untriaged, for a later round to go on from`)
 const pick = picked.p
 const chosen = pick.chosen // grows as answered issues join (lateJoin); what is in it stays
+measured.chosen = chosen
 const dropped = [...picked.dropped]
 const waitingOf = () => issues.filter((s) => s.t && !s.split && s.open.length).map((s) => ({ number: s.c.number, title: s.c.title, questions: s.open.length }))
 const waitingOn = waitingOf()
@@ -716,7 +722,7 @@ const verifyAll = async (fs, rtag, sha) => {
 // Reviewed again until nothing is found, then gated and through CI the same way.
 // The limit is on one failure coming back, wherever the rounds between went: two fixes undoing each other stop too.
 // giveUp: counts each failure once more, and returns why the batch stops (one came back past the limit), or ''.
-const seenOf = {}
+const seenOf = measured.failures
 const giveUp = (kind, ids) => {
   const over = [...new Set(ids.length ? ids : ['it'])].filter((x) => (seenOf[`${kind} ${x}`] = (seenOf[`${kind} ${x}`] || 0) + 1) > FIX_ROUNDS)
   return over.length ? `${kind}: ${over.join(', ')} still failed after ${FIX_ROUNDS} rounds of fixing` : ''
