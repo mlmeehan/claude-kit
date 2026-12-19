@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Offline tests for the plugins' hook scripts. Run: tests/hooks.sh
+# Offline tests for the plugins' hook scripts; safe-cleanup's are in tests/safe-cleanup.sh, which this runs too.
+# Run: tests/hooks.sh
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -47,6 +48,9 @@ CLAUDE_PROJECT_DIR=$p "$sweep" --sync
 check "a project with its own sweep is skipped" test -d "$inc/live/s-old2"
 CLAUDE_PROJECT_DIR="$tmp/none" "$sweep" --sync; status=$?
 check "a project with no target/ is left alone" test $status = 0
+
+# --- safe-cleanup
+check "tests/safe-cleanup.sh" "$root/tests/safe-cleanup.sh"
 
 echo "test hooks: $checks checks, $failures failures"
 [[ $failures == 0 ]]

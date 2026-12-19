@@ -1,0 +1,22 @@
+{
+  "name": "safe-cleanup",
+  "description": "Asks before a git cleanup that can lose work (a forced worktree removal, git branch -D, a remote branch deletion) and lists what would go, with a skill for tidying up after a merged PR.",
+  "author": {
+    "name": "mlmeehan"
+  },
+  "homepage": "https://github.com/mlmeehan/claude-kit/tree/main/plugins/safe-cleanup",
+  "repository": "https://github.com/mlmeehan/claude-kit",
+  "license": "MIT",
+  "keywords": [
+    "git",
+    "worktrees",
+    "hooks",
+    "skills"
+  ],
+  "network": {
+    "hosts": [
+      "github.com",
+      "api.github.com"
+    ]
+  }
+}
