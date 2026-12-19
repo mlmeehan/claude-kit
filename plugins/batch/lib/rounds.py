@@ -418,6 +418,43 @@ def charge(xs, start, end):
     return out, idle
 
 
+# The steps that review: the change is clean when the last of them ends.
+REVIEWING = ("slices", "spec", "standards", "refute", "refute2", "jev", "dispute")
+
+
+def after_review(rec, at):
+    """({gate, ci, landing, other}: seconds, until when): what a round's own time went to from its last review to its
+    merge (at), or to the round's end if the owner merged it later. (None, None) when it can't be told: no review, no
+    merge, or a round stopped and resumed, whose gap is nobody's."""
+    clean = max([s["end"] for s in rec["steps"] if s["role"] in REVIEWING and s["end"] is not None], default=None)
+    if clean is None or at is None or rec["legs"] != 1:
+        return None, None
+    until = max(clean, min(at, rec["ended_at"]))
+    out = {"gate": 0.0, "ci": 0.0, "landing": 0.0, "other": 0.0}
+    charged, idle = charge(rec["steps"], clean, until)
+    for s, secs in charged:
+        land = s["role"] in ("land", "draft", "passed", "owner-check")
+        out["gate" if s["phase"] == "Gate" else "ci" if s["role"] == "ci" else "landing" if land else "other"] += secs
+    out["other"] += idle
+    return {k: round(v, 1) for k, v in out.items()}, until
+
+
+def landed_at(rec):
+    """When the workflow merged the round's PR; its end, when no landing step says."""
+    return max([s["end"] for s in rec["steps"] if s["role"] == "land" and s["end"] is not None], default=rec["ended_at"])
+
+
+def new_workflow(rec):
+    """Whether this computer's round before this one ran another version of the workflow, or there was none that says."""
+    mine, at = rec["version"].get("workflow"), rec["ended_at"]
+    if not mine or at is None:
+        return False
+    before = [k for k in (read_json(p) for p in HISTORY.glob("*.json") if p.stem != rec["batch"])
+              if not k.get("imported") and number(k.get("ended_at")) is not None and k["ended_at"] < at]
+    last = max(before, key=lambda k: k["ended_at"], default=None)
+    return last is None or (last.get("version") or {}).get("workflow") != mine
+
+
 def overlap(xs):
     """How many of these ran at once, on average over the time any did, and at most."""
     marks = sorted([(x["start"], 1) for x in xs] + [(x["end"], -1) for x in xs])

@@ -1,0 +1,1852 @@
+{
+ "uid": "batch-trends",
+ "title": "Batch trends",
+ "tags": [
+  "batch",
+  "telemetry"
+ ],
+ "timezone": "browser",
+ "schemaVersion": 39,
+ "editable": true,
+ "refresh": "",
+ "time": {
+  "from": "now-30d",
+  "to": "now"
+ },
+ "description": "Whether the batch workflow's rounds are getting better (the runbook, Telemetry). Pick one project. The round records on disk are the source of truth; /batch:retro reads those.",
+ "annotations": {
+  "list": []
+ },
+ "templating": {
+  "list": [
+   {
+    "name": "source",
+    "label": "Loki",
+    "type": "datasource",
+    "query": "loki",
+    "refresh": 1,
+    "current": {},
+    "description": "The Loki that BATCH_OTLP_URL's collector writes to"
+   },
+   {
+    "name": "project",
+    "label": "Project",
+    "type": "textbox",
+    "query": ".+",
+    "current": {
+     "text": ".+",
+     "value": ".+"
+    },
+    "description": "A project's name, or a regex (.+ for every project)"
+   },
+   {
+    "name": "workflow",
+    "label": "Workflow version",
+    "type": "textbox",
+    "query": ".*",
+    "current": {
+     "text": ".*",
+     "value": ".*"
+    },
+    "description": "A workflow version, or a regex (.* for every one)"
+   },
+   {
+    "name": "tokens",
+    "label": "Tokens",
+    "type": "custom",
+    "query": "output : tokens_output_tokens, input\\, not cached : tokens_input_tokens, cache writes : tokens_cache_creation_input_tokens, cache reads : tokens_cache_read_input_tokens",
+    "current": {
+     "text": "output",
+     "value": "tokens_output_tokens"
+    },
+    "options": [
+     {
+      "text": "output",
+      "value": "tokens_output_tokens",
+      "selected": true
+     },
+     {
+      "text": "input, not cached",
+      "value": "tokens_input_tokens",
+      "selected": false
+     },
+     {
+      "text": "cache writes",
+      "value": "tokens_cache_creation_input_tokens",
+      "selected": false
+     },
+     {
+      "text": "cache reads",
+      "value": "tokens_cache_read_input_tokens",
+      "selected": false
+     }
+    ],
+    "includeAll": false,
+    "multi": false,
+    "description": "Which kind of token the token panels count"
+   },
+   {
+    "name": "claude",
+    "label": "Claude Code's service",
+    "type": "textbox",
+    "query": "claude-code",
+    "current": {
+     "text": "claude-code",
+     "value": "claude-code"
+    },
+    "description": "The service name Claude Code's own telemetry comes under (OTEL_SERVICE_NAME), for the cost panel"
+   }
+  ]
+ },
+ "panels": [
+  {
+   "id": 1,
+   "type": "table",
+   "title": "Rounds (the charts below that go round by round read this panel)",
+   "description": "A row per round that ended in the time range; ▲ marks the first one of a new workflow version on the computer that ran it. Compare rounds of one version: a new one starts a new baseline. A round from before the version was sent has none.",
+   "gridPos": {
+    "h": 8,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${source}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "{service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format round=`{{ if ne \"$project\" .project }}{{ .project }} {{ end }}{{ regexReplaceAll \"-([0-9])$\" .batch \"-0$1\" }}{{ if eq .new_workflow \"true\" }} ▲{{ end }}`",
+     "queryType": "range",
+     "maxLines": 1000
+    }
+   ],
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels"
+     }
+    },
+    {
+     "id": "convertFieldType",
+     "options": {
+      "conversions": [
+       {
+        "targetField": "merged",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "stuck",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "seconds",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "builds_average",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "passes",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "findings",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "tokens_output_tokens",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "dead_steps",
+        "destinationType": "number"
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "includeByName": {
+       "Time": true,
+       "round": true,
+       "workflow": true,
+       "outcome": true,
+       "pr": true,
+       "merged": true,
+       "stuck": true,
+       "seconds": true,
+       "builds_average": true,
+       "passes": true,
+       "findings": true,
+       "tokens_output_tokens": true,
+       "dead_steps": true,
+       "project": true
+      },
+      "indexByName": {
+       "Time": 0,
+       "round": 1,
+       "workflow": 2,
+       "outcome": 3,
+       "pr": 4,
+       "merged": 5,
+       "stuck": 6,
+       "seconds": 7,
+       "builds_average": 8,
+       "passes": 9,
+       "findings": 10,
+       "tokens_output_tokens": 11,
+       "dead_steps": 12,
+       "project": 13
+      },
+      "renameByName": {
+       "Time": "ended about",
+       "round": "round",
+       "workflow": "workflow version",
+       "outcome": "outcome",
+       "pr": "PR",
+       "merged": "issues merged",
+       "stuck": "stuck",
+       "seconds": "round time",
+       "builds_average": "builds at once",
+       "passes": "review passes",
+       "findings": "findings",
+       "tokens_output_tokens": "output tokens",
+       "dead_steps": "dead steps",
+       "project": "project"
+      }
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm",
+    "sortBy": [
+     {
+      "displayName": "ended about",
+      "desc": true
+     }
+    ]
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "-"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "round time"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "s"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "output tokens"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "short"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 2,
+   "type": "table",
+   "title": "By workflow version (averages per round)",
+   "description": "Whether rounds are getting better: each version's average round. A version with fewer than five rounds that merged something says little yet.",
+   "gridPos": {
+    "h": 6,
+    "w": 24,
+    "x": 0,
+    "y": 8
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${source}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "count by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap seconds [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap seconds [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap merged [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap builds_average [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "E",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap passes [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "F",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap tokens_output_tokens [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    }
+   ],
+   "transformations": [
+    {
+     "id": "joinByField",
+     "options": {
+      "byField": "workflow",
+      "mode": "outer"
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true,
+       "Time 1": true,
+       "Time 2": true,
+       "Time 3": true,
+       "Time 4": true,
+       "Time 5": true,
+       "Time 6": true,
+       "Time 7": true,
+       "Time 8": true
+      },
+      "renameByName": {
+       "workflow": "workflow version",
+       "Value #A": "rounds",
+       "Value #B": "round time",
+       "Value #C": "issues merged",
+       "Value #D": "builds at once",
+       "Value #E": "review passes",
+       "Value #F": "output tokens"
+      }
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "decimals": 1,
+     "noValue": "-"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "rounds"
+      },
+      "properties": [
+       {
+        "id": "decimals",
+        "value": 0
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "round time"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "s"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "output tokens"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "short"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 3,
+   "type": "barchart",
+   "title": "Round time, by what the round waited on",
+   "description": "Every second of a round is charged to the one phase it was waiting for. Idle: no step was running. Between runs: the round was stopped and resumed.",
+   "gridPos": {
+    "h": 10,
+    "w": 10,
+    "x": 0,
+    "y": 14
+   },
+   "datasource": {
+    "type": "datasource",
+    "uid": "-- Dashboard --"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "datasource",
+      "uid": "-- Dashboard --"
+     },
+     "panelId": 1
+    }
+   ],
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels"
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Time",
+        "desc": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "filterFieldsByName",
+     "options": {
+      "include": {
+       "names": [
+        "round",
+        "phase_s_Select",
+        "phase_s_Triage",
+        "phase_s_Build",
+        "phase_s_Review",
+        "phase_s_Fix",
+        "phase_s_Gate",
+        "phase_s_Ship",
+        "idle_s",
+        "between_runs_s"
+       ]
+      }
+     }
+    },
+    {
+     "id": "convertFieldType",
+     "options": {
+      "conversions": [
+       {
+        "targetField": "phase_s_Select",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "phase_s_Triage",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "phase_s_Build",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "phase_s_Review",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "phase_s_Fix",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "phase_s_Gate",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "phase_s_Ship",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "idle_s",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "between_runs_s",
+        "destinationType": "number"
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "indexByName": {
+       "round": 0,
+       "phase_s_Select": 1,
+       "phase_s_Triage": 2,
+       "phase_s_Build": 3,
+       "phase_s_Review": 4,
+       "phase_s_Fix": 5,
+       "phase_s_Gate": 6,
+       "phase_s_Ship": 7,
+       "idle_s": 8,
+       "between_runs_s": 9
+      },
+      "renameByName": {
+       "phase_s_Select": "Select",
+       "phase_s_Triage": "Triage",
+       "phase_s_Build": "Build",
+       "phase_s_Review": "Review",
+       "phase_s_Fix": "Fix",
+       "phase_s_Gate": "Gate",
+       "phase_s_Ship": "Ship",
+       "idle_s": "idle",
+       "between_runs_s": "between runs"
+      }
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "normal",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Select"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "super-light-blue"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Triage"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "yellow"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Build"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "blue"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Review"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "orange"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Fix"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "red"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Gate"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "purple"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Ship"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "green"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "idle"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#8e8e8e"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "between runs"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#4a4a4a"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 4,
+   "type": "barchart",
+   "title": "Merge time: the machine's",
+   "description": "From the round's last review to the merge, or to the round's end when the PR was left to the owner. A round with no PR, or stopped and resumed, has none.",
+   "gridPos": {
+    "h": 10,
+    "w": 8,
+    "x": 10,
+    "y": 14
+   },
+   "datasource": {
+    "type": "datasource",
+    "uid": "-- Dashboard --"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "datasource",
+      "uid": "-- Dashboard --"
+     },
+     "panelId": 1
+    }
+   ],
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels"
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Time",
+        "desc": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "filterFieldsByName",
+     "options": {
+      "include": {
+       "names": [
+        "round",
+        "merge_s_gate",
+        "merge_s_ci",
+        "merge_s_landing",
+        "merge_s_other"
+       ]
+      }
+     }
+    },
+    {
+     "id": "convertFieldType",
+     "options": {
+      "conversions": [
+       {
+        "targetField": "merge_s_gate",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "merge_s_ci",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "merge_s_landing",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "merge_s_other",
+        "destinationType": "number"
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "indexByName": {
+       "round": 0,
+       "merge_s_gate": 1,
+       "merge_s_ci": 2,
+       "merge_s_landing": 3,
+       "merge_s_other": 4
+      },
+      "renameByName": {
+       "merge_s_gate": "gate",
+       "merge_s_ci": "CI",
+       "merge_s_landing": "landing",
+       "merge_s_other": "other"
+      }
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "normal",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "gate"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "purple"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "CI"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "blue"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "landing"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "green"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "other"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#8e8e8e"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 5,
+   "type": "barchart",
+   "title": "Merge time: the owner's",
+   "description": "From the round's end until the owner merged the PR left to them.",
+   "gridPos": {
+    "h": 10,
+    "w": 6,
+    "x": 18,
+    "y": 14
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${source}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "max by (round) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_escalation\" | project=~\"$project\" | workflow=~\"$workflow\" | asked_kind=\"pr\" | outcome=\"merged\" | label_format round=`{{ if ne \"$project\" .project }}{{ .project }} {{ end }}{{ regexReplaceAll \"-([0-9])$\" .batch \"-0$1\" }}` | unwrap wait_s [$__range]))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    }
+   ],
+   "transformations": [
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "round",
+        "desc": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "Value #A": "owner"
+      }
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "normal",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "owner"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "orange"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 6,
+   "type": "barchart",
+   "title": "Issues per round",
+   "description": "What became of the issues the round took on. Merged means into the round's PR, which the owner may still have to merge.",
+   "gridPos": {
+    "h": 10,
+    "w": 8,
+    "x": 0,
+    "y": 24
+   },
+   "datasource": {
+    "type": "datasource",
+    "uid": "-- Dashboard --"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "datasource",
+      "uid": "-- Dashboard --"
+     },
+     "panelId": 1
+    }
+   ],
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels"
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Time",
+        "desc": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "filterFieldsByName",
+     "options": {
+      "include": {
+       "names": [
+        "round",
+        "merged",
+        "stuck"
+       ]
+      }
+     }
+    },
+    {
+     "id": "convertFieldType",
+     "options": {
+      "conversions": [
+       {
+        "targetField": "merged",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "stuck",
+        "destinationType": "number"
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "indexByName": {
+       "round": 0,
+       "merged": 1,
+       "stuck": 2
+      },
+      "renameByName": {}
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "normal",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 7,
+   "type": "barchart",
+   "title": "Build parallelism",
+   "description": "How many issues were building at once: on average over the time any was, and at most.",
+   "gridPos": {
+    "h": 10,
+    "w": 8,
+    "x": 8,
+    "y": 24
+   },
+   "datasource": {
+    "type": "datasource",
+    "uid": "-- Dashboard --"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "datasource",
+      "uid": "-- Dashboard --"
+     },
+     "panelId": 1
+    }
+   ],
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels"
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Time",
+        "desc": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "filterFieldsByName",
+     "options": {
+      "include": {
+       "names": [
+        "round",
+        "builds_average",
+        "builds_most"
+       ]
+      }
+     }
+    },
+    {
+     "id": "convertFieldType",
+     "options": {
+      "conversions": [
+       {
+        "targetField": "builds_average",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "builds_most",
+        "destinationType": "number"
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "indexByName": {
+       "round": 0,
+       "builds_average": 1,
+       "builds_most": 2
+      },
+      "renameByName": {
+       "builds_average": "average",
+       "builds_most": "most"
+      }
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "none",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 8,
+   "type": "barchart",
+   "title": "Cost per round",
+   "description": "What Claude Code says the round's agents cost. Needs the sessions to export Claude Code's own telemetry (logs) to the same Loki: its api_request events are joined to the round by agent id, through the batch_step records.",
+   "gridPos": {
+    "h": 10,
+    "w": 8,
+    "x": 16,
+    "y": 24
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${source}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "sum by (round) (sum by (agent_id) (sum_over_time({service_name=~\"$claude\"} | event_name=\"api_request\" | agent_id!=\"\" | unwrap cost_usd [$__range])) * on (agent_id) group_left (round) max by (agent_id, round) (count_over_time({service_name=\"batch-telemetry\"} | event=\"batch_step\" | project=~\"$project\" | batch!=\"unclaimed\" | agent_id!=\"\" | label_format round=`{{ if ne \"$project\" .project }}{{ .project }} {{ end }}{{ regexReplaceAll \"-([0-9])$\" .batch \"-0$1\" }}` [$__range]) > bool 0))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    }
+   ],
+   "transformations": [
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "round",
+        "desc": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "Value #A": "cost"
+      }
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "normal",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "currencyUSD",
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "No cost: the sessions don't export Claude Code's telemetry here"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 9,
+   "type": "barchart",
+   "title": "Tokens by model",
+   "description": "Each round's tokens of the kind picked above. Cache reads are cheap and many: they hide the rest, so look at one kind at a time.",
+   "gridPos": {
+    "h": 10,
+    "w": 12,
+    "x": 0,
+    "y": 34
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${source}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "sum by (round, model) (max by (round, role, model) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_usage\" | project=~\"$project\" | workflow=~\"$workflow\" | model!=\"<synthetic>\" | label_format round=`{{ if ne \"$project\" .project }}{{ .project }} {{ end }}{{ regexReplaceAll \"-([0-9])$\" .batch \"-0$1\" }}` | unwrap $tokens [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    }
+   ],
+   "transformations": [
+    {
+     "id": "groupingToMatrix",
+     "options": {
+      "columnField": "model",
+      "rowField": "round",
+      "valueField": "Value #A",
+      "emptyValue": "zero"
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "renameByName": {
+       "round\\model": "round"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "round",
+        "desc": false
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "normal",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 10,
+   "type": "barchart",
+   "title": "Tokens by role, an average round of each workflow version",
+   "description": "The same kind of token, by the role that used it, the most first. Not round by round: that is more series than Loki's usual limit of 500.",
+   "gridPos": {
+    "h": 10,
+    "w": 12,
+    "x": 12,
+    "y": 34
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${source}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "sort_desc(sum by (workflow, role) (max by (project, batch, workflow, role, model) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_usage\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap $tokens [$__range]))) / on (workflow) group_left () count by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_usage\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap $tokens [$__range]))))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    }
+   ],
+   "transformations": [
+    {
+     "id": "groupingToMatrix",
+     "options": {
+      "columnField": "workflow",
+      "rowField": "role",
+      "valueField": "Value #A",
+      "emptyValue": "zero"
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "renameByName": {
+       "role\\workflow": "round"
+      }
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "none",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 11,
+   "type": "barchart",
+   "title": "Review passes",
+   "description": "How many times the round's whole change was reviewed. One pass means it was clean the first time.",
+   "gridPos": {
+    "h": 10,
+    "w": 8,
+    "x": 0,
+    "y": 44
+   },
+   "datasource": {
+    "type": "datasource",
+    "uid": "-- Dashboard --"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "datasource",
+      "uid": "-- Dashboard --"
+     },
+     "panelId": 1
+    }
+   ],
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels"
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Time",
+        "desc": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "filterFieldsByName",
+     "options": {
+      "include": {
+       "names": [
+        "round",
+        "passes"
+       ]
+      }
+     }
+    },
+    {
+     "id": "convertFieldType",
+     "options": {
+      "conversions": [
+       {
+        "targetField": "passes",
+        "destinationType": "number"
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "indexByName": {
+       "round": 0,
+       "passes": 1
+      },
+      "renameByName": {
+       "passes": "passes"
+      }
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "normal",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 12,
+   "type": "barchart",
+   "title": "What became of findings",
+   "description": "Refuted and dropped ones cost a check and changed nothing.",
+   "gridPos": {
+    "h": 10,
+    "w": 16,
+    "x": 8,
+    "y": 44
+   },
+   "datasource": {
+    "type": "datasource",
+    "uid": "-- Dashboard --"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "datasource",
+      "uid": "-- Dashboard --"
+     },
+     "panelId": 1
+    }
+   ],
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels"
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Time",
+        "desc": false
+       }
+      ]
+     }
+    },
+    {
+     "id": "filterFieldsByName",
+     "options": {
+      "include": {
+       "names": [
+        "round",
+        "fates_fixed",
+        "fates_open",
+        "fates_disputed",
+        "fates_refuted",
+        "fates_jev_dropped"
+       ]
+      }
+     }
+    },
+    {
+     "id": "convertFieldType",
+     "options": {
+      "conversions": [
+       {
+        "targetField": "fates_fixed",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "fates_open",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "fates_disputed",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "fates_refuted",
+        "destinationType": "number"
+       },
+       {
+        "targetField": "fates_jev_dropped",
+        "destinationType": "number"
+       }
+      ]
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "indexByName": {
+       "round": 0,
+       "fates_fixed": 1,
+       "fates_open": 2,
+       "fates_disputed": 3,
+       "fates_refuted": 4,
+       "fates_jev_dropped": 5
+      },
+      "renameByName": {
+       "fates_fixed": "fixed",
+       "fates_open": "open",
+       "fates_disputed": "disputed",
+       "fates_refuted": "refuted",
+       "fates_jev_dropped": "dropped by Jev"
+      }
+     }
+    }
+   ],
+   "options": {
+    "xField": "round",
+    "stacking": "normal",
+    "showValue": "never",
+    "barWidth": 0.8,
+    "xTickLabelRotation": -90,
+    "xTickLabelMaxLength": 28,
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "noValue": "Nothing sent in this time range"
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 13,
+   "type": "table",
+   "title": "Escalations, by kind and topic",
+   "description": "What went to the owner and has ended. As recommended: the owner picked the recommended option. Wait runs from the asking to the answer, or to the merge of a PR.",
+   "gridPos": {
+    "h": 8,
+    "w": 24,
+    "x": 0,
+    "y": 54
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${source}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "count by (what) (max by (project, batch, escalation, what) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_escalation\" | project=~\"$project\" | workflow=~\"$workflow\" | asked_kind!=\"\" | label_format what=`{{ .asked_kind }}{{ if .topics }}: {{ .topics }}{{ end }}` | unwrap ended_at [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "count by (what) (max by (project, batch, escalation, what) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_escalation\" | project=~\"$project\" | workflow=~\"$workflow\" | asked_kind!=\"\" | choice=\"recommended\" | label_format what=`{{ .asked_kind }}{{ if .topics }}: {{ .topics }}{{ end }}` | unwrap ended_at [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "avg by (what) (max by (project, batch, escalation, what) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_escalation\" | project=~\"$project\" | workflow=~\"$workflow\" | asked_kind!=\"\" | label_format what=`{{ .asked_kind }}{{ if .topics }}: {{ .topics }}{{ end }}` | unwrap wait_s [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "loki",
+      "uid": "${source}"
+     },
+     "expr": "max by (what) (max by (project, batch, escalation, what) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_escalation\" | project=~\"$project\" | workflow=~\"$workflow\" | asked_kind!=\"\" | label_format what=`{{ .asked_kind }}{{ if .topics }}: {{ .topics }}{{ end }}` | unwrap wait_s [$__range])))",
+     "queryType": "instant",
+     "format": "table",
+     "instant": true
+    }
+   ],
+   "transformations": [
+    {
+     "id": "joinByField",
+     "options": {
+      "byField": "what",
+      "mode": "outer"
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true,
+       "Time 1": true,
+       "Time 2": true,
+       "Time 3": true,
+       "Time 4": true,
+       "Time 5": true,
+       "Time 6": true,
+       "Time 7": true,
+       "Time 8": true
+      },
+      "renameByName": {
+       "Value #A": "ended",
+       "Value #B": "as recommended",
+       "Value #C": "average wait",
+       "Value #D": "longest wait"
+      }
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm",
+    "sortBy": [
+     {
+      "displayName": "ended",
+      "desc": true
+     }
+    ]
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "-"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": ".*wait"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "s"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

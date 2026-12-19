@@ -124,7 +124,7 @@ B5=2031-02-03-5 s=$BATCH_JOURNALS_DIR/-proj/s6
 d5=$s/subagents/workflows/wf_1
 mkdir -p "$d5" "$s/workflows"
 python3 "$(dirname "$0")/round.py" "$s" "$d5" "$B5" "$BATCH_ROOT"
-jq --argjson r "{\"batch\": \"$B5\", \"outcome\": \"escalated\", \"pr\": 43, \"merged\": [1, 2, 3], \"stuck\": [], \"reasons\": [\"SECRET reason\"], \"plugin\": \"abcdef012345\", \"settings\": {\"BATCH_LAND\": \"gh\", \"BATCH_GATE\": \"SECRET gate\"}}" '.rounds += [$r]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
+jq --argjson r "{\"batch\": \"$B5\", \"outcome\": \"escalated\", \"pr\": 43, \"merged\": [1, 2, 3], \"stuck\": [], \"reasons\": [\"SECRET reason\"], \"plugin\": \"abcdef012345\", \"workflow\": \"aaaa11112222\", \"settings\": {\"BATCH_LAND\": \"gh\", \"BATCH_GATE\": \"SECRET gate\"}}" '.rounds += [$r]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
 tally --batch "$B5" --send
 rec=$state/history/$B5.json
 k() { jq -e "$1" "$rec" >/dev/null 2>&1 || { jq -c "${2:-.}" "$rec" >>"$tmp/err"; false; }; }
@@ -143,6 +143,46 @@ check "  a helper's tokens are its step's" k '.steps[] | select(.label == "build
 check "  a step that never answered" k '[.steps[] | select(.answered | not) | .label] == ["ci"]' .steps
 check "  its words stay here" test "$(grep -c SECRET "$spool")" = 0
 check "  its counts don't" q '.run | .fates == {"fixed": 1, "refuted": 1, "jev-dropped": 1, "disputed": 1, "open": 1} and .left == {"owner-answer": 1} and .failures == {"review": 2} and .dead_steps == 1'
+check "  from its last review to its end, by what it went to" q '.run.merge_s | keys == ["ci", "gate", "landing", "other"] and .gate == 300'
+check "  the first round of a workflow version says so" q '.run.new_workflow == true'
+jq '.batch = "2031-02-02-1" | .ended_at -= 60' "$rec" >"$state/history/2031-02-02-1.json"
+tally --batch "$B5"
+check "    and not the next one" q '.run.new_workflow == false'
+jq '.version.workflow = "another"' "$state/history/2031-02-02-1.json" >"$tmp/p" && mv "$tmp/p" "$state/history/2031-02-02-1.json"
+tally --batch "$B5"
+check "    but one after another version's" q '.run.new_workflow == true'
+jq '.imported = true' "$state/history/2031-02-02-1.json" >"$tmp/p" && mv "$tmp/p" "$state/history/2031-02-02-1.json"
+jq '.batch = "2031-02-02-2" | .ended_at -= 90' "$rec" >"$state/history/2031-02-02-2.json"
+tally --batch "$B5"
+check "    an imported round between them doesn't count" q '.run.new_workflow == false'
+rm "$state/history/2031-02-02-1.json" "$state/history/2031-02-02-2.json"
+# What the trends dashboard reads is what is sent, under the names Loki gives it.
+python3 - "$root/../lib/dashboard-trends.json" "$spool" >"$tmp/unsent" 2>&1 <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+sent = {}
+for line in open(sys.argv[2]):
+    r = json.loads(line)
+    sent.setdefault(r["event"], set()).update(re.sub(r"[^a-zA-Z0-9_]", "_", k) for k in r)
+kinds = next(v for v in d["templating"]["list"] if v["name"] == "tokens")
+for p in d["panels"]:
+    for t in p["targets"]:
+        for part in re.split(r"(?=\| event=)", t.get("expr", "")):
+            event = re.match(r'\| event="(\w+)"', part)
+            if not event or event[1] in ("batch_step", "batch_escalation"):  # neither is sent here: escalations.sh, step.sh
+                continue
+            for name in re.findall(r"unwrap (\$?\w+)", part):
+                for n in [o["value"] for o in kinds["options"]] if name == "$tokens" else [name]:
+                    if n not in sent[event[1]]:
+                        print(p["title"], event[1], n)
+    for x in p["transformations"]:
+        for c in x["options"].get("conversions", []):
+            # A phase the round never waited on has no field.
+            if c["targetField"] not in sent["batch_run"] and not c["targetField"].startswith("phase_s_"):
+                print(p["title"], c["targetField"])
+PY
+check "the trends dashboard reads only what is sent" test ! -s "$tmp/unsent" || cat "$tmp/unsent"
+check "  and can pass a proxy that refuses a large upload" test "$(jq -c . "$root/../lib/dashboard-trends.json" | wc -c)" -lt 40000
 check "  the files it came from" test "$(tar tzf "$state/history/raw/$B5.tar.gz" | sort | tr '\n' ' ' | grep -c 'wf_1/agent-a1.jsonl .*wf_1/helpers/agent-h1.jsonl .*wf_1/journal.jsonl .*wf_1/run.json')" = 1
 check "  only its owner can read them" test -z "$(find "$state/history" -perm -040 -o -perm -004)"
 
