@@ -1,182 +1,111 @@
 #!/usr/bin/env python3
-"""A finished batch's telemetry records (the runbook, Telemetry), worked out from its workflow journals and its round
-record, so no session has to add them up: one `batch_issue` record per issue and one `batch_run` record per batch.
+"""A finished round's record and telemetry (the runbook, Round records and Telemetry), worked out from the files Claude
+Code keeps of its workflow runs, so no session has to add them up.
 
-  batch-tally --batch ID [--send] [--again]    one batch: print its records; --send sends them
-  batch-tally --pending [--send]               every recorded round not sent yet (batch-next runs this)
+  batch-tally --batch ID [--send] [--again]    one batch: print its records
+  batch-tally --pending [--send]               every round the panel recorded that isn't kept or sent yet (batch-next)
+  batch-tally --import                         every past batch whose files still exist and that isn't kept yet
 
-A batch's journals are the Workflow runs whose `batch id` step answered ID, found under Claude Code's projects folder
-(CLAUDE_CONFIG_DIR, else ~/.claude; BATCH_JOURNALS_DIR overrides it): a batch run again in another session counts
-every run. Each step's agent transcript beside its journal gives its model, its tokens (each API message once) and
-its times. A step whose label names `#<n>` counts for issue n; the rest count for the batch. The outcome is the
-round record's (batch-panel round): an issue is `merged`, `stuck`, or `left` (in the round, neither).
+--send keeps the round's record, <state>/history/<batch>.json, and the files it came from, history/raw/<batch>.tar.gz
+(lib/rounds.py says what is in them), then sends its telemetry when BATCH_OTLP_URL is set: a `batch_issue` record per
+issue, a `batch_usage` record per role and model, and one `batch_run` record. They carry names, ids, counts, tokens and
+seconds only, never wording; cost isn't there, since Claude Code's own telemetry has each API request's cost under its
+agent_id, and these list their agent ids. A batch is sent once (<state>/tally/<batch>.sent); --again sends it anyway. A
+batch run again in another session, whose runs are more than its record names, is kept again. A round that ended more
+than a week ago is kept, never sent: a collector would file it under today.
 
-Records carry names, ids, counts, tokens and seconds only. Cost isn't computed here: Claude Code's own telemetry has
-each API request's cost under its agent_id, and the records list their agent ids. --send needs BATCH_OTLP_URL (with
-none, nothing is sent and nothing is marked) and marks the batch sent (<state>/tally/<batch>.sent), so a batch is
-sent once; --again sends it anyway. --pending sends only rounds that have a journal and no mark.
-Exits 0; 1 when --batch finds no journal or no round record; 2 on usage.
+--import keeps past rounds before Claude Code cleans their files up (30 days by default), marked `imported`, and sends
+nothing. It takes a round the panel no longer holds, and one of an earlier version of the workflow, by its run's own
+result; one that may still be running it leaves. Run again, it changes nothing that is kept.
+
+The files are found under Claude Code's projects folder (CLAUDE_CONFIG_DIR, else ~/.claude; BATCH_JOURNALS_DIR
+overrides it). An issue's outcome is the round record's (batch-panel round): `merged`, `stuck`, or `left` (neither).
+Exits 0; 1 when --batch finds no run or no round, or a record couldn't be written; 2 on usage.
 """
 import argparse
-import glob
 import json
-import os
 import re
 import sys
-from datetime import datetime
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import PROJECT, STATE  # noqa: E402
+from common import BATCH_ID, PROJECT, STATE  # noqa: E402
+import rounds  # noqa: E402
 import telemetry  # noqa: E402
 
-ID = re.compile(r"^\d{4}-\d{2}-\d{2}-[1-9]\d*$")
-ISSUE = re.compile(r"#(\d+)\b")
-KINDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+SEND_WITHIN_S = 7 * 86400
+EXTRA = {"source": "batch_workflow", "project": PROJECT}
 
 
-def journals_root():
-    if os.environ.get("BATCH_JOURNALS_DIR"):
-        return Path(os.environ["BATCH_JOURNALS_DIR"])
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+def panel_rounds():
+    """{batch: its round record}, the panel's."""
+    return {r.get("batch"): r for r in rounds.dicts(rounds.read_json(STATE / "panel.json").get("rounds"))}
 
 
-def read_jsonl(path):
-    out = []
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    out.append(json.loads(line))
-                except ValueError:
-                    continue
-    except OSError:
-        pass
+def agents_by_role(steps):
+    out = {}
+    for s in steps:
+        out.setdefault((s["label"].split() or [s["role"]])[0], []).append(s["agent"])
     return out
 
 
-def batch_of(entries):
-    """The id the journal's `batch id` step answered, or None."""
-    keys = {e.get("key") for e in entries if e.get("type") == "started" and e.get("label") == "batch id"}
-    for e in entries:
-        if e.get("type") == "result" and e.get("key") in keys:
-            r = e.get("result")
-            out = r.get("out", "") if isinstance(r, dict) else str(r or "")
-            word = (str(out).split() or [""])[0]
-            if ID.match(word):
-                return word
-    return None
-
-
-def journals():
-    """{batch id: [journal paths]} for every workflow journal under the projects folder."""
-    found = {}
-    for p in sorted(glob.glob(str(journals_root() / "*" / "*" / "subagents" / "workflows" / "*" / "journal.jsonl"))):
-        b = batch_of(read_jsonl(p))
-        if b:
-            found.setdefault(b, []).append(p)
-    return found
-
-
-def ts(s):
-    try:
-        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
-
-
-def agent_usage(path):
-    """An agent transcript's model, tokens (each API message once) and first and last times."""
-    seen, tokens, models, times = set(), dict.fromkeys(KINDS, 0), set(), []
-    for e in read_jsonl(path):
-        t = ts(e.get("timestamp")) if e.get("timestamp") else None
-        if t is not None:
-            times.append(t)
-        m = e.get("message") if isinstance(e.get("message"), dict) else None
-        if e.get("type") != "assistant" or not m or not isinstance(m.get("usage"), dict):
-            continue
-        mid = m.get("id") or e.get("uuid")
-        if mid in seen:
-            continue
-        seen.add(mid)
-        if m.get("model"):
-            models.add(m["model"])
-        for k in KINDS:
-            v = m["usage"].get(k)
-            tokens[k] += v if isinstance(v, int) else 0
-    return {"tokens": tokens, "models": models, "first": min(times) if times else None, "last": max(times) if times else None}
-
-
-def steps(paths):
-    """Every started step of the batch's journals: label, phase, agent id and its usage."""
-    out = []
-    for p in paths:
-        d = Path(p).parent
-        for e in read_jsonl(p):
-            if e.get("type") != "started" or not e.get("agentId"):
-                continue
-            u = agent_usage(d / f"agent-{e['agentId']}.jsonl")
-            out.append({"label": str(e.get("label") or ""), "phase": e.get("phase"), "agent": e["agentId"], **u})
-    return out
-
-
-def add(total, xs):
-    for x in xs:
-        for k in KINDS:
-            total[k] += x["tokens"][k]
-    return total
-
-
-def round_of(batch):
-    try:
-        s = json.loads((STATE / "panel.json").read_text())
-    except (OSError, ValueError):
-        return None
-    for r in s.get("rounds") or []:
-        if r.get("batch") == batch:
-            return r
-    return None
-
-
-def tally(batch, paths, rnd):
-    st = steps(paths)
-    merged = set(rnd.get("merged") or [])
-    stuck = {x.get("number") for x in rnd.get("stuck") or [] if isinstance(x, dict)}
-    by_issue = {}
-    for s in st:
-        for n in {int(x) for x in ISSUE.findall(s["label"])}:
-            by_issue.setdefault(n, []).append(s)
-    for n in merged | stuck:
-        by_issue.setdefault(n, [])
+def telemetry_of(rec):
+    """The record's telemetry: (batch_issue records, batch_usage records, the batch_run record), numbers and ids only."""
+    of = {"batch": rec["batch"], "plugin": rec["version"]["plugin"], "script": rec["version"]["script"], "ended_at": rec["ended_at"]}
     issues = []
-    for n in sorted(by_issue):
-        xs = by_issue[n]
-        role = {}
-        for s in xs:
-            role.setdefault(s["label"].split()[0], []).append(s["agent"])
-        issues.append({"batch": batch, "issue": n, "outcome": "merged" if n in merged else "stuck" if n in stuck else "left",
-                       "agent_ids": role, "steps": len(xs), "tokens": add(dict.fromkeys(KINDS, 0), xs),
-                       "models": sorted({m for s in xs for m in s["models"]})})
-    times = [t for s in st for t in (s["first"], s["last"]) if t is not None]
-    run = {"batch": batch, "outcome": rnd.get("outcome"), "pr": rnd.get("pr"), "issues": sorted(by_issue),
-           "merged": len(merged), "stuck": len(stuck), "escalated": rnd.get("outcome") == "escalated",
-           "reasons": len(rnd.get("reasons") or []), "journals": len(paths), "steps": len(st),
-           "tokens": add(dict.fromkeys(KINDS, 0), st), "seconds": round(max(times) - min(times)) if times else None,
-           "agent_ids": sorted({s["agent"] for s in st})}
-    return issues, run
+    for i in rec["issues"]:
+        mine = [s for s in rec["steps"] if i["issue"] in s["issues"]]
+        waits = {k: v for k, v in i.items() if k.endswith(("_s", "_at"))}
+        issues.append({**of, "issue": i["issue"], "outcome": i["outcome"], "left_kind": i["left_kind"], "agent_ids": agents_by_role(mine),
+                       "steps": i["steps"], "tokens": i["tokens"], "models": i["models"], **waits})
+    by = {}
+    for s in rec["steps"]:
+        for model in s["tokens_by_model"]:
+            u = by.setdefault((s["role"], model), {"steps": 0, "seconds": 0.0, "tokens": dict.fromkeys(rounds.KINDS, 0)})
+            u["steps"] += 1
+            u["seconds"] += (s["end"] - s["start"]) if s["start"] is not None and s["end"] is not None else 0
+            for k in rounds.KINDS:
+                u["tokens"][k] += s["tokens_by_model"][model][k]
+    usage = [{**of, "role": role, "model": model, "steps": u["steps"], "step_s": round(u["seconds"], 1), "tokens": u["tokens"]}
+             for (role, model), u in sorted(by.items())]
+    fates = {}
+    for f in rec["findings"]:
+        fates[f["fate"]] = fates.get(f["fate"], 0) + 1
+    left = {}
+    for x in rec["left"]:
+        left[x["kind"] or "unknown"] = left.get(x["kind"] or "unknown", 0) + 1
+    count = {w: sum(i["outcome"] == w for i in rec["issues"]) for w in ("merged", "stuck")}
+    failures = rec["failures"] or {}
+    run = {**of, "outcome": rec["outcome"], "pr": rec["pr"], "issues": [i["issue"] for i in rec["issues"]], **count,
+           "escalated": rec["outcome"] == "escalated", "reasons": len(rec["reasons"]), "journals": len(rec["runs"]), "legs": rec["legs"], "untimed_steps": rec["untimed_steps"], "unread_steps": rec["unread_steps"], "steps": len(rec["steps"]),
+           "dead_steps": sum(not s["answered"] for s in rec["steps"]), "tokens": rounds.total(rec["steps"]),
+           "started_at": rec["started_at"], "seconds": rec["seconds"], "between_runs_s": rec["between_runs_s"],
+           "phase_s": rec["waited_on"]["phase"], "role_s": rec["waited_on"]["role"], "idle_s": rec["waited_on"]["idle_s"],
+           "builds": rec["build_parallelism"], "left": left, "passes": len(rec["passes"]), "findings": len(rec["findings"]), "fates": fates,
+           # By kind of failure alone: a failure's own name can hold a file's.
+           "failures": {k: sum(n for name, n in failures.items() if str(name).split(" ")[0] == k and isinstance(n, int))
+                        for k in sorted({str(name).split(" ")[0] for name in failures})},
+           "settings": {k: v for k, v in rec["settings"].items() if k in ("max", "parallel", "land", "BATCH_JEV", "BATCH_LAND")},
+           "agent_ids": sorted({s["agent"] for s in rec["steps"]})}
+    return issues, usage, run
 
 
 def mark(batch):
     return STATE / "tally" / f"{batch}.sent"
 
 
-def send(batch, issues, run):
+def sendable(rec):
+    ended = rec.get("ended_at")
+    return not rec.get("imported") and (ended is None or time.time() - ended < SEND_WITHIN_S)
+
+
+def send(batch, issues, usage, run):
     """Sends the records; False when telemetry is off (nothing sent, nothing marked)."""
     if not telemetry.collector_url():
         return False
-    extra = {"source": "batch_workflow", "project": PROJECT}
-    records = [telemetry.record("batch", {**i, **extra, "event": "batch_issue"}) for i in issues]
-    records.append(telemetry.record("batch", {**run, **extra, "event": "batch_run"}))
+    records = [telemetry.record("batch", {**x, **EXTRA, "event": event})
+               for event, xs in (("batch_issue", issues), ("batch_usage", usage), ("batch_run", [run])) for x in xs]
     try:
         telemetry.emit_records(records)
     except telemetry.Warned as e:
@@ -187,37 +116,90 @@ def send(batch, issues, run):
     return True
 
 
+def is_kept(batch, its):
+    k = rounds.kept(batch)
+    return bool(k) and set(r.id for r in its) <= set(k.get("runs") or [])
+
+
+def waiting(batch, its):
+    """Whether a round the panel recorded still has something to do: its record kept, or its telemetry sent."""
+    if not is_kept(batch, its):
+        return True
+    return bool(telemetry.collector_url()) and not mark(batch).exists() and sendable(rounds.kept(batch))
+
+
+def import_all(found, panel):
+    out = {"imported": [], "kept": [], "running": [], "failed": []}
+    for b, its in sorted(found.items()):
+        if is_kept(b, its):
+            out["kept"].append(b)
+        elif its[-1].live():
+            out["running"].append(b)
+        else:
+            try:
+                rec = rounds.build(b, its, panel.get(b))
+                # A round this version of the plugin recorded, not yet tallied, is batch-next's to send as well.
+                if not (b in panel and panel[b].get("plugin")):
+                    rec["imported"] = True
+                rounds.keep(rec, its)
+                out["imported"].append(b)
+            except Exception as e:  # noqa: BLE001 - one batch that can't be read must not keep the others from being kept
+                out["failed"].append(b)
+                print(f"batch-tally: {b}: {type(e).__name__}: {e}", file=sys.stderr)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(prog="batch-tally", add_help=True)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--batch")
     g.add_argument("--pending", action="store_true")
+    g.add_argument("--import", dest="past", action="store_true")
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--again", action="store_true")
     a = ap.parse_args()
-    if a.batch is not None and not ID.match(a.batch):
+    if a.batch is not None and not re.fullmatch(BATCH_ID, a.batch):
         ap.error(f"not a batch id: {a.batch}")
-    found = journals()
+    if a.past and (a.send or a.again):
+        ap.error("--import sends nothing")
+    panel, found = panel_rounds(), rounds.runs(a.batch)
+    if a.past:
+        out = import_all(found, panel)
+        print(json.dumps(out))
+        return 1 if out["failed"] else 0
     if a.batch:
-        rnd = round_of(a.batch)
-        if not found.get(a.batch) or rnd is None:
+        if not found.get(a.batch) or a.batch not in panel:
             print(f"batch-tally: {a.batch}: no {'workflow journal' if not found.get(a.batch) else 'round record'} found", file=sys.stderr)
             return 1
         todo = [a.batch]
     else:
-        todo = [b for b in found if round_of(b) is not None and not mark(b).exists()]
-    out = []
+        todo = [b for b in found if b in panel and waiting(b, found[b])]
+    out, failed = [], False
     for b in todo:
-        issues, run = tally(b, found[b], round_of(b))
-        sent = None
+        try:
+            rec = rounds.build(b, found[b], panel[b])
+            issues, usage, run = telemetry_of(rec)
+        except Exception as e:  # noqa: BLE001 - one round that can't be read must not hold up the others
+            failed = True
+            print(f"batch-tally: {b}: {type(e).__name__}: {e}", file=sys.stderr)
+            continue
+        sent = saved = None
         if a.send:
+            if not is_kept(b, found[b]):
+                try:
+                    rounds.keep(rec, found[b])
+                    saved = True
+                except OSError as e:
+                    saved, failed = False, True
+                    print(f"batch-tally: {b}: its record couldn't be kept: {e}", file=sys.stderr)
             if mark(b).exists() and not a.again:
                 sent = "already"
             else:
-                sent = send(b, issues, run)
-        out.append({"batch": b, "issues": issues, "run": run, "sent": sent})
-    print(json.dumps(out[0] if a.batch else out))
-    return 0
+                sent = sendable(rec) and send(b, issues, usage, run)
+        out.append({"batch": b, "issues": issues, "usage": usage, "run": run, "kept": saved, "sent": sent})
+    if out or not a.batch:
+        print(json.dumps(out[0] if a.batch else out))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

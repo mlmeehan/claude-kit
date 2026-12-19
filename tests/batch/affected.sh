@@ -6,6 +6,7 @@
 #   bin/batch-<x>, hooks/batch-<x>.sh                                  tests/batch/<x>.sh, else every batch test;
 #                                                                      plus workflow.cjs for the scripts it runs
 #   tests/batch/<x>.sh                                                 that test
+#   tests/batch/round.py                                               tally.sh, which writes its whole round with it
 #   lib/*, hooks/hooks.json, env.sh, run.sh, any other batch file       every batch test (tests/batch/run.sh)
 #   plugins/<p>/.claude-plugin/*, .claude-plugin/*                     claude plugin validate on it
 #   the other plugins, tests/hooks.sh                                  tests/hooks.sh
@@ -40,6 +41,7 @@ for f in "$@"; do
       case $b in batch-land | batch-runbook | batch-guard.sh) add workflow.cjs ;; esac ;;
     plugins/*/.claude-plugin/*) add "validate:${f%%/.claude-plugin/*}" ;;
     .claude-plugin/*) add validate:. ;;
+    tests/batch/round.py) add tally.sh ;;
     tests/batch/env.sh | tests/batch/run.sh | plugins/batch/*) add ALL ;;
     tests/batch/*.sh) [[ -f $here/${f##*/} ]] && add "${f##*/}" ;;
     plugins/* | tests/hooks.sh) add hooks.sh ;;

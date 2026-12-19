@@ -488,7 +488,9 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('a clean batch is clean, waiting on the owner', r.outcome === 'clean' && r.reasons.length === 0)
   check('with land off, nothing lands', !calls.includes('land'))
   check('the verdict is commented on the PR by the round step, no agent', !calls.includes('report') && commentOf(prompts.round).includes(`clean at ${H(1)}: mark it ready to merge it`) && r.commented)
-  check('an unready issue waits on the owner', r.dropped.some((d) => d.number === 4 && /answer/.test(d.why)))
+  check('an unready issue waits on the owner', r.dropped.some((d) => d.number === 4 && d.kind === 'owner-answer' && /answer/.test(d.why)))
+  check("the result carries what the round's record needs from the script", r.measured.max === 10 && r.measured.parallel === 2 && r.measured.land === false
+    && JSON.stringify(r.measured.built.map((b) => b.number)) === '[1,2,3]' && r.measured.built[2].after.includes(1) && r.measured.built.every((b) => Array.isArray(b.blocked_by)) && !('chosen' in r.measured))
   check('an issue sharing a file with a chosen one stays in the round, built after it', !r.dropped.some((d) => d.number === 3) && calls.indexOf('build #3') > calls.indexOf('merge #1'))
   check('the rest merge', JSON.stringify(r.merged) === '[1,2,3]')
   check('the queue is ranked in code, by batch-scope --queue', calls.includes('select') && !calls.includes('scope') && /\nbatch-scope --queue --max 10$/.test(prompts.select))
@@ -650,6 +652,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   }
   ;({ r, calls } = await run({ deaths: { 'integration branch': 1 } }))
   check('a failed round is recorded and starts no other', r.outcome === 'failed' && calls.includes('round') && /stop here/.test(r.next))
+  check('  and says which settings it ran with, though it built nothing', r.measured.parallel === 2 && r.measured.built.length > 0)
   check('  and sends its telemetry records first', /^Run batch-tally --batch \d{4}-\d{2}-\d{2}-\d+ --send /.test(r.next))
   ;({ r, calls } = await run({ ...boss, order: [2] }))
   check('a round with only questions goes on to what comes next', r.outcome === 'nothing' && calls.includes('round') && /batch-next/.test(r.next))
@@ -1413,7 +1416,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // Every section a prompt names is in the runbook, as batch-runbook finds it (the part before a comma), and every
   // runbook section is named by some prompt or is one only the owner reads (What each command does: the command steps
   // all read Command).
-  const OWNER_ONLY = ['Setup', 'The batch App', 'Starting a run', 'Rounds', 'Panel', 'Owner questions', 'Jev', 'Until green', 'Telemetry', 'Board', 'Stopping and resuming', 'After the run', 'Contents', 'What each command does', 'Command', 'Report']
+  const OWNER_ONLY = ['Setup', 'The batch App', 'Starting a run', 'Rounds', 'Panel', 'Owner questions', 'Jev', 'Until green', 'Round records', 'Telemetry', 'Board', 'Stopping and resuming', 'After the run', 'Contents', 'What each command does', 'Command', 'Report']
   const heads = new Set(fs.readFileSync(path.join(plugin, 'reference', 'batch-workflow.md'), 'utf8').split('\n').filter((x) => x.startsWith('## ')).map((x) => x.slice(3).trim().toLowerCase()))
   const named = new Set()
   for (const [o, args] of [[{}, {}], [{ findings: true, disputes: true }, {}], [{ landAlways: 4 }, {}], [{ ciSeq: ['fail'] }, {}], [{ conflict: 1 }, {}],
