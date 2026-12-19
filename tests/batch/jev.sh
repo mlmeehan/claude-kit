@@ -14,7 +14,7 @@ mkdir -p "$tmp/bin"
 cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 cat >"$FIX/request"
-printf '{"answers": {"more_than_nit": {"noul": 0.9}, "code_defect": {"noul": 0.9}}}\n200'
+printf '{"answers": {"more_than_nit": {"noul": 0.9}, "code_defect": {"noul": 0.9}, "policy": {"noul": 0.334}, "size": {"score": 2}}}\n200'
 EOF
 chmod +x "$tmp/bin/curl"
 export FIX=$tmp PATH=$tmp/bin:$PATH TYPESAFE_API_KEY=k
@@ -25,6 +25,8 @@ state=$(jq -nc --arg t "$text" '{finding: {text: $t, file: "a.rs", line: 3}, iss
 jev --set finding --state-b64 "$(printf '%s' "$state" | base64 | tr -d '\n')" --sum "$(sumof "$state")"
 check "--state-b64 sends the decoded state" bash -c "[[ $rc == 0 ]] && jq -e --arg t \"\$1\" '.state.finding.text == \$t' '$tmp/request' >/dev/null" _ "$text"
 check "and routes the answer" bash -c "jq -e '.route.keep == \"yes\" and .route.kind == \"defect\"' '$tmp/out' >/dev/null"
+jev --set decision --state "$state"
+check "a decision's route gives each topic's probability" bash -c "jq -e '.route.scores.policy == 0.33 and (.route.scores | has(\"size\") | not) and .route.owner' '$tmp/out' >/dev/null"
 jev --set finding --state "$state"
 check "--state still sends it as given" bash -c "[[ $rc == 0 ]] && jq -e --arg t \"\$1\" '.state.finding.text == \$t' '$tmp/request' >/dev/null" _ "$text"
 jev --set finding --state-b64 'not base64!'

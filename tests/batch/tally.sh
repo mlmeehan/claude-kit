@@ -7,6 +7,9 @@ trap 'rm -rf "$tmp"' EXIT
 # shellcheck source=env.sh
 . "$(dirname "$0")/env.sh"
 export BATCH_JOURNALS_DIR=$tmp/projects BATCH_OTLP_URL=http://127.0.0.1:9/v1/logs
+# No PR can be read here: what became of one is tests/batch/escalations.sh's.
+printf '#!/usr/bin/env bash\necho '"'"'{"state":"OPEN"}'"'"'\n' >"$tmp/gh" && chmod +x "$tmp/gh"
+export BATCH_GH=$tmp/gh
 state=$XDG_STATE_HOME/batch/testproj
 spool=$state/telemetry/spool.jsonl
 checks=0 failures=0

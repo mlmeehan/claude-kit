@@ -266,7 +266,7 @@ function fakes(o) {
     if (l.startsWith('decide')) {
       if (o.decideDies) return null
       if (o.unanswered) return { number: n, settled: [], escalate: [], jev: {} }
-      return { number: n, settled: o.escalate ? [] : [{ id: 'd1', answer: 'r', sources: [] }], escalate: o.escalate ? [{ id: 'd1', question: 'q', recommendation: 'r', options: [], why: 'policy' }] : [], jev: {} }
+      return { number: n, settled: o.escalate ? [] : [{ id: 'd1', answer: 'r', sources: [] }], escalate: o.escalate ? [{ id: 'd1', question: 'q', recommendation: 'r', options: ['q', 'r'], recommended: 1, why: 'policy' }] : [], jev: {} }
     }
     if (l === 'integration branch') return J({ branch: '1-batch-x', worktree: '/w', head: tip() })
     if (l.startsWith('capacity')) return { exit: o.noCap === n ? 75 : 0, out: '{}' }
@@ -504,6 +504,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ landAlways: 9 }, { land: true }))
   check('a land that stops escalates, held as a draft', r.outcome === 'escalated' && has(r, /did not land/) && r.draft && calls.includes('draft'))
   ;({ r, calls, prompts } = await run({}, { land: false }))
+  check('  the record knows why the owner has it', JSON.stringify(r.measured.held) === '["land-off"]')
   check('with land off, a clean batch is labeled as passed, not landed', r.outcome === 'clean' && r.passed && calls.includes('passed') && !calls.includes('land') && /batch-land --passed 9/.test(prompts.passed))
 
   ;({ r, calls, prompts } = await run({}, { issues: [100] }))
@@ -513,6 +514,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   const boss = { escalate: true }
   ;({ r, calls, prompts } = await run(boss))
   check('a question goes to the panel, and the rest builds', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,3]' && calls.includes('ask #2') && r.waiting[0].number === 2 && r.dropped.some((d) => d.number === 2 && /answer/.test(d.why)))
+  check('  with the place of the option the Decider recommends', JSON.parse(b64(prompts['ask #2'])).questions[0].recommended === 1)
   check('it is on the panel before anything builds', calls.indexOf('ask #2') < calls.indexOf('build #1'))
   check('its JSON as one base64 argument, in one plain command', /\nbatch-panel ask --issue 2 --b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(prompts['ask #2']) && /^\{"title":"t2","batch":"2026-12-05-1","questions":\[\{"id":"d1","kind":"question"/.test(b64(prompts['ask #2'])))
   ;({ prompts } = await run({ unanswered: true }))
@@ -591,6 +593,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('with land off it runs once, after CI and before the label', count2(calls, 'owner check') === 1 && calls.indexOf('owner check') > calls.indexOf('ci') && calls.indexOf('owner check') < calls.indexOf('passed') && /\nbatch-land --owner 9\n/.test(prompts['owner check']) && r.outcome === 'clean' && r.passed)
   ;({ r, calls } = await run({ ownerFiles: ['Cargo.toml', '.github/x.yml'] }, { land: false }))
   check("a PR touching the owner's list passes, a draft labeled for the owner, and doesn't land", r.outcome === 'escalated' && r.reasons.includes("touches the owner's list: Cargo.toml .github/x.yml") && r.passed && !r.draft && !calls.includes('land'))
+  check('  the record knows it is the paths', JSON.stringify(r.measured.held) === '["owner-paths"]')
   ;({ r, calls } = await run({ ownerCheck: { exit: 0, out: '.github/x.yml' } }, { land: false }))
   check("an owner check that exits 0 yet prints files is unchecked: a draft, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land') && !calls.includes('passed'))
   ;({ r, calls, prompts } = await run({ ownerCheck: { exit: 0, out: '  \n' } }, { land: false }))

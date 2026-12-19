@@ -23,7 +23,7 @@ check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures
 # The scripts run from a copy, beside a scope that prints what the test says.
 mkdir -p "$tmp/p/bin" "$tmp/p/lib" "$tmp/state"
 cp "$root"/batch-panel "$root"/batch-next "$tmp/p/bin/"
-cp "$plugin"/lib/panel.html "$plugin"/lib/common.py "$plugin"/lib/rounds.py "$tmp/p/lib/"
+cp "$plugin"/lib/panel.html "$plugin"/lib/common.py "$plugin"/lib/rounds.py "$plugin"/lib/escalations.py "$tmp/p/lib/"
 cat >"$tmp/p/bin/batch-scope" <<'EOF'
 import os, sys
 fix, a = os.environ["FIX"], sys.argv[1:]
@@ -338,6 +338,25 @@ check "and keeps the question open" is "d['issues']['7']['questions'][1]['answer
 rm "$tmp/gh_down"
 : >"$tmp/body"
 post answer '{"issue":7,"id":"D1-2","answer":"x"}' >/dev/null
+# The log of what was asked keeps what the panel's state forgets (lib/escalations.py). events N: issue N's, in order.
+log=$tmp/state/escalations.jsonl
+events() { jq -rs --argjson n "$1" '[.[] | select(.issue == $n) | .uid] as $u | [.[] | select(.uid | IN($u[])) | "\(.event)\(if .choice then ":" + .choice + (if .noted then "+" else "" end) else "" end)"] | join(" ")' "$log"; }
+check "the log has the asking, twice, the answer and its change, then the new question" test "$(events 7)" = "asked asked-again answered:own answered:recommended asked answered:own"
+check "  only its owner can read it" test "$(find "$log" -perm 600)" = "$log"
+ask 20 t B '[{"id":"P1","question":"Which?","options":["a","b (recommended)","c"],"recommendation":"Take the second, since it is safer"},{"id":"P2","question":"Other?","options":["x","y"],"recommendation":"y","recommended":0},{"id":"P3","question":"Gone?"}]'
+check "the recommended option is the one marked so, or the one named by its place" is "[q['recommended'] for q in d['issues']['20']['questions']]" "[1, 0, None]"
+at=$(st "d['issues']['20']['questions'][0]['asked_at']")
+ask 20 t B5 '[{"id":"P1","question":"Which one?","options":["a","b"],"recommended":1},{"id":"P2","question":"Other?","options":["x","y"],"recommended":0}]'
+post answer '{"issue":20,"id":"P1","answer":"b. but later","pick":1}' >/dev/null
+post answer '{"issue":20,"id":"P2","answer":"y","pick":1}' >/dev/null
+check "asked again keeps its place in the log, and one no longer asked is withdrawn" test "$(events 20)" = "asked asked asked withdrawn asked-again asked-again answered:recommended+ answered:option"
+check "  from when it was first asked" test "$(jq -rs '[.[] | select(.issue == 20)][0].at' "$log")" = "$at"
+ask 21 t B '[{"id":"T","kind":"task","question":"Buy it"},{"id":"W","question":"How?","recommendation":"Slowly"},{"id":"V","question":"When?","options":["soon","late"],"recommendation":"In the spring"}]'
+post skip '{"issue":21,"skip":true}' >/dev/null; post skip '{"issue":21,"skip":true}' >/dev/null; post skip '{"issue":21,"skip":false}' >/dev/null
+post answer '{"issue":21,"id":"T","answer":"Done"}' >/dev/null
+post answer '{"issue":21,"id":"W","answer":"Slowly","pick":"recommendation"}' >/dev/null
+post answer '{"issue":21,"id":"V","answer":"late","pick":1}' >/dev/null
+check "a skip and its undoing, a task done, a recommendation taken that was no option, one no option matches" test "$(events 21)" = "asked asked asked skipped skipped skipped back back back answered:done answered:recommended answered:unknown"
 check "a body with no Decided section gets one" grep -qx '## Decided' "$tmp/body"
 ask 8 t B '[{"id":"not-ready","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
 post answer '{"issue":8,"id":"not-ready","answer":"Close the issue"}' >/dev/null
