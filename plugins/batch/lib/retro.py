@@ -1,0 +1,398 @@
+"""The retro's arithmetic (the runbook, Retro), worked out from the round records alone (lib/rounds.py,
+lib/escalations.py). bin/batch-retro is its command.
+
+  report()         what the agent reads: figures, ids and fixed words, never a question's, a finding's or an answer's
+  done(proposals)  keeps what the owner said of a retro's proposals, with the figure each is to move
+  due()            how many rounds ended here since the last retro
+
+Rounds are compared inside a group: one version of the workflow (version_key), one set of settings. What is left out of
+the figures is counted, with why. A round merged only when its PR reached the default branch: an issue's own `merged`
+says no more than that it is on the integration branch.
+"""
+import hashlib
+import json
+import re
+import statistics
+import time
+
+import escalations
+import rounds
+from common import STATE, setting
+
+BASELINE = 5       # rounds that merged something, before anything is proposed (GLOSSARY.md, Baseline)
+MOST_PROPOSALS = 3
+KEPT = STATE / "retros.json"
+REVIEWING = ("slices", "spec", "standards", "refute", "refute2", "jev", "dispute")
+# The only topics that may ever be settled without the owner, and what it takes to propose one: this many questions
+# answered that went to them for that topic alone, this share of them by the recommendation as it stood.
+MAY_SETTLE = ("product_direction", "adr_change")
+SETTLE_ANSWERS, SETTLE_SHARE = 10, 0.9
+FIGURES = {
+    "round_s": "a round's time, seconds (median)",
+    "issues_per_round": "issues merged by a round that merged (average)",
+    "passes_per_round": "review passes (average)",
+    "parallel_builds": "builds at once, while any ran (median)",
+    "merge_s": "reviewed clean to merged, seconds (median)",
+    "merge_machine_s": "  of it the workflow's: gate, CI, landing (median)",
+    "merge_owner_s": "  of it the owner's (median)",
+    "lead_s": "an issue's first triage to its merge, seconds, over every round it was in (median)",
+    "escalations_per_issue": "what went to the owner, for each issue a round took up",
+    "owner_held_share": "the share of rounds with a PR that the owner had to merge or close",
+    "refuted_share": "the share of findings that refuting removed",
+    **{f"{k}_per_issue": f"{k.replace('_', ' ')} for each merged issue, rounds that merged nothing counted, rounds still waiting not" for k in rounds.KINDS},
+}
+KINDS = ("setting", "run", "plugin", "settle")  # run: an argument of /batch:batch, which has no setting
+# The workflow's own guardrails, which no retro proposes to change: whose paths are the owner's, and what must pass.
+GUARDRAILS = re.compile(r"\b(BATCH_OWNER_PATHS|BATCH_GATE|BATCH_PR_GATE|BATCH_PREFLIGHT|BATCH_BUILDER_DENY)\b")
+
+
+def mid(xs, places=1):
+    xs = [x for x in xs if x is not None]
+    return round(statistics.median(xs), places) if xs else None
+
+
+def ratio(a, b, places=2):
+    return round(a / b, places) if b else None
+
+
+def tokens_of(steps):
+    return rounds.total(steps)
+
+
+# --- the rounds --------------------------------------------------------------------
+
+def load():
+    """[(record, escalations file or None, here)]: this computer's, and those batch-bucket brought down; oldest first."""
+    out = {}
+    here = [(p, escalations.path(p.stem), True) for p in rounds.HISTORY.glob("*.json")]
+    for p, e, mine in here + [(p, p.with_name("escalations.json"), False) for p in rounds.HISTORY.glob("bucket/*/*/round.json")]:
+        rec = rounds.read_json(p)
+        if rec.get("schema") != rounds.SCHEMA or not isinstance(rec.get("batch"), str):
+            continue
+        esc = rounds.read_json(e)
+        out.setdefault((rec["batch"], (rec.get("runs") or [""])[0]), (rec, esc if esc.get("schema") == escalations.SCHEMA else None, mine))
+    return sorted(out.values(), key=lambda x: (x[0].get("ended_at") or 0, x[0]["batch"]))
+
+
+def version_key(v):
+    return v.get("workflow") or v.get("plugin"), v.get("script")
+
+
+def group_of(rec):
+    key = json.dumps([version_key(rec.get("version") or {}), rec.get("settings") or {}], sort_keys=True)
+    return hashlib.sha256(key.encode()).hexdigest()[:8]
+
+
+def unfit(rec):
+    """Why a round's figures can't be compared, or None."""
+    if rec.get("imported"):
+        return "imported"
+    if rec.get("untimed_steps") or rec.get("unread_steps") or rec.get("seconds") is None:
+        return "incomplete"
+    return "findings-miscounted" if rec.get("findings_agree") is False else None
+
+
+def merge_of(rec, esc):
+    """(merged, waiting, closed or none; when; by whom): what became of the round's PR."""
+    pr = next((e for e in (esc or {}).get("escalations", []) if e["kind"] == "pr"), None)
+    if rec["outcome"] == "merged":
+        landed = [s["end"] for s in rec["steps"] if s["role"] == "land" and s["end"] is not None]
+        return "merged", max(landed, default=rec["ended_at"]), "workflow"
+    if pr and pr["outcome"] in ("merged", "closed"):
+        return pr["outcome"], pr["ended_at"], "owner"
+    return ("waiting", None, None) if rec.get("pr") else ("none", None, None)
+
+
+def merge_split(rec, at, by):
+    """The time from the round's last review to its merge, by what it went to. None when it can't be told: no review,
+    or a round stopped and resumed, whose gap is nobody's."""
+    clean = max([s["end"] for s in rec["steps"] if s["role"] in REVIEWING and s["end"] is not None], default=None)
+    if clean is None or at is None or rec["legs"] != 1:
+        return None
+    until = max(clean, min(at, rec["ended_at"]))
+    out = {"gate_s": 0.0, "ci_s": 0.0, "landing_s": 0.0, "other_s": 0.0}
+    charged, idle = rounds.charge(rec["steps"], clean, until)
+    for s, secs in charged:
+        land = s["role"] in ("land", "draft", "passed", "owner-check")
+        out["gate_s" if s["phase"] == "Gate" else "ci_s" if s["role"] == "ci" else "landing_s" if land else "other_s"] += secs
+    out["other_s"] += idle
+    out["owner_s"] = max(0.0, at - until) if by == "owner" else 0.0
+    return {k: round(v, 1) for k, v in out.items()}
+
+
+def row(rec, esc, here):
+    """One round's own figures."""
+    what, at, by = merge_of(rec, esc)
+    split = merge_split(rec, at, by) if what == "merged" else None
+    machine = round(sum(v for k, v in split.items() if k != "owner_s"), 1) if split else None
+    return {
+        "batch": rec["batch"], "here": here, "outcome": rec["outcome"], "pr": what, "by": by, "merged_at": at, "ended_at": rec["ended_at"],
+        "issues": len(rec["issues"]), "issues_merged": sum(i["outcome"] == "merged" for i in rec["issues"]) if what == "merged" else 0,
+        "round_s": rec["seconds"], "phase_s": rec["waited_on"]["phase"], "passes": len(rec["passes"]), "findings": len(rec["findings"]),
+        "parallel_builds": rec["build_parallelism"]["average"] or None, "merge_s": round(machine + split["owner_s"], 1) if split else None,
+        "merge_machine_s": machine, "merge_split": split,
+        # What went to the owner isn't known of a round kept before that was.
+        "escalations": len(esc["escalations"]) if esc else None, "tokens": tokens_of(rec["steps"]),
+    }
+
+
+def leads(every):
+    """{batch, run: [seconds]}: each merged issue's time from its first triage, in whatever round, to its merge."""
+    first = {}
+    for rec, _, _ in every:
+        for i in rec["issues"]:
+            if i.get("triaged_at") is not None:
+                first[i["issue"]] = min(first.get(i["issue"], i["triaged_at"]), i["triaged_at"])
+    out = {}
+    for rec, esc, _ in every:
+        what, at, _ = merge_of(rec, esc)
+        if what == "merged" and at is not None:
+            out[(rec["batch"], rec["runs"][0])] = [at - first[i["issue"]] for i in rec["issues"] if i["outcome"] == "merged" and i["issue"] in first]
+    return out
+
+
+def figures(some, lead):
+    """FIGURES over these rounds, [(record, escalations, here)], and how many there were."""
+    rows = [row(*x) for x in some]
+    merged = [r for r in rows if r["pr"] == "merged"]
+    issues, known = sum(r["issues_merged"] for r in merged), [r for r in rows if r["escalations"] is not None]
+    found = [f for rec, _, _ in some for f in rec["findings"]]
+    with_pr = [r for r in rows if r["pr"] != "none"]
+    # A round whose PR still waits has spent its tokens and merged nothing yet: counted, it would make the newest rounds
+    # look dear.
+    settled = [r for r in rows if r["pr"] != "waiting"]
+    out = {
+        "round_s": mid([r["round_s"] for r in merged]), "issues_per_round": ratio(issues, len(merged)),
+        "passes_per_round": ratio(sum(r["passes"] for r in merged), len(merged)), "parallel_builds": mid([r["parallel_builds"] for r in merged], 2),
+        "merge_s": mid([r["merge_s"] for r in merged]), "merge_machine_s": mid([r["merge_machine_s"] for r in merged]),
+        "merge_owner_s": mid([r["merge_split"]["owner_s"] for r in merged if r["merge_split"]]),
+        "lead_s": mid([s for rec, _, _ in some for s in lead.get((rec["batch"], rec["runs"][0]), [])]),
+        "escalations_per_issue": ratio(sum(r["escalations"] for r in known), sum(r["issues"] for r in known)),
+        "owner_held_share": ratio(sum(r["outcome"] != "merged" for r in with_pr), len(with_pr)),
+        "refuted_share": ratio(sum(f["fate"] == "refuted" for f in found), len(found), 3),
+        **{f"{k}_per_issue": ratio(sum(r["tokens"][k] for r in settled), issues, 0) for k in rounds.KINDS},
+    }
+    return {"rounds": len(rows), "merged_rounds": len(merged), "waiting_rounds": sum(r["pr"] == "waiting" for r in rows), "issues_merged": issues,
+            "figures": out, "escaped_defects": "not recorded"}
+
+
+# --- where it went --------------------------------------------------------------------
+
+def add(into, key, **more):
+    to = into.setdefault(key, {})
+    for k, v in more.items():
+        to[k] = to.get(k, 0) + v
+
+
+def spent(recs):
+    """Time by what the rounds waited on, tokens by role and by model, build waits, issues left out, failures."""
+    phase, role, models, waits, left, failures = {}, {}, {}, {}, {}, {}
+    for rec in recs:
+        for k, v in rec["waited_on"]["phase"].items():
+            phase[k] = phase.get(k, 0) + v
+        for k, v in rec["waited_on"]["role"].items():
+            add(role, k, waited_s=v)
+        for s in rec["steps"]:
+            add(role, s["role"], steps=1, died=int(not s["answered"]), **tokens_of([s]))
+            for m, t in s["tokens_by_model"].items():
+                add(models, m, **t)
+        for i in rec["issues"]:
+            for k in ("wait_blocker_s", "wait_shared_files_s", "wait_slot_s", "wait_capacity_s"):
+                waits[k] = waits.get(k, 0) + (i.get(k) or 0)
+        for x in rec["left"]:
+            left[x["kind"] or "unknown"] = left.get(x["kind"] or "unknown", 0) + 1
+        for name, n in (rec["failures"] or {}).items():
+            kind = str(name).split(" ")[0]  # the rest can hold a file's name
+            failures[kind] = failures.get(kind, 0) + (n if isinstance(n, int) else 0)
+    total = sum(rec["seconds"] for rec in recs)
+    by_role = {k: {"waited_s": 0.0, "steps": 0, "died": 0, **dict.fromkeys(rounds.KINDS, 0), **v} for k, v in role.items()}
+    return {
+        "waited_s": {k: round(v, 1) for k, v in sorted(phase.items(), key=lambda kv: -kv[1])}, "idle_s": round(sum(r["waited_on"]["idle_s"] for r in recs), 1),
+        "rounds_s": round(total, 1), "by_role": {k: {**v, "waited_s": round(v["waited_s"], 1)} for k, v in sorted(by_role.items(), key=lambda kv: -kv[1]["waited_s"])},
+        "by_model": models, "build_waits_s": {k: round(v, 1) for k, v in waits.items()}, "left_out": left, "failures": failures,
+    }
+
+
+def refuting(recs):
+    """What refuting removed and what it cost, beside what fixing costs."""
+    found = [f for rec in recs for f in rec["findings"]]
+    fate = {k: sum(f["fate"] == k for f in found) for k in ("refuted", "jev-dropped", "fixed", "disputed", "open")}
+    lens = {}
+    for f in found:
+        for x in f["lenses"]:
+            add(lens, x, found=1, **{f["fate"]: 1})
+
+    def cost(roles, n):
+        mine = [s for rec in recs for s in rec["steps"] if s["role"] in roles]
+        t, waited = tokens_of(mine), sum(rec["waited_on"]["role"].get(r, 0) for rec in recs for r in roles)
+        return {"steps": len(mine), "waited_s": round(waited, 1), **t, "each": {"waited_s": ratio(waited, n, 1), **{k: ratio(v, n, 0) for k, v in t.items()}}}
+    return {
+        "findings": len(found), "fates": fate, "by_lens": lens,
+        # The second refuter's work: findings the first would have removed.
+        "doubted_then_kept": sum(f["doubted"] and f["fate"] != "refuted" for f in found),
+        "refuting": cost(("refute", "refute2"), fate["refuted"]),  # each: for each finding removed
+        "fixing": cost(("fix",), fate["fixed"]),                   # each: for each finding fixed
+    }
+
+
+def owner(some):
+    """What went to the owner, by topic; what came of it; and which topics might be settled without them."""
+    out = {"unknown_rounds": sum(esc is None for _, esc, _ in some), "topics": {}, "decisions": {}, "settle": {}}
+    every = [(rec, e) for rec, esc, _ in some if esc for e in esc["escalations"]]
+    waits = {}
+    for _, e in every:
+        for t in e["topics"]:
+            add(out["topics"], t, **{"asked": 1, e["outcome"]: 1, "noted": int(bool(e.get("noted"))), "changed": int(bool(e.get("changed"))),
+                                     "in_time": int(bool(e.get("joined")))}, **({e["choice"]: 1} if e.get("choice") else {}))
+            if e["ended_at"] is not None and e["asked_at"] is not None and e["outcome"] in ("answered", "merged", "closed"):
+                waits.setdefault(t, []).append(e["ended_at"] - e["asked_at"])
+    for t, v in out["topics"].items():
+        v["wait_s"] = mid(waits.get(t, []))
+    for _, esc, _ in some:
+        for d in (esc or {}).get("decisions", []):
+            out["decisions"][d["outcome"]] = out["decisions"].get(d["outcome"], 0) + 1
+    for t in MAY_SETTLE:
+        # Only a question with no other topic: one that also touches a policy is the owner's whatever else it is.
+        mine = [e for _, e in every if e["kind"] == "question" and e["topics"] == [t] and e["outcome"] == "answered"]
+        plain = sum(e["choice"] == "recommended" and not e.get("noted") and not e.get("changed") for e in mine)
+        out["settle"][t] = {"answered": len(mine), "as_recommended": plain, "share": ratio(plain, len(mine)),
+                            "enough": len(mine) >= SETTLE_ANSWERS and plain >= SETTLE_SHARE * len(mine)}
+    return out
+
+
+# --- the report ------------------------------------------------------------------------
+
+def windows(some, lead):
+    """The baseline, up to the fifth round that merged, and the rounds after it."""
+    n, cut = 0, None
+    for at, x in enumerate(some):
+        n += merge_of(x[0], x[1])[0] == "merged" and row(*x)["issues_merged"] > 0
+        if n == BASELINE:
+            cut = at + 1
+            break
+    if cut is None:
+        return {"baseline": None, "later": None, "merged_so_far": n, "needed": BASELINE}
+    base, later = figures(some[:cut], lead), figures(some[cut:], lead) if some[cut:] else None
+    out = {"baseline": base, "later": later, "merged_so_far": n, "needed": BASELINE}
+    if later:
+        # A change means little over a few rounds: enough is as many as the baseline has.
+        out["later_enough"] = later["merged_rounds"] >= BASELINE
+        out["change_pct"] = {k: round(100 * (later["figures"][k] - v) / v, 1) for k, v in base["figures"].items() if v and later["figures"][k] is not None}
+    return out
+
+
+def grouped(every):
+    out = {}
+    for x in every:
+        if unfit(x[0]) is None:
+            out.setdefault(group_of(x[0]), []).append(x)
+    return out
+
+
+def current(groups):
+    """The group the newest round is in, or None."""
+    return max(groups, key=lambda g: groups[g][-1][0]["ended_at"] or 0) if groups else None
+
+
+def retros():
+    return rounds.dicts(rounds.read_json(KEPT).get("retros"))
+
+
+def report():
+    every = load()
+    groups, lead, out_of = grouped(every), leads(every), {}
+    for rec, _, _ in every:
+        if unfit(rec):
+            out_of[unfit(rec)] = out_of.get(unfit(rec), 0) + 1
+    now = current(groups)
+    out = {"records": str(rounds.HISTORY), "rounds": len(every), "left_out": out_of, "jev": setting("BATCH_JEV") == "1", "figures": FIGURES, "may_propose": False, "why_not": "no round that can be compared yet", "current": None, "others": []}
+    for g, some in groups.items():
+        last = some[-1][0]
+        told = {"group": g, "version": last["version"], "settings": last["settings"], **windows(some, lead), "all": figures(some, lead)}
+        if g != now:
+            out["others"].append(told)
+            continue
+        recs = [rec for rec, _, _ in some]
+        out["current"] = {**told, "spent": spent(recs), "refuting": refuting(recs), "owner": owner(some), "each": [row(*x) for x in some]}
+        out["may_propose"] = told["baseline"] is not None
+        out["why_not"] = None if out["may_propose"] else f"{told['merged_so_far']} of the {BASELINE} merged rounds a baseline takes, on this version and these settings"
+    out["past"] = [after(r, groups.get(now, []), lead) for r in retros()]
+    return out
+
+
+def after(r, some, lead):
+    """A past retro, with each proposal's figure over the rounds of the current group that ended since: those from before
+    it would hide what a change did."""
+    since = [x for x in some if (x[0]["ended_at"] or 0) > (rounds.number(r.get("at")) or 0)]
+    told = figures(since, lead)
+    return {**r, "since": {"rounds": told["rounds"], "merged_rounds": told["merged_rounds"], "enough": told["merged_rounds"] >= BASELINE,
+                           "same_version_and_settings": bool(some) and r.get("group") == group_of(some[-1][0])},
+            "proposals": [{**p, "now": told["figures"].get(p.get("figure"))} for p in rounds.dicts(r.get("proposals"))]}
+
+
+# --- the owner's word --------------------------------------------------------------------
+
+class Refused(Exception):
+    pass
+
+
+def checked(p, held):
+    """One proposal as it is kept, or Refused."""
+    if not isinstance(p, dict):
+        raise Refused("a proposal is an object")
+    text = {k: p.get(k) for k in ("what", "change")}
+    if any(not isinstance(v, str) or not v.strip() for v in text.values()):
+        raise Refused("a proposal needs `what` and `change`, in words")
+    if p.get("kind") not in KINDS:
+        raise Refused(f"a proposal's kind is one of {', '.join(KINDS)}")
+    if p.get("figure") not in FIGURES:
+        raise Refused(f"a proposal's figure is one of {', '.join(FIGURES)}")
+    if p.get("approved") not in (True, False):
+        raise Refused("a proposal is `approved` true or false, the owner's word")
+    if GUARDRAILS.search(f"{p['what']} {p['change']}"):
+        raise Refused(f"{GUARDRAILS.pattern[4:-3].replace('|', ', ')} are the workflow's guardrails: no retro changes them")
+    out = {**text, "kind": p["kind"], "figure": p["figure"], "approved": p["approved"], "before": held["all"]["figures"][p["figure"]]}
+    if p["kind"] == "settle":
+        if p.get("topic") not in MAY_SETTLE:
+            raise Refused(f"only {' and '.join(MAY_SETTLE)} may be settled without the owner, never {p.get('topic')!r}")
+        if not held["owner"]["settle"][p["topic"]]["enough"]:
+            raise Refused(f"too few answers as recommended to settle {p['topic']} without the owner")
+        out["topic"] = p["topic"]
+    if isinstance(p.get("issue"), int) and not isinstance(p["issue"], bool):
+        out["issue"] = p["issue"]
+    return out
+
+
+def done(proposals):
+    """Ends a retro: the next reminder counts from here, and the next retro reads what became of its proposals."""
+    if not isinstance(proposals, list):
+        raise Refused("the proposals are a list, empty when there are none")
+    if len(proposals) > MOST_PROPOSALS:
+        raise Refused(f"at most {MOST_PROPOSALS} proposals")
+    told = report()
+    if proposals and not told["may_propose"]:
+        raise Refused(f"nothing can be proposed yet: {told['why_not']}")
+    kept = [checked(p, told["current"]) for p in proposals]
+    if sum(p["kind"] == "settle" for p in kept) > 1:
+        raise Refused("one topic at a time may be settled without the owner")
+    new = {"at": round(time.time(), 1), "group": told["current"] and told["current"]["group"], "version": told["current"] and told["current"]["version"], "proposals": kept}
+    KEPT.parent.mkdir(parents=True, exist_ok=True)
+    rounds.write(KEPT, (json.dumps({"retros": [*retros(), new]}, indent=1) + "\n").encode())
+    return new
+
+
+def due():
+    """How many rounds ended on this computer since the last retro, up to BASELINE. Newest first, so only those few
+    records are read."""
+    since, n = max([r["at"] for r in retros() if rounds.number(r.get("at")) is not None], default=0), 0
+    for p in sorted(rounds.HISTORY.glob("*.json"), key=lambda p: [int(x) for x in re.findall(r"\d+", p.stem)], reverse=True):
+        rec = rounds.read_json(p)
+        ended = rounds.number(rec.get("ended_at"))
+        if rec.get("imported") or ended is None:
+            continue
+        if ended <= since:
+            break
+        n += 1
+        if n == BASELINE:
+            break
+    return n

@@ -31,6 +31,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
 ## What it ships
 
 - **The workflow,** `workflows/batch.js`, run as `/batch:batch`.
+- **The retro,** `skills/retro/`, run as `/batch:retro`: it reads the past rounds and proposes changes ([Retro](#retro)). Only you can start it.
 - **Five role agents,** each limited to the tools its steps need:
   - `batch:batch-reader` reads and judges: triage, the Decider, review and refuting;
   - `batch:batch-builder` edits: builds, resolves merge conflicts and fixes findings;
@@ -45,7 +46,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
   They act only inside the five agents, and inside any other subagent of a session while one of the five is running in it (such as one a builder starts), which the two guards hold to the rules every role keeps. The owner's own thread, and every session running no batch step, pass at once. See [Safety](#safety) for what the guards can and can't stop.
 - **Commands on the Bash `PATH`:**
   - running the round: `batch-id`, `batch-settings`, `batch-scope`, `batch-split`, `batch-leaf`, `batch-branch`, `batch-capacity`, `batch-wt-setup`, `batch-merge`, `batch-ledger`, `batch-slices`, `batch-main`, `batch-gate`, `batch-ci`, `batch-pr`, `batch-land`, `batch-parents` and `batch-next`;
-  - the owner's view: `batch-panel` and `batch-runbook`;
+  - the owner's view: `batch-panel`, `batch-retro` and `batch-runbook`;
   - GitHub and the optional parts: `batch-gh`, `batch-app`, `batch-bucket`, `batch-jev`, `batch-record`, `batch-tally` and `batch-telemetry`.
 
 ## Safety
@@ -137,6 +138,14 @@ All are off until set.
 Every finished round leaves a record on this computer, with or without telemetry: `history/<batch>.json` in the state folder, `~/.local/state/batch/<project>/`. It says what the round waited on, why each issue waited or was left out, what became of each finding, the tokens by step and model, and the plugin version and settings that ran. `history/escalations/<batch>.json` says what the round asked of you and why, whether you took the recommendation, and how long it waited; `batch-next` updates it as you answer and merge. `history/raw/` keeps the workflow's own files, transcripts included, compressed to at most about 30 MB a round; nothing deletes them but you. `batch-next` writes them all. They are never sent anywhere.
 
 To keep the rounds from before, run `batch-tally --import` once from the project's checkout: Claude Code deletes their files after 30 days unless `cleanupPeriodDays` says otherwise. The runbook's *Round records* describes the fields.
+
+## Retro
+
+`/batch:retro` reads the [round records](#round-records) and tells you what the rounds cost: their time and what it went to, issues merged, tokens for each merged issue, review passes, the time from a clean review to the merge, and what was put to you and how you answered. `batch-next` says when five rounds have ended since the last one.
+
+- It compares only rounds of one workflow version with the same settings, and proposes nothing until five of them have merged something. An update that changes how rounds go, or a changed setting, starts that count again; one that only changes how they are measured doesn't.
+- It makes at most three proposals, and applies none without your yes. A setting goes in `.claude/batch.env`. A change to the plugin becomes an issue on this repository, which is public: figures only, and you see the text first.
+- A script, `batch-retro`, does all the arithmetic, and needs no collector. Your answers to the proposals are kept in the state folder, `retros.json`, so the next retro can check whether a change worked.
 
 ## Updating
 

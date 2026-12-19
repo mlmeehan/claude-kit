@@ -293,7 +293,7 @@ def telemetry_of(f, e):
     """An escalation that ended, in numbers, ids and fixed words: never its question, options or answer, nor its id on
     the panel, which an agent words."""
     num = rounds.number
-    return {"batch": f["batch"], "plugin": f["version"]["plugin"], "script": f["version"]["script"], "escalation": e["uid"], "kind": e["kind"],
+    return {"batch": f["batch"], "plugin": f["version"]["plugin"], "workflow": f["version"].get("workflow"), "script": f["version"]["script"], "escalation": e["uid"], "kind": e["kind"],
             "topics": ",".join(e["topics"]), "issue": e.get("issue"), "pr": e.get("pr"), "outcome": e["outcome"], "choice": e["choice"],
             "had_recommendation": bool(flat(e.get("recommendation"))) or e.get("recommended") is not None, "options": len(e.get("options") or []),
             "noted": bool(e.get("noted")), "changed": bool(e.get("changed")), "joined": bool(e.get("joined")), "asked_again": len(e["asked_again"]),
