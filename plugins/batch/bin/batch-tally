@@ -17,7 +17,9 @@ than a week ago is kept, never sent: a collector would file it under today.
 Both also bring up to date what each kept round put to the owner, <state>/history/escalations/<batch>.json
 (lib/escalations.py): the owner answers, and merges the PR a round left them, after it ended. A PR's end is read from
 GitHub (BATCH_GH), a few PRs a call, and a read that fails is only a warning. Once an escalation has ended, --send sends
-one `batch_escalation` record for it.
+one `batch_escalation` record for it. The same file gets the owner's marks on what was settled without them (one
+`batch_differs` record for a round, each time they change), and, for 14 days after the round merged, what came back of
+it (lib/defects.py): a few rounds a call, each once a day, with one `batch_defect` record each.
 
 --import keeps past rounds before Claude Code cleans their files up (30 days by default), marked `imported`, and sends
 nothing. It takes a round the panel no longer holds, and one of an earlier version of the workflow, by its run's own
@@ -37,12 +39,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from common import BATCH_ID, GH, PROJECT, ROOT, STATE  # noqa: E402
+import defects  # noqa: E402
 import escalations  # noqa: E402
 import rounds  # noqa: E402
 import telemetry  # noqa: E402
 
 SEND_WITHIN_S = 7 * 86400
 PR_READS = 10  # a call: batch-next waits for it. --import reads them all
+DEFECT_READS = 5  # a call, likewise: whose turn was longest ago first
 EXTRA = {"source": "batch_workflow", "project": PROJECT}
 
 
@@ -143,16 +147,16 @@ def pr_end(pr):
 def owner_side(found, reads, panels=()):
     """Brings every kept round's escalations up to date, and returns [(file, those ended and not sent yet)]. The newest
     round's PR is read first, so a few left open for good never keep a new one from being read."""
-    log, out = escalations.asked(panels), []
+    log, marked, out = escalations.asked(panels), escalations.marks(), []
     for b in sorted((p.stem for p in rounds.HISTORY.glob("*.json")), key=lambda b: [int(x) for x in re.findall(r"\d+", b)], reverse=True):
         f = escalations.load(b)
         try:
             if f is None:
                 if not found.get(b):
                     continue  # kept before there were escalations, its files gone since
-                f = escalations.build(rounds.kept(b), found[b], log)
+                f = escalations.build(rounds.kept(b), found[b], log, marked)
             else:
-                f = escalations.refresh(f, log)
+                f = escalations.refresh(f, log, marked)
             for e in f["escalations"]:
                 if e["kind"] == "pr" and e["outcome"] == "open" and reads > 0:
                     reads -= 1
@@ -172,17 +176,57 @@ def owner_side(found, reads, panels=()):
     return out
 
 
-def send_escalations(files):
+def escaped(files, reads):
+    """Reads what came back of each round that merged, where it is due (lib/defects.py)."""
+    if not any(defects.due(f.get("defects")) for f, _ in files):
+        return
+    recs = {f["batch"]: rounds.kept(f["batch"]) or {} for f, _ in files}
+    when = {b: escalations.merge_of(rec, f) for f, _ in files for b, rec in [(f["batch"], recs[f["batch"]])] if rec.get("pr") and rec.get("schema") == rounds.SCHEMA}
+    when = {b: at for b, (what, at, _) in when.items() if what == "merged" and at is not None}
+    merged = defects.merges([(recs[b], at) for b, at in when.items()])
+    todo = [f for f, _ in files if f["batch"] in when and defects.due(f.get("defects"))]
+    for f in sorted(todo, key=lambda f: (f.get("defects") or {}).get("tried_at") or 0)[:reads]:
+        b, had, why = f["batch"], f.get("defects"), None
+        try:
+            got = defects.read(recs[b], when[b], merged)
+            sent = {(x["issue"], x["pr"]) for x in (had or {}).get("found", []) if x.get("sent")}
+            for x in got["found"]:
+                if (x["issue"], x["pr"]) in sent:
+                    x["sent"] = True
+        except Exception as e:  # noqa: BLE001 - one round that can't be read must not hold up the others
+            why, got = e, {**(had or {"merged_at": when[b], "until": when[b] + defects.WITHIN_S, "read_at": None, "found": []}), "tried_at": round(time.time(), 1)}
+        f["defects"] = got
+        try:
+            escalations.save(f)
+        except OSError as e:
+            why = why or e
+        if why is not None:
+            print(f"batch-tally: {b}: what came back of it wasn't read: {why}", file=sys.stderr)
+            if isinstance(why, (OSError, subprocess.SubprocessError)):
+                return  # GitHub, most likely: the rest would fail the same way
+
+
+def send_later(files):
+    """Sends what a round's file learned after the round: escalations that ended, the owner's marks, escaped defects."""
     if not telemetry.collector_url():
         return
     for f, ended in files:
-        new = [e for e in ended if not f["imported"] and e["ended_at"] is not None and time.time() - e["ended_at"] < SEND_WITHIN_S]
-        if not new:
+        if f["imported"]:
             continue
-        post([telemetry.record("batch", {**escalations.telemetry_of(f, e), **EXTRA, "event": "batch_escalation"}) for e in new])
+        new = [e for e in ended if e["ended_at"] is not None and time.time() - e["ended_at"] < SEND_WITHIN_S]
+        records = [{**escalations.telemetry_of(f, e), "event": "batch_escalation"} for e in new]
         for e in new:
             e["sent"] = e["outcome"]  # one skipped, then taken back and answered, is sent again
-        escalations.save(f)
+        if escalations.marked_issues(f) != f.get("differs_sent", []):
+            records.append({**escalations.differs_telemetry(f), "event": "batch_differs"})
+            f["differs_sent"] = escalations.marked_issues(f)
+        for x in (f.get("defects") or {}).get("found", []):
+            if not x.get("sent"):
+                records.append({**escalations.defect_telemetry(f, x), "event": "batch_defect"})
+                x["sent"] = True
+        if records:
+            post([telemetry.record("batch", {**r, **EXTRA}) for r in records])
+            escalations.save(f)
 
 
 def is_kept(batch, its):
@@ -237,7 +281,7 @@ def main():
     panel, found = panel_rounds(), rounds.runs(a.batch)
     if a.past:
         out = import_all(found, panel)
-        owner_side(found, 10**6, [a.panel] if a.panel else [])
+        escaped(owner_side(found, 10**6, [a.panel] if a.panel else []), 10**6)
         print(json.dumps(out))
         return 1 if out["failed"] else 0
     if a.batch:
@@ -272,7 +316,9 @@ def main():
                 sent = sendable(rec) and send(b, issues, usage, run)
         out.append({"batch": b, "issues": issues, "usage": usage, "run": run, "kept": saved, "sent": sent})
     if a.send:
-        send_escalations(owner_side(found if not a.batch else rounds.runs(), PR_READS))
+        files = owner_side(found if not a.batch else rounds.runs(), PR_READS)
+        escaped(files, DEFECT_READS)
+        send_later(files)
     if out or not a.batch:
         print(json.dumps(out[0] if a.batch else out))
     return 1 if failed else 0

@@ -38,7 +38,10 @@ the JSON on stdin. Exits 1 on JSON they refuse, 2 on usage, 65 when B64 doesn't 
 
 State is panel.json in the project's state folder (lib/common.py), which batch-scope reads: an issue with
 an unanswered question, or one the owner skipped, isn't built. An answer goes into its issue's Decided section.
-What was asked, and what came of it, is also logged in escalations.jsonl there (lib/escalations.py).
+What was asked, and what came of it, is also logged in escalations.jsonl there (lib/escalations.py). So is the owner's
+mark on a decision settled without them: the page lists the latest, from the kept rounds' files (batch-tally), which
+take the mark in the next time they are brought up to date. No mark is asked for, and none holds a round or changes
+an issue.
 
 The server listens on 127.0.0.1 only, on BATCH_PANEL_PORT (.claude/batch.env): each project its own. Its address is
 http://127.0.0.1:<port>, never localhost, which may name ::1 first, where another program can listen on the same port.
@@ -69,7 +72,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, GH, PROJECT, STATE, batch_authors, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
+from common import BATCH_BRANCH, BATCH_ID, GH, PROJECT, STATE, batch_authors, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
 import escalations  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -81,6 +84,7 @@ ADDRESS = f"http://127.0.0.1:{PORT}"
 OPEN = setting("BATCH_PANEL_OPEN", "1") != "0"
 CLOSE = "Close the issue"
 KINDS = ("question", "task", "notready", "stuck")
+SETTLED_MAX = 30  # the settled decisions the page lists, of as many rounds at most
 BATCH_HEAD = BATCH_BRANCH
 # The server's version: `up` replaces one started from other code.
 VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
@@ -369,6 +373,28 @@ def drop(branch):
     GITHUB.kept = [x for x in GITHUB.kept if x["branch"] != branch]
 
 
+def settled_lately():
+    """What the latest rounds decided without the owner, newest round first, each with the owner's mark if it has one."""
+    out, marks = [], escalations.marks()
+    for p in sorted(escalations.FILES.glob("*.json"), key=lambda p: [int(x) for x in re.findall(r"\d+", p.stem)], reverse=True)[:SETTLED_MAX]:
+        try:
+            for d in escalations.settled(escalations.refresh(escalations.load(p.stem), {}, marks)):
+                out.append({"batch": p.stem, **{k: d[k] for k in ("issue", "id", "question", "answer", "sources")}, "differs": d.get("differs")})
+        except (KeyError, TypeError, AttributeError):
+            continue  # a file of another shape: the page still shows the rest
+        if len(out) >= SETTLED_MAX:
+            break
+    return out[:SETTLED_MAX]
+
+
+def differs(batch, n, qid, note, on):
+    f = escalations.load(batch) if re.fullmatch(BATCH_ID, batch) else None
+    if not f or not any(d["issue"] == n and d["id"] == qid for d in escalations.settled(f)):
+        raise Refused("That decision is gone: reload the page.")
+    if not escalations.differs(batch, n, qid, " ".join(note.split()), on):
+        raise Refused(f"That couldn't be saved: {escalations.LOG} can't be written.")
+
+
 def pause(on):
     with state() as s:
         s["paused"] = on
@@ -443,7 +469,7 @@ def view():
         "paused": s["paused"], "goal": s["goal"], "rounds": s["rounds"][::-1],
         "issues": {k: v for k, v in s["issues"].items() if int(k) not in closed},
         "steps": [x for x in steps if x.get("status") == "running" and x["age_s"] < 900],
-        "scope": scope_now(s), "prs": GITHUB.prs, "kept": GITHUB.kept, "github_error": GITHUB.error, "github_at": GITHUB.at,
+        "settled": settled_lately(), "scope": scope_now(s), "prs": GITHUB.prs, "kept": GITHUB.kept, "github_error": GITHUB.error, "github_at": GITHUB.at,
     }
 
 
@@ -494,6 +520,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 answer(int(v["issue"]), str(v["id"]), str(v["answer"]), **({"pick": v["pick"]} if "pick" in v else {}))
             elif self.path == "/api/skip":
                 skip(int(v["issue"]), bool(v["skip"]))
+            elif self.path == "/api/differs":
+                differs(str(v["batch"]), int(v["issue"]), str(v["id"]), str(v.get("note") or ""), bool(v["on"]))
             elif self.path == "/api/drop":
                 drop(str(v["branch"]))
             elif self.path == "/api/pause":

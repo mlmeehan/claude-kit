@@ -374,6 +374,28 @@ check "a run can be paused" is "d['paused']" "True"
 panel answered --issues 7
 check "nor is any while the run is paused" grep -qx '{"answered": \[\]}' "$tmp/out"
 
+# --- what was settled without the owner: listed from the kept rounds' files, and marked there, never a question
+hist=$tmp/state/history/escalations
+mkdir -p "$hist"
+settled() { jq -nc --arg b "$1" --argjson n "$2" '{schema: 1, batch: $b, escalations: [], builds: {}, decisions: [
+  {issue: $n, id: "D1", outcome: "settled", question: "Which <b>name</b>?", answer: "The short one", sources: ["docs/names.md: \"short\""]}, {issue: $n, id: "D2", outcome: "escalated", question: "x", answer: "", sources: []}]}' >"$hist/$1.json"; }
+settled 2031-02-03-2 50; settled 2031-02-03-10 51; echo 'half a fi' >"$hist/2031-02-03-11.json"
+alone() { curl -s "$base/api/state" | jq -c "$1"; }
+check "what was settled is listed, the newest round first, with its answer and sources" test "$(alone '[.settled[] | [.batch, .issue, .id, .answer, .sources[0], .differs]]')" = '[["2031-02-03-10",51,"D1","The short one","docs/names.md: \"short\"",null],["2031-02-03-2",50,"D1","The short one","docs/names.md: \"short\"",null]]'
+panel answered --issues 7 50; before=$(cat "$tmp/out" "$tmp/state/panel.json" "$tmp/gh_calls" "$hist"/*.json | cksum)
+check "one can be marked, with a note" test "$(post differs '{"batch":"2031-02-03-2","issue":50,"id":"D1","note":"The long\n one","on":true}')" = 200
+check "  which the page shows" test "$(jq -c '[.settled[].differs.note]' "$tmp/out")" = '[null,"The long one"]'
+panel answered --issues 7 50
+check "  and it asks nothing, holds no round and changes no issue, nor the round's file here" test "$(cat "$tmp/out" "$tmp/state/panel.json" "$tmp/gh_calls" "$hist"/*.json | cksum)" = "$before"
+check "it can be taken back" test "$(post differs '{"batch":"2031-02-03-2","issue":50,"id":"D1","on":false}')/$(jq -c '[.settled[].differs]' "$tmp/out")" = '200/[null,null]'
+check "only one that was settled can be marked" test "$(post differs '{"batch":"2031-02-03-2","issue":50,"id":"D2","on":true}')" = 409
+check "  nor one of a round that isn't there" test "$(post differs '{"batch":"../2031-02-03-2","issue":50,"id":"D1","on":true}')" = 409
+check "  nor without the page's token" test "$(code -X POST -H "Origin: $base" "$base/api/differs" -d '{"batch":"2031-02-03-2","issue":50,"id":"D1","on":true}')" = 403
+mv "$tmp/state/escalations.jsonl" "$tmp/log.kept" && mkdir "$tmp/state/escalations.jsonl"
+check "  one that can't be saved is refused, not lost" test "$(post differs '{"batch":"2031-02-03-2","issue":50,"id":"D1","on":true}')" = 409
+rmdir "$tmp/state/escalations.jsonl" && mv "$tmp/log.kept" "$tmp/state/escalations.jsonl"
+rm -r "$hist"
+
 # --- what an action costs: the server reads the scope (with --status) when it starts, and not after an answer
 reads() { grep -c -- --status "$tmp/scoped"; }
 why() { curl -s "$base/api/state" | python3 -c 'import json,sys; print(*[x["why"] for x in json.load(sys.stdin)["scope"]["skipped"]], sep="|")'; }

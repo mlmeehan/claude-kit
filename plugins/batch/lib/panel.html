@@ -24,6 +24,7 @@ details{margin:0 0 12px}summary{cursor:pointer;color:var(--mu);padding:6px 0}
 <section id="issues"><h2>Issues</h2><div id="list"></div></section>
 <section id="left" hidden><h2>Leftover work</h2><div id="kept"></div></section>
 <section><h2>Answered</h2><div id="done"></div></section>
+<section id="alone" hidden><h2>Settled without you</h2><details><summary id="nalone"></summary><p class="mu">What the batch decided itself, from the sources given. Nothing here waits on you. If you’d have chosen differently, say so: the next retro counts it. It doesn’t change what was built: for that, open an issue.</p><div class="card" id="settled"></div></details></section>
 <section><h2>Rounds</h2><div id="rounds"></div></section></main>
 <script nonce="__NONCE__">{
 const TOKEN=__TOKEN__, REPO=__REPO__, PROJECT=__PROJECT_JS__, $=(id)=>document.getElementById(id)
@@ -62,6 +63,29 @@ const question=(n,q)=>{
   body.append(el('p',{textContent:(q.kind==='task'?'To do: ':'')+q.question}),...opts,box,el('div',{className:'row'},send),...(q.why?[el('p',{className:'mu',textContent:q.why,style:'margin:8px 0 0;font-size:14px'})]:[]))
   cards.set(key,body);return body
 }
+// A settled decision's row, kept likewise while its note is written.
+const decisions=new Map()
+const decision=(d)=>{
+  const key=JSON.stringify([d.batch,d.issue,d.id,d.differs]), say=async(on,note,b)=>{if(await post('/api/differs',{batch:d.batch,issue:d.issue,id:d.id,note,on},b))decisions.delete(key)}
+  if(decisions.has(key))return decisions.get(key)
+  const row=el('div',{className:'q'},el('p',{},link(d.issue),' ',d.question||d.id),el('p',{},el('strong',{textContent:d.answer})),el('p',{className:'mu',textContent:[d.batch,...d.sources].join(' · '),style:'font-size:14px'})), act=el('div',{className:'row'})
+  if(d.differs){
+    const b=el('button',{textContent:'Take back'});b.onclick=()=>say(false,'',b)
+    act.append(el('span',{textContent:'You’d have chosen differently'+(d.differs.note?`: ${d.differs.note}`:'.')}),b)
+  }else{
+    const b=el('button',{textContent:'I’d have chosen differently'})
+    b.onclick=()=>{
+      const box=el('textarea',{placeholder:'What you’d have chosen, and why (optional)'}), save=el('button',{className:'main',textContent:'Save'}), no=el('button',{textContent:'Cancel'})
+      box.setAttribute('aria-label',box.placeholder)
+      save.onclick=()=>say(true,box.value.trim(),save);no.onclick=()=>{box.remove();act.replaceChildren(b);b.focus()}
+      act.before(box);act.replaceChildren(save,no);box.focus()
+    }
+    act.append(b)
+  }
+  row.append(act);decisions.set(key,row);return row
+}
+// Puts kept nodes in their place, moving only those that changed, so focus stays put.
+const place=(into,want)=>{[...into.children].forEach((c)=>{if(!want.includes(c))c.remove()});want.forEach((c,k)=>{if(into.children[k]!==c)into.insertBefore(c,into.children[k]||null)})}
 const skipBtn=(n,on)=>{const b=el('button',{textContent:on?'Skip':'Take back in'});b.onclick=()=>post('/api/skip',{issue:n,skip:on},b);return b}
 const issueCards=new Map()
 const draw=()=>{
@@ -69,13 +93,13 @@ const draw=()=>{
   const all=Object.entries(S.issues).map(([n,it])=>({n:+n,...it})), shows=(i,q)=>!q.answer||editing.has(`${i.n} ${q.id}`)
   const asks=all.filter((i)=>!i.skipped&&i.questions.some((q)=>shows(i,q)))
   const nq=asks.reduce((t,i)=>t+i.questions.filter((q)=>!q.answer).length,0), g=S.scope
-  // Waiting on you: move kept nodes only where they changed, so focus stays put.
+  // Waiting on you
   const want=asks.map((i)=>{
     const qs=i.questions.filter((q)=>shows(i,q)), key=`${i.n}:${qs.map((q)=>q.id+q.asked_at+(q.answered_at||'')).join()}`
     if(!issueCards.has(key))issueCards.set(key,el('div',{className:'card'},el('h3',{},link(i.n),' ',i.title),...qs.map((q)=>question(i.n,q)),el('div',{className:'row',style:'margin-top:12px'},skipBtn(i.n,true),el('span',{className:'mu',textContent:'leaves this issue out of the run'}))))
     return issueCards.get(key)
   })
-  const qs=$('qs');[...qs.children].forEach((c)=>{if(!want.includes(c))c.remove()});want.forEach((c,k)=>{if(qs.children[k]!==c)qs.insertBefore(c,qs.children[k]||null)})
+  place($('qs'),want)
   $('prs').replaceChildren(...S.prs.map((p)=>el('div',{className:'card'},el('h3',{},web(p.url,'PR #'+p.number),' ',p.title),el('p',{className:'mu',style:'margin:0',textContent:p.passed?'Passed everything, and waits on you: mark it ready on GitHub to merge it.':p.isDraft?'A draft: either still being worked on, or it stopped short. Don’t merge it.':'Ready: the repository merges it once CI passes.'}))))
   $('none').hidden=!!(asks.length||S.prs.length)
   $('steps').replaceChildren(S.steps.length?el('div',{className:'card'},el('table',{},...S.steps.map((x)=>el('tr',{},el('td',{},x.issue?link(x.issue):x.batch),el('td',{textContent:`${x.phase}: ${x.label.replaceAll('_',' ').replace(/ ?#\d+/,'')}`}),el('td',{className:'mu',textContent:x.line.replace(/^● /,'')}))))):el('p',{className:'mu',textContent:'No step is running.'}))
@@ -92,6 +116,10 @@ const draw=()=>{
   // Answered
   const ans=all.flatMap((i)=>i.questions.filter((q)=>q.answer).map((q)=>({i,q}))).sort((a,b)=>b.q.answered_at-a.q.answered_at)
   $('done').replaceChildren(ans.length?el('div',{className:'card'},el('table',{},...ans.map(({i,q})=>{const b=el('button',{textContent:'Change'});b.onclick=()=>{editing.add(`${i.n} ${q.id}`);last='';draw();$('you').scrollIntoView()};return el('tr',{},el('td',{},link(i.n)),el('td',{},el('div',{className:'mu',textContent:q.question}),el('div',{textContent:q.answer})),el('td',{className:'act'},b))}))):el('p',{className:'mu',textContent:'Nothing yet. Answers are saved on their issue, under Decided.'}))
+  // Settled without you: never part of what waits, above.
+  const n=S.settled.length, nd=S.settled.filter((d)=>d.differs).length
+  $('alone').hidden=!n;$('nalone').textContent=`The last ${n===1?'decision':n+' decisions'}`+(nd?`, ${nd} you’d have made differently`:'')
+  place($('settled'),S.settled.map(decision))
   // Rounds
   const said={merged:'Merged',clean:'Passed: merge its PR',escalated:'Needs you',nothing:'Built nothing',failed:'Failed'}
   $('rounds').replaceChildren(S.rounds.length?el('div',{className:'card'},el('table',{},...S.rounds.map((r)=>el('tr',{},el('td',{textContent:r.batch}),el('td',{},el('div',{},said[r.outcome]||r.outcome,r.pr?', ':'',r.pr?web(r.url,'PR #'+r.pr):'',r.merged&&r.merged.length?`: ${r.merged.map((n)=>'#'+n).join(', ')}`:''),...(r.reasons||[]).map((x)=>el('div',{className:'mu',textContent:x})),...(r.stuck||[]).map((x)=>el('div',{className:'mu',textContent:`#${x.number} stuck: ${x.why}`}))),el('td',{className:'mu act',textContent:ago(r.at)}))))):el('p',{className:'mu',textContent:'None yet.'}))

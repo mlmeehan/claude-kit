@@ -26,7 +26,7 @@ The workflow's rules live in its runbook, [`reference/batch-workflow.md`](refere
 - **Disk** for a few worktrees at once, each the size of a built checkout.
 - **A long session.** The owner's session runs the rounds and must stay open.
 
-The panel is a page on `127.0.0.1` that only this computer reaches. It takes answers only from its own page.
+The panel is a page on `127.0.0.1` that only this computer reaches. It takes answers only from its own page. It also lists what the batch settled without you, where you can mark a decision you'd have made differently; you never have to.
 
 ## What it ships
 
@@ -136,13 +136,13 @@ All are off until set.
 
 ## Round records
 
-Every finished round leaves a record on this computer, with or without telemetry: `history/<batch>.json` in the state folder, `~/.local/state/batch/<project>/`. It says what the round waited on, why each issue waited or was left out, what became of each finding, the tokens by step and model, and the plugin version and settings that ran. `history/escalations/<batch>.json` says what the round asked of you and why, whether you took the recommendation, and how long it waited; `batch-next` updates it as you answer and merge. `history/raw/` keeps the workflow's own files, transcripts included, compressed to at most about 30 MB a round; nothing deletes them but you. `batch-next` writes them all. They are never sent anywhere.
+Every finished round leaves a record on this computer, with or without telemetry: `history/<batch>.json` in the state folder, `~/.local/state/batch/<project>/`. It says what the round waited on, why each issue waited or was left out, what became of each finding, the tokens by step and model, and the plugin version and settings that ran. `history/escalations/<batch>.json` says what the round asked of you and why, whether you took the recommendation, and how long it waited. It also has what the round settled without you, with your marks on it, and its escaped defects: what was reopened, reverted or named as the cause of a new bug within 14 days of the merge. `batch-next` updates it as you answer and merge. `history/raw/` keeps the workflow's own files, transcripts included, compressed to at most about 30 MB a round; nothing deletes them but you. `batch-next` writes them all. They are never sent anywhere.
 
 To keep the rounds from before, run `batch-tally --import` once from the project's checkout: Claude Code deletes their files after 30 days unless `cleanupPeriodDays` says otherwise. The runbook's *Round records* describes the fields.
 
 ## Retro
 
-`/batch:retro` reads the [round records](#round-records) and tells you what the rounds cost: their time and what it went to, issues merged, tokens for each merged issue, review passes, the time from a clean review to the merge, and what was put to you and how you answered. `batch-next` says when five rounds have ended since the last one.
+`/batch:retro` reads the [round records](#round-records) and tells you what the rounds cost: their time and what it went to, issues merged, tokens for each merged issue, review passes, the time from a clean review to the merge, what was put to you and how you answered, what was settled without you that you'd have decided differently, and what came back after the merge. `batch-next` says when five rounds have ended since the last one.
 
 - It compares only rounds of one workflow version with the same settings, and proposes nothing until five of them have merged something. An update that changes how rounds go, or a changed setting, starts that count again; one that only changes how they are measured doesn't.
 - It makes at most three proposals, and applies none without your yes. A setting goes in `.claude/batch.env`. A change to the plugin becomes an issue on this repository, which is public: figures only, and you see the text first.

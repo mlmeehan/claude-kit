@@ -4,11 +4,14 @@ is deleted, and an answer can be changed. So bin/batch-panel logs each event, an
 one file a round, updated until every escalation in it has ended.
 
   <state>/escalations.jsonl                 batch-panel's log, one event a line, only added to
-  <state>/history/escalations/<batch>.json  {"escalations": [...], "decisions": [...], "builds": {issue: time}}
+  <state>/history/escalations/<batch>.json  {"escalations": [...], "decisions": [...], "builds": {issue: time},
+                                             "defects": what came back of it once merged (lib/defects.py)}
 
   event(name, uid, ...)     adds to the log                  recommended(options, recommendation)  which option that is
   asked()                   {uid: escalation}, the log's      choice(question, text, pick)  what kind of answer it is
   build(record, runs, log)  a round's file                   refresh(file, log)  the same, brought up to date
+  merge_of(record, file)    what became of the round's PR    settled(file)  what the round decided without the owner
+  differs(batch, n, id, note, on), marks()  the owner would have chosen otherwise: logged, and read back
 
 An escalation is a question (kind question, task, notready or stuck) or a PR left for the owner (kind pr), or a round
 that stopped with none (kind round). Its topics say why it went to the owner, in fixed words (TOPICS).
@@ -91,7 +94,7 @@ ASKED = ("issue", "id", "kind", "question", "options", "recommendation", "recomm
 
 
 def event(name, uid, at=None, **more):
-    """Adds one event. The log is for measuring: one it can't write never stops an answer."""
+    """Adds one event, and says whether it could. The log is for measuring: one it can't write never stops an answer."""
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         new = not LOG.exists()
@@ -99,8 +102,24 @@ def event(name, uid, at=None, **more):
             f.write(json.dumps({"event": name, "uid": uid, "at": int(time.time()) if at is None else at, **more}, sort_keys=True) + "\n")
         if new:
             LOG.chmod(0o600)
+        return True
     except OSError as e:
         sys.stderr.write(f"batch: {LOG.name} wasn't written: {e}\n")
+        return False
+
+
+def differs(batch, n, i, note, on):
+    """The owner's mark on a settled decision, or its taking back. It measures, and changes nothing that was built."""
+    return event("differs", None, batch=batch, issue=n, id=i, note=note if on else "", on=on)
+
+
+def marks():
+    """{(batch, issue, id): the last mark or taking back}."""
+    return {(e.get("batch"), e.get("issue"), e.get("id")): e for e in rounds.read_jsonl(LOG) if e.get("event") == "differs"}
+
+
+def settled(f):
+    return [d for d in f["decisions"] if d["outcome"] == "settled"]
 
 
 def before(n, q):
@@ -230,16 +249,25 @@ def held(record, its):
     return out if pr else {**out, "outcome": "stopped", "ended_at": record["ended_at"]}
 
 
-def build(record, its, log):
+def build(record, its, log, marked=None):
     pr = held(record, its)
     f = {"schema": SCHEMA, "batch": record["batch"], "project": record["project"], "version": record["version"], "imported": bool(record.get("imported")),
          "decisions": decisions(its), "builds": {str(i["issue"]): i["build_started_at"] for i in record["issues"] if i.get("build_started_at")},
          "escalations": [pr] if pr else []}
-    return refresh(f, log)
+    return refresh(f, log, marked)
 
 
-def refresh(f, log):
-    """The file with the round's questions as the log has them now; what the log doesn't have stays as it was."""
+def refresh(f, log, marked=None):
+    """The file with the round's questions, and the owner's marks, as the log has them now; what the log doesn't have
+    stays as it was."""
+    decided = []
+    for d in f["decisions"]:
+        m = (marked or {}).get((f["batch"], d["issue"], d["id"])) if d["outcome"] == "settled" else None
+        if m:
+            d = {k: v for k, v in d.items() if k != "differs"}
+            if m.get("on"):
+                d["differs"] = {"at": m.get("at"), "note": str(m.get("note") or "")}
+        decided.append(d)
     had = {e["uid"]: e for e in f["escalations"]}
     known = {(d["issue"], d["id"]): d for d in f["decisions"]}
     out = dict(had)
@@ -256,7 +284,17 @@ def refresh(f, log):
         if "sent" in had.get(uid, {}):
             e["sent"] = had[uid]["sent"]
         out[uid] = e
-    return {**f, "escalations": list(out.values())}
+    return {**f, "decisions": decided, "escalations": list(out.values())}
+
+
+def merge_of(rec, esc):
+    """(merged, waiting, closed or none; when; by whom): what became of the round's PR."""
+    pr = next((e for e in (esc or {}).get("escalations", []) if e["kind"] == "pr"), None)
+    if rec["outcome"] == "merged":
+        return "merged", rounds.landed_at(rec), "workflow"
+    if pr and pr["outcome"] in ("merged", "closed"):
+        return pr["outcome"], pr["ended_at"], "owner"
+    return ("waiting", None, None) if rec.get("pr") else ("none", None, None)
 
 
 def path(batch):
@@ -289,11 +327,32 @@ def counts(f):
     return out
 
 
+def ran(f):
+    return {"batch": f["batch"], "plugin": f["version"]["plugin"], "workflow": f["version"].get("workflow"), "script": f["version"]["script"]}
+
+
+def marked_issues(f):
+    """The issue of each settled decision the owner marked: one twice for two."""
+    return sorted(d["issue"] for d in settled(f) if d.get("differs"))
+
+
+def differs_telemetry(f):
+    """The round's marks, in counts and issue numbers: never a decision's id, its words or the owner's note."""
+    at = [d["differs"]["at"] for d in settled(f) if d.get("differs")]
+    return {**ran(f), "settled": len(settled(f)), "differs": len(at), "issues": marked_issues(f), "ended_at": max(at, default=None)}
+
+
+def defect_telemetry(f, x):
+    """One escaped defect, in numbers and fixed words. Its kind goes as defect: `kind` is the record's own."""
+    return {**ran(f), "defect": x["kind"], "issue": x["issue"], "pr": x["pr"], "by": x["by"], "merged_at": f["defects"]["merged_at"],
+            "ended_at": x["at"], "after_s": round(x["at"] - f["defects"]["merged_at"], 1)}
+
+
 def telemetry_of(f, e):
     """An escalation that ended, in numbers, ids and fixed words: never its question, options or answer, nor its id on
     the panel, which an agent words. Its kind goes as asked_kind: `kind` is the record's own (lib/telemetry.py)."""
     num = rounds.number
-    return {"batch": f["batch"], "plugin": f["version"]["plugin"], "workflow": f["version"].get("workflow"), "script": f["version"]["script"], "escalation": e["uid"], "asked_kind": e["kind"],
+    return {**ran(f), "escalation": e["uid"], "asked_kind": e["kind"],
             "topics": ",".join(e["topics"]), "issue": e.get("issue"), "pr": e.get("pr"), "outcome": e["outcome"], "choice": e["choice"],
             "had_recommendation": bool(flat(e.get("recommendation"))) or e.get("recommended") is not None, "options": len(e.get("options") or []),
             "noted": bool(e.get("noted")), "changed": bool(e.get("changed")), "joined": bool(e.get("joined")), "asked_again": len(e["asked_again"]),

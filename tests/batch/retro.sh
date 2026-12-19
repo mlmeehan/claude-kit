@@ -63,6 +63,17 @@ rounds() { python3 "$tmp/rounds.py" "$state" "$@"; }
 afresh() { rm -rf "$state"; mkdir -p "$state"; }
 proposal() { jq -nc --arg kind "$1" --arg topic "${2:-}" '{what: "a thing", change: "this line", kind: $kind, figure: "merge_owner_s", approved: true} + (if $topic == "" then {} else {topic: $topic} end)'; }
 
+# escaped K FINAL DEFECTS: what came back of round K, its 14 days over or not.
+escaped() { python3 - "$state" "$@" <<'EOF2'
+import json, sys
+from pathlib import Path
+p = next(p for p in Path(sys.argv[1], "history/escalations").glob(f"*-{int(sys.argv[2]) + 1}.json"))
+f = json.loads(p.read_text())
+f["defects"] = {"merged_at": 0, "until": 10, "tried_at": 5, "read_at": 10 if sys.argv[3] == "final" else 5, "found": json.loads(sys.argv[4])}
+p.write_text(json.dumps(f))
+EOF2
+}
+
 # Nothing yet, then too little.
 afresh
 retro --offline
@@ -74,7 +85,14 @@ retro --offline
 check "four merged: no baseline" q '.may_propose == false and .current.baseline == null and .current.merged_so_far == 4 and (.why_not | startswith("4 of the 5"))'
 check "  a PR still open, or closed, is no merge" q '[.current.each[].pr] == ["merged", "merged", "merged", "merged", "waiting", "closed", "none"]'
 check "  the figures are there all the same" q '.current.all.rounds == 7 and .current.all.merged_rounds == 4 and .current.all.waiting_rounds == 1'
-check "  escaped defects: not recorded, never none" q '.current.all.escaped_defects == "not recorded"'
+check "  escaped defects not read: said so, never none" q '.current.all | .escaped_defects.unread_rounds == 4 and .figures.escaped_per_issue == null'
+escaped 1 final '[{"kind": "reopened", "issue": 101, "pr": null, "by": null, "at": 1}, {"kind": "named", "issue": null, "pr": 1, "by": 900, "at": 2}]'
+escaped 2 final '[]'
+escaped 3 watched '[{"kind": "reverted", "issue": null, "pr": 3, "by": 901, "at": 1}]'
+retro --offline
+check "  read: each kind, and how many rounds may still get one" q '.current.all.escaped_defects == {"reopened": 1, "reverted": 1, "named": 1, "final_rounds": 2, "still_watched_rounds": 1, "unread_rounds": 1}'
+check "  the figure is of the rounds whose 14 days are over alone" q '.current.all.figures.escaped_per_issue == 0.5'
+check "  and which they are" q '.current.each[0].escaped == [{"kind": "reopened", "issue": 101, "pr": null, "by": null}, {"kind": "named", "issue": null, "pr": 1, "by": 900}] and .current.each[3].escaped == null'
 done_ "[$(proposal setting)]"
 check "  a proposal is refused" test "$rc" = 1 && check "  saying why" grep -q "4 of the 5 merged rounds" "$tmp/err" && check "  and nothing kept" test ! -e "$state/retros.json"
 
