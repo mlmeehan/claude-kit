@@ -6,11 +6,11 @@
 #     project such as -Users-you-my-project); an encoded ~/.claude/projects name;
 #   - on a developer's machine only (not when CI is set): this machine's host name and git user.email, read at run time,
 #     so this file names nobody;
-#   - secrets, by gitleaks with the repo's .gitleaks.toml, when gitleaks is installed.
+#   - secrets, by gitleaks with the repo's .gitleaks.toml, when gitleaks is installed; on GitHub Actions it must be.
 # By default it checks the tracked files (working tree and index), so untracked files are skipped until staged.
 # --staged checks only the index (the commit guard); --untracked adds untracked files that aren't ignored. -C DIR scans
 # the repository at DIR (default: this one), PATHSPECs relative to DIR; with none, all but the docs mirror,
-# docs/claude-code/. Exit 0 clean, 1 hits, 2 usage or not a repo.
+# docs/claude-code/. Exit 0 clean, 1 hits, 2 usage, not a repo, or no hits but a failed scan.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$here/.. staged=0 untracked=0
@@ -59,6 +59,7 @@ if [[ -z ${CI:-} ]]; then
     hits+=$'\n'$(grepin -iwF -e "$email" -- "$@" 2>/dev/null | sed -E 's/^([^:]*:[0-9]+):.*/\1: your git user.email/')
 fi
 
+failed=
 # Secrets, by gitleaks: the staged diff, or a copy of the files in scope (so untracked, unstaged files aren't walked).
 if command -v gitleaks >/dev/null 2>&1; then
   cfg=$top/.gitleaks.toml; [[ -f $cfg ]] || cfg=$here/../.gitleaks.toml
@@ -75,14 +76,18 @@ if command -v gitleaks >/dev/null 2>&1; then
     gitleaks dir --redact --no-banner --log-level error -c "$cfg" -f json -r "$work/r.json" "$work/tree" >/dev/null 2>&1
   fi
   # The path rules in .gitleaks.toml are for gitleaks run on its own; the scan above already reports those lines.
-  [[ -s $work/r.json ]] && hits+=$'\n'$(jq -r --arg p "$work/tree/" \
+  # gitleaks writes its report even when it finds nothing: with none, it didn't scan.
+  hits+=$'\n'$(jq -r --arg p "$work/tree/" \
     '.[] | select(.RuleID | startswith("claude-") or . == "home-directory-path" | not)
-       | "\(.File | ltrimstr($p)):\(.StartLine): gitleaks \(.RuleID)"' "$work/r.json" 2>/dev/null)
+       | "\(.File | ltrimstr($p)):\(.StartLine): gitleaks \(.RuleID)"' "$work/r.json" 2>/dev/null) && [[ -s $work/r.json ]] || failed="gitleaks failed: no secret scan"
+elif [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  failed="gitleaks not installed: no secret scan"
 elif ((!staged)); then
   echo "privacy: gitleaks not installed: secret scan skipped" >&2
 fi
 
 hits=$(printf '%s\n' "$hits" | sed '/^$/d' | sort -t: -k1,1 -k2,2n -k3 -u)
-[[ -z $hits ]] && exit 0
+[[ -n $failed ]] && echo "privacy: $failed" >&2
+[[ -z $hits ]] && exit $((${#failed} ? 2 : 0))
 printf 'Personal data in files that would be published (CLAUDE.md: nothing personal or private):\n%s\n' "$hits"
 exit 1
