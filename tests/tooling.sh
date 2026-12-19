@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # the fixtures and bash -c bodies are meant literally
-# Offline tests for the repo's own Claude Code tooling: the hooks in .claude/hooks/ and tests/privacy.sh, each run
-# against a scratch git repository. Run: tests/tooling.sh
+# Offline tests for the repo's own Claude Code tooling: the hooks in .claude/hooks/, tests/privacy.sh and
+# tests/manifests.sh, each run against a scratch repository. Run: tests/tooling.sh
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -134,6 +134,45 @@ bash_call "cd . && $commit -m x"
 check "a staged leak inside a compound command: denied" denied
 out=$(echo 'not json' | "$guard"); status=$?
 check "bad input: exit 0, silent" test $status = 0 -a -z "$out"
+
+# --- manifests.sh: the marketplace, the README and each plugin's manifest agree
+mk="$tmp/market" pj=plugins/one/.claude-plugin/plugin.json mj=.claude-plugin/marketplace.json
+market() {
+  rm -rf "$mk"; mkdir -p "$mk/.claude-plugin" "$mk/plugins/one/.claude-plugin" "$mk/plugins/one/hooks"
+  echo '{"name": "kit", "owner": {"name": "t"}, "description": "d", "plugins": [{"name": "one", "source": "./plugins/one", "description": "Does one."}]}' >"$mk/$mj"
+  echo '{"name": "one", "description": "Does one.", "author": {"name": "t"}}' >"$mk/$pj"
+  printf '| Plugin | What it does |\n|---|---|\n| [one](plugins/one) | Does one. |\n' >"$mk/README.md"
+  echo '# one' >"$mk/plugins/one/README.md"
+}
+edit_json() { jq "$2" "$mk/$1" >"$tmp/j" && mv "$tmp/j" "$mk/$1"; }
+manifests() { out=$("$root/tests/manifests.sh" "$mk" 2>&1); status=$?; }
+refused() { test "$status" = 1 && grep -qF -- "$1" <<<"$out"; }
+if command -v claude >/dev/null; then
+  market; manifests
+  check "manifests that agree pass, the missing version's warning and all ($out)" test $status = 0
+  market; edit_json $pj '.version = "1.0.0"'; manifests
+  check "a version in a plugin.json" refused 'has a "version"'
+  market; edit_json $mj '.plugins[0].version = "1.0.0"'; manifests
+  check "a version in a marketplace entry" refused 'one has a "version"'
+  market; edit_json $pj '.description = "Does one!"'; manifests
+  check "a description that differs" refused "one: the name or description"
+  market; edit_json $pj '.no_such_field = 1'; manifests
+  check "a validator warning other than version's" refused no_such_field
+  market; edit_json $pj '.hooks = 3'; manifests
+  check "a validator error" refused "error: "
+  market; : >"$mk/README.md"; manifests
+  check "no README row" refused "one has no row"
+  market; cp -R "$mk/plugins/one" "$mk/plugins/two"; edit_json plugins/two/.claude-plugin/plugin.json '.name = "two"'; manifests
+  check "a plugin with no marketplace entry" refused "two has no entry"
+  market; rm -r "$mk/plugins/one"; manifests
+  check "an entry with no plugin folder" refused "./plugins/one is no folder"
+  market; echo '{' >"$mk/$pj"; manifests
+  check "a manifest that isn't JSON" refused "isn't JSON"
+fi
+mkdir "$tmp/noclaude"; market
+for c in bash dirname jq sed grep; do ln -s "$(command -v $c)" "$tmp/noclaude/$c"; done
+out=$(PATH=$tmp/noclaude "$root/tests/manifests.sh" "$mk" 2>&1); status=$?
+check "without claude it fails: nothing was validated" refused "validate . didn't succeed"
 
 echo "tooling tests: $checks checks, $failures failures"
 [[ $failures == 0 ]]

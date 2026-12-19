@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
-# Every check: the marketplace and each plugin validated (errors fail; the warning for no `version` is by design), no
-# `version` anywhere, ShellCheck, Python syntax, the personal-data scan, the offline tests.
+# Every check: the marketplace and each plugin's manifest (tests/manifests.sh), ShellCheck, Python syntax, the
+# personal-data scan, the offline tests.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 fail=0
-claude plugin validate . || fail=1
-for p in plugins/*/; do claude plugin validate "$p" || fail=1; done
-# CLAUDE.md: no `version` in plugin.json or the marketplace entry; installs track commits.
-versioned=$(jq -r 'select(has("version")) | input_filename' plugins/*/.claude-plugin/plugin.json
-  jq -r '.plugins[] | select(has("version")) | "marketplace.json: \(.name)"' .claude-plugin/marketplace.json)
-[[ -z $versioned ]] || { printf 'a "version" is set (CLAUDE.md: installs track commits):\n%s\n' "$versioned"; fail=1; }
+tests/manifests.sh || fail=1
 if command -v shellcheck >/dev/null; then
   # Every shell script: the hooks, the plugins' bash commands, sourced libraries, the tests and this repo's own hooks.
   scripts=()

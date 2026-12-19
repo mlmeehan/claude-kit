@@ -72,7 +72,7 @@ Ranked by impact. Each item names the file, the doc page and section, and the fi
 - Conflict with CLAUDE.md: "Hooks never break a session" (exit 0 on own errors) is right for rust-target-sweep but conflicts with (b). Add an explicit exception to CLAUDE.md for guard hooks, or choose (a).
 - Unknown: the docs don't say how versions before 2.1.295 treat an unknown hook field.
 
-**3. Gate CI on validator warnings, apart from the expected `version` one (medium).**
+**3. Gate CI on validator warnings, apart from the expected `version` one (medium).** *Done 2026-12-19, in `tests/manifests.sh`.*
 - Why `--strict` is out: it fails on the missing `version` warning, which is by design here. `publish.md` says to drop `--strict` when you omit `version` ([`plugins/publish.md`](claude-code/plugins/publish.md), "Prepare your plugin for release" step 3).
 - The gap: `tests/run.sh` therefore passes any warning, including ones that matter:
   - unknown manifest fields, which are stripped at load ([`plugins/manifest-reference.md`](claude-code/plugins/manifest-reference.md), "Unrecognized fields");
