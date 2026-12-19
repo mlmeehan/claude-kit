@@ -517,7 +517,7 @@ With telemetry on, the Grafana dashboard `lib/dashboard.json` (uid `batch-board`
 
 ## Stopping and resuming
 
-To stop after the round, use the panel's Pause. To stop at once, stop it from `/workflows`. Relaunch the same script with `resumeFromRunId` and the same `args` in the same session: finished agents return their saved results, so merged issues aren't built again. A step that reruns finds its state on disk: the integration branch is reused, a leftover leaf branch is removed and rebuilt, and the Ledger reads what merged from the branch. In another session, start the run again with the same issues: the panel keeps its answers.
+To stop after the round, use the panel's Pause. To stop at once, stop it from `/workflows`. To resume a stopped or failed run in the same session, open it in `/workflows` and press `p` (Claude Code 2.1.345 or later), or, when `p` isn't offered, relaunch the same script with `resumeFromRunId` and the same `args`. Either way, finished agents return their saved results, so merged issues aren't built again. A step that reruns finds its state on disk: the integration branch is reused, a leftover leaf branch is removed and rebuilt, and the Ledger reads what merged from the branch. In another session, start the run again with the same issues: the panel keeps its answers.
 
 A run begun before a plugin update that changes prompts can't be resumed: its steps no longer replay. Finish or close its PR and start again. Whether a fresh run given the old round's id (`{"batch": "<id>"}`) carries on a round that already opened its PR is untested.
 

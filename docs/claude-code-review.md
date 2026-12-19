@@ -1,6 +1,6 @@
 # Claude Code docs review for claude-kit
 
-A review of the mirrored docs in [`claude-code/`](claude-code/INDEX.md) (synced 2026-12-07 per `claude-code/SYNCED`; latest changelog entry v2.1.339), against this repo's files. Links are relative to this folder. Section names follow the page's headings. `plugins/batch` is out of scope.
+A review of the mirrored docs in [`claude-code/`](claude-code/INDEX.md) as synced on 2026-12-07 (latest changelog entry v2.1.339), against this repo's files. The mirror has been refreshed since ([`MANIFEST.json`](claude-code/MANIFEST.json) has its `synced_at`); of the later changes, only the one to `bin/` validation (2.1.346) is worked in here. Links are relative to this folder. Section names follow the page's headings. `plugins/batch` is out of scope.
 
 ## 1. Cross-session messaging
 
@@ -76,8 +76,8 @@ Ranked by impact. Each item names the file, the doc page and section, and the fi
 - Why `--strict` is out: it fails on the missing `version` warning, which is by design here. `publish.md` says to drop `--strict` when you omit `version` ([`plugins/publish.md`](claude-code/plugins/publish.md), "Prepare your plugin for release" step 3).
 - The gap: `tests/run.sh` therefore passes any warning, including ones that matter:
   - unknown manifest fields, which are stripped at load ([`plugins/manifest-reference.md`](claude-code/plugins/manifest-reference.md), "Unrecognized fields");
-  - an unquoted `${CLAUDE_PLUGIN_ROOT}` ("Quoting and path separators");
-  - files in `bin/`, a warning since 2.1.336 ([`changelog.md`](claude-code/changelog.md)).
+  - an unquoted `${CLAUDE_PLUGIN_ROOT}` ("Quoting and path separators").
+- Not in the gap: files in `bin/`. They were a warning from 2.1.336, and have been a note since 2.1.346 ([`changelog.md`](claude-code/changelog.md)).
 - Fix: `claude plugin validate --json` (v2.1.259+) gives each warning a `path` ([`plugins/cli-reference.md`](claude-code/plugins/cli-reference.md), "plugin validate", "Output and exit codes"). The version warning's path has a different shape in each run:
   - a plugin run gives `"version"`;
   - the marketplace run gives `"plugins[0] plugin.json → version"`.
@@ -90,7 +90,7 @@ Ranked by impact. Each item names the file, the doc page and section, and the fi
 - Fix: `"matcher": "startup|resume"`.
 
 **5. Add the `bin/` caveat to the README's Layout block (low to medium).**
-- What the docs say: claude.ai and Cowork don't install a plugin with a top-level `bin/` ([`plugins/components.md`](claude-code/plugins/components.md), "Executables"). Since 2.1.336, `claude plugin validate` warns on it and `--strict` fails on it (changelog).
+- What the docs say: claude.ai and Cowork don't install a plugin with a top-level `bin/` ([`plugins/components.md`](claude-code/plugins/components.md), "Executables"). `claude plugin validate` says so in a note, which `--strict` lets pass (since 2.1.346; a warning from 2.1.336 until then, per the changelog).
 - What the README says: it lists `bin/` with no caveat.
 - Two more corrections for the same block:
   - plugin agents may sit in subfolders, which become name segments, e.g. `plugin:review:security` (components.md, "Organize agents in subfolders");
@@ -209,6 +209,7 @@ Ranked by impact. Each item names the file, the doc page and section, and the fi
 
 **Recent plugin changes worth knowing** ([`claude-code/changelog.md`](claude-code/changelog.md), October to December 2026):
 - 2.1.299: `UserPromptSubmit` hooks run before a skill expands, and a plugin hook that can't hand back its answer now blocks the action instead of letting it through.
+- 2.1.346: the validate warning for `bin/` became a note, so `--strict` no longer fails on it.
 - 2.1.339: open sessions load newly installed plugins without `/reload-plugins`, and `/plugin install name@mkt` installs at once.
 - 2.1.337: `/plugin install <git address>`.
 - 2.1.336: a validate warning for `bin/`.
