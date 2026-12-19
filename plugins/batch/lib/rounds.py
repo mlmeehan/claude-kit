@@ -231,10 +231,16 @@ class Run:
         except OSError:
             return 0
 
+    def agents(self):
+        """The agent id of every step it started."""
+        return {e["agentId"] for e in self.entries if e.get("type") == "started" and e.get("agentId")}
+
     def live(self):
-        """Whether it may still be running: no run file yet, and its journal written in the last hour."""
+        """Whether it may still be running: its journal written in the last hour, and no run file since. A resumed run has
+        the one from before until it ends."""
         try:
-            return not self.file.exists() and time.time() - self.journal.stat().st_mtime < 3600
+            wrote = self.journal.stat().st_mtime
+            return time.time() - wrote < 3600 and not (self.file.exists() and self.file.stat().st_mtime > wrote - SLACK)
         except OSError:
             return False
 

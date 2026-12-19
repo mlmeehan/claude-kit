@@ -224,8 +224,29 @@ check "  only its owner can read them" test -z "$(find "$state/history" -perm -0
 check "  nothing about it is missing but what has no answer" k '.legs == 1 and .untimed_steps == 0 and .unread_steps == 0'
 
 # The same round stopped in its gate and resumed an hour on: the run file gives what it replayed the resume's time.
-cp -R "$d5" "$tmp/whole" && cp "$s/workflows/wf_1.json" "$tmp/whole.json"
+# It was kept and sent as it stopped, with no PR.
+cp -R "$d5" "$tmp/whole" && cp "$s/workflows/wf_1.json" "$tmp/whole.json" && cp "$state/panel.json" "$tmp/panel.before"
+rm "$rec" "$state/history/escalations/$B5.json" "$state/tally/$B5.sent"
+jq '(.rounds[] | select(.batch == "'"$B5"'")) |= (.outcome = "failed" | .pr = null)' "$tmp/panel.before" >"$state/panel.json"
+tally --batch "$B5" --send
+esc=$state/history/escalations/$B5.json
+check "a round that failed: kept and sent so" k '.outcome == "failed" and .legs == 1' && check "  its stop, put to the owner" test "$(jq -c '[.escalations[] | "\(.uid) \(.outcome) \(.sent)"]' "$esc")" = '["round stopped stopped"]'
+jq '.defects = {"merged_at": 1, "tried_at": 9999999999, "read_at": null, "until": 9999999999, "found": []}' "$esc" >"$tmp/p" && mv "$tmp/p" "$esc"
 python3 "$(dirname "$0")/round.py" "$s" "$d5" "$B5" "$BATCH_ROOT" resumed
+touch -t 202001010000 "$s/workflows/wf_1.json"
+touch "$d5/journal.jsonl"
+: >"$spool"
+tally --pending --send
+check "  while it goes on, resumed, its record stays" k '.outcome == "failed" and .legs == 1'
+cp "$tmp/panel.before" "$state/panel.json"
+touch "$s/workflows/wf_1.json"
+tally --pending --send
+check "  ended, it is kept again, whole" k '.outcome == "escalated" and .pr == 43 and .legs == 2 and (.steps | length) == 28' '.outcome, .pr, .legs'
+check "  and sent again, once" test "$(jq -r 'select(.event == "batch_run" and .batch == "'"$B5"'") | "\(.outcome) \(.pr)"' "$spool")" = "escalated 43"
+check "  its stop stays, as sent, beside the PR" test "$(jq -c '[.escalations[] | "\(.uid) \(.outcome) \(.sent)"]' "$esc")" = '["round stopped stopped","pr43 open null"]'
+check "  and what else its file had" jq -e '.defects.tried_at == 9999999999' "$esc" >/dev/null
+tally --pending --send
+check "  then it is done" q 'all(.[]; .batch != "'"$B5"'")'
 tally --batch "$B5"
 check "a resumed round: its time without the gap" q '.run.legs == 2 and .run.seconds == 1450 and .run.between_runs_s == 3870 and .run.role_s.gate == 350'
 check "  its builds keep their own times" q '.run.builds == {"average": 1.25, "most": 2}'
