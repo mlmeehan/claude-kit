@@ -8,7 +8,8 @@
 #   tests/batch/<x>.sh                                                 that test
 #   tests/batch/round.py                                               tally.sh, which writes its whole round with it
 #   lib/*, hooks/hooks.json, env.sh, run.sh, any other batch file       every batch test (tests/batch/run.sh)
-#   plugins/<p>/.claude-plugin/*, .claude-plugin/*                     claude plugin validate on it
+#   plugins/<p>/.claude-plugin/*, .claude-plugin/*, README.md,
+#     tests/manifests.sh                                               tests/manifests.sh
 #   the other plugins, tests/hooks.sh                                  tests/hooks.sh
 #   .claude/hooks/*, tests/privacy.sh, .gitleaks.toml                  tests/tooling.sh
 # A batch script with no test of its own runs them all, since other tests call it. Finish a round with tests/run.sh.
@@ -39,8 +40,7 @@ for f in "$@"; do
       b=${f##*/} t=${f##*/batch-} t=${t%.sh}.sh
       if [[ $t != env.sh && $t != run.sh && -f $here/$t ]]; then add "$t"; else add ALL; fi
       case $b in batch-land | batch-runbook | batch-guard.sh) add workflow.cjs ;; esac ;;
-    plugins/*/.claude-plugin/*) add "validate:${f%%/.claude-plugin/*}" ;;
-    .claude-plugin/*) add validate:. ;;
+    plugins/*/.claude-plugin/* | .claude-plugin/* | README.md | tests/manifests.sh) add manifests.sh ;;
     tests/batch/round.py) add tally.sh ;;
     tests/batch/env.sh | tests/batch/run.sh | plugins/batch/*) add ALL ;;
     tests/batch/*.sh) [[ -f $here/${f##*/} ]] && add "${f##*/}" ;;
@@ -52,19 +52,16 @@ if ((${#picks[@]} == 0)); then echo "affected: no test covers: ${*:-nothing chan
 # Every batch test covers the single ones.
 if [[ " ${picks[*]} " == *" ALL "* ]]; then
   keep=(ALL)
-  for p in "${picks[@]}"; do case $p in validate:* | hooks.sh | tooling.sh) keep+=("$p") ;; esac; done
+  for p in "${picks[@]}"; do case $p in manifests.sh | hooks.sh | tooling.sh) keep+=("$p") ;; esac; done
   picks=("${keep[@]}")
 fi
-if ((list)); then printf '%s\n' "${picks[@]}" | sed 's|^ALL$|tests/batch/run.sh|; s|^validate:|claude plugin validate |'; exit 0; fi
+if ((list)); then printf '%s\n' "${picks[@]}" | sed 's|^ALL$|tests/batch/run.sh|'; exit 0; fi
 fail=0
 for p in "${picks[@]}"; do
   echo "== $p"
   case $p in
     ALL) "$here/run.sh" || fail=1 ;;
-    validate:*)
-      if command -v claude >/dev/null; then (cd "$top" && claude plugin validate "${p#validate:}") || fail=1
-      else echo "claude not installed: validate skipped"; fi ;;
-    hooks.sh | tooling.sh) "$top/tests/$p" || fail=1 ;;
+    manifests.sh | hooks.sh | tooling.sh) "$top/tests/$p" || fail=1 ;;
     *.cjs) node "$here/$p" || fail=1 ;;
     *) "$here/$p" || fail=1 ;;
   esac
