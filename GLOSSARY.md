@@ -59,7 +59,7 @@ How many issues of a **Round** were building at once.
 _Avoid_: issues per wave, throughput
 
 **Escaped defect**:
-A merged issue that within 14 days is reopened, reverted, or named as the cause in a new bug issue.
+A merged issue that within 14 days is reopened, reverted, or named in a new bug issue as the cause or as a fix that didn't work.
 _Avoid_: regression, missed finding
 
 **Baseline**:

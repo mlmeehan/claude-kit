@@ -7,13 +7,14 @@ its caller, and keeps them in the round's escalations file (lib/escalations.py) 
   due(defects, at)           whether to read a round that merged at `at` now: once a day, and once after the 14 days
   read(rec, at, merges)      one read of GitHub, one call
 
-A defect is one of three kinds, and judged by when it happened, not by how things stand now:
+A defect is one of four kinds, and judged by when it happened, not by how things stand now:
 
   reopened   a merged issue was reopened, even if it was closed again since
   reverted   a merged PR that says `Reverts #<the round's PR>`, as GitHub's own button writes it, or a commit on the
              branch that says `This reverts commit <its merge>`
   named      a new bug issue (a label with the word bug or regression in it, or the issue type Bug) gives the issue, or
              the round's PR, as its cause, in the words of CAUSE. One that only mentions it doesn't count
+  unfixed    a new bug issue says the fault is still there after it, in the words of UNFIXED: the merged fix didn't work
 
 Each merged issue counts once, whatever came back of it, and so does the round's PR; one bug counts once, against the
 issue when it names both. With one issue in the round, its PR is that issue. An issue reopened after the PR was reverted
@@ -30,11 +31,17 @@ from common import GH, ROOT
 WITHIN_S = 14 * 86400
 EVERY_S = 20 * 3600     # between two reads of one round
 AGAIN_S = 3600          # after one that failed
-KINDS = ("reopened", "reverted", "named")
+KINDS = ("reopened", "reverted", "named", "unfixed")
 BUG = re.compile(r"\b(bug|regression)\b", re.I)
 # "since #12" is how bugs often say it ("Since #12 the total is wrong"): it counts in a bug issue only, as all these do.
 CAUSE = re.compile(r"\b(?:(?:caused by|regress(?:ion|ed) (?:from|of|in|by|since|after)|introduced (?:by|in|with)|broken? (?:by|in|since|with|after)|since)\s*:?|cause\s*(?::| is| was))\s+"
                    r"(?:(?:the )?(?:merge of|pr|pull request|issue) )?(#\d+(?:(?:, | and | & |, and )#\d+)*)", re.I)
+REF = r"(?:(?:the )?(?:fix in|fix for|merge of|pr|pull request|issue) )?(#\d+)\b"
+UNFIXED = re.compile("|".join((
+    rf"\bstill (?!works?\b|pass(?:es)?\b|true\b)[^.\n#]{{0,60}}?\b(?:after|despite|even with) {REF}",
+    rf"\b(?:persists?|remains?|recurs?|happens again|came back|is back) (?:even )?(?:after|despite) {REF}",
+    rf"\b(?:not|\w+n't|never) (?:fully |completely |really )?(?:fixed|solved|resolved) (?:by|in|with) {REF}",
+    r"(#\d+)(?:'s fix)? (?:did not|didn't|does not|doesn't) (?:fully |completely |really )?(?:fix|solve|resolve)\b")), re.I)
 NOT = re.compile(r"(?:\bnot|n't|\bnever)(?: (?:a|the))?\s*$", re.I)
 QUERY = """query($o:String!,$r:String!,$pr:Int!,$since:DateTime!){repository(owner:$o,name:$r){nameWithOwner
  pr:pullRequest(number:$pr){mergedAt baseRefName mergeCommit{oid} timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],first:100,since:$since){nodes{...ref}}}
@@ -88,6 +95,11 @@ def causes(body, repo):
         if not NOT.search(s[max(0, m.start() - 12):m.start()]):
             out.update(int(n) for n in re.findall(r"#(\d+)", m.group(1)))
     return out
+
+
+def unfixed(body, repo):
+    """The numbers an issue's body says didn't fix it."""
+    return {int(n[1:]) for m in UNFIXED.finditer(plain(body, repo).replace("\u2019", "'")) for n in m.groups() if n}
 
 
 def is_bug(x):
@@ -158,9 +170,11 @@ def read(rec, at, merged, now=None):
                 add("reopened", n, None, t)
     for n in [*mine, pr]:
         for x in [x.get("source") for x in nodes(v["pr"] if n == pr else v.get(f"i{n}")) if not x.get("isCrossRepository")]:
-            if isinstance(x, dict) and x.get("__typename") == "Issue" and x.get("number") not in mine and is_bug(x) and n in causes(x.get("body"), repo):
-                bugs.setdefault(x["number"], (n, rounds.ts(x.get("createdAt") or "")))  # the issue before the PR
-    for by, (n, t) in sorted(bugs.items()):
-        add("named", n, by, t)
+            if isinstance(x, dict) and x.get("__typename") == "Issue" and x.get("number") not in mine and is_bug(x):
+                kind = "named" if n in causes(x.get("body"), repo) else "unfixed" if n in unfixed(x.get("body"), repo) else None
+                if kind:
+                    bugs.setdefault(x["number"], (kind, n, rounds.ts(x.get("createdAt") or "")))  # the issue before the PR
+    for by, (kind, n, t) in sorted(bugs.items()):
+        add(kind, n, by, t)
     return {"merged_at": round(at, 1), "until": round(until, 1), "tried_at": round(now, 1), "read_at": round(now, 1),
             "found": sorted(found.values(), key=lambda x: (x["at"], x["issue"] or x["pr"]))}

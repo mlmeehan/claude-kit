@@ -112,6 +112,15 @@ check "  by the issue type as well as a label" test "$(named "$(bug 70 'Caused b
 for said in 'See #10 for how it works.' 'Not caused by #10.' "It isn't a regression from #10" '`Caused by #10`' $'```\nCaused by #10\n```' '> Caused by #10' '<!-- Caused by #10 -->' 'Caused by #100' 'This causes #10 to fail' 'Blocked by #10' 'Caused by a typo, see #10'; do
     check "only mentioned: $(tr '\n' ' ' <<<"$said")" test "$(named "$(bug 70 "$said")")" = ""
 done
+# shellcheck disable=SC1112 # GitHub's editor and phones write this apostrophe
+for said in 'Still happens after #10.' 'The total is still wrong after the fix in #10' 'It persists despite #10' "This wasn't fixed by #10" "#10 didn't fully fix it" '#10 doesn’t solve this'; do
+    check "the fix didn't work: $said" test "$(named "$(bug 70 "$said")")" = "unfixed #10 70"
+done
+for said in 'The export still works after #10, the import does not' 'Fixed by #10 once, see there' 'Still open. After #10 look at the total' 'Still happens after #100'; do
+    check "nothing said of the fix: $said" test "$(named "$(bug 70 "$said")")" = ""
+done
+check "a cause wins over a fix that didn't work" test "$(named "$(bug 70 'Caused by #10, and still there after #10')")" = "named #10 70"
+check "an enhancement that still wants more isn't one" test "$(named "$(bug 70 'Still missing after #10' '{"labels": ["enhancement"]}')")" = ""
 check "not a bug: an enhancement" test "$(named "$(bug 70 'Since #10 this is possible' '{"labels": ["enhancement", "debugging"]}')")" = ""
 check "not new: opened before the merge" test "$(named "$(bug 70 'Caused by #10' '{"ago": 6}')")" = ""
 check "another repository's" test "$(named "$(bug 70 'Caused by #10' '{"cross": true}')")" = ""
