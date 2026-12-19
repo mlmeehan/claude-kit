@@ -421,9 +421,11 @@ const finish = async ({ report = null, ...result }) => {
   }
   const commented = !!rec && ['posted', 'updated'].includes(rec.comment)
   const unsaid = report && base.pr && !commented ? `The verdict didn't reach PR #${base.pr} as a comment (${rec ? rec.why || rec.comment : 'the round step died'}): tell the owner its outcome and reasons yourself. ` : ''
-  const then = result.outcome === 'failed' ? `Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
-    : `Now run batch-next --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
-  return { ...result, measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${unasked.length ? 'First put each of unasked on the panel with batch-panel ask, its JSON on stdin (batch-runbook Panel). ' : ''}${then}` }
+  // batch-next takes them word for word from this run's own file: sending them again here would be the same retyping.
+  const ask = unasked.length ? ` --unasked ${A.batch}` : ''
+  const then = result.outcome === 'failed' ? `${ask ? `Run batch-next${ask} (it puts the questions that didn't reach the panel there). ` : ''}Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
+    : `Now run batch-next${ask} --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
+  return { ...result, measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${then}` }
 }
 
 const sel = NAMED

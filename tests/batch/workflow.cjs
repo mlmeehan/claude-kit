@@ -542,7 +542,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r } = await run({ ...boss, asks: [1], order: [1, 5], blocked: { 5: [1] } }))
   check('what it blocks waits', r.outcome === 'nothing' && r.dropped.some((d) => d.number === 5 && /waits on #1/.test(d.why)))
   ;({ r, calls, prompts } = await run({ ...boss, askFails: true }))
-  check("questions that don't reach the panel are handed to the session, after a second try", calls.filter((c) => c === 'ask #2').length === 2 && r.unasked.some((u) => u.issue === 2 && u.questions[0].id === 'd1') && /unasked/.test(r.next) && /did not reach/.test(b64(prompts.round)))
+  check("questions that don't reach the panel are handed to batch-next, after a second try", calls.filter((c) => c === 'ask #2').length === 2 && r.unasked.some((u) => u.issue === 2 && u.questions[0].id === 'd1') && new RegExp(`batch-next --unasked ${r.batch} --args '`).test(r.next) && /did not reach/.test(b64(prompts.round)))
 
   // Answered while the round runs: the issue triages again and joins, until the review starts.
   ;({ r, calls, prompts } = await run({ ...boss, answerSeq: [[2]] }))
