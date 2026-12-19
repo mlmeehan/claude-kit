@@ -91,6 +91,21 @@ if command -v gitleaks >/dev/null; then
   gitleaks dir --no-banner --log-level error -c "$root/.gitleaks.toml" "$tmp/gl" >/dev/null 2>&1; status=$?
   check "gitleaks alone: placeholders pass" test $status = 0
 fi
+# A scan that didn't happen isn't a clean one: gitleaks failing anywhere, and missing on GitHub Actions.
+# shellcheck disable=SC2329 # privacy.sh runs it
+err=$(gitleaks() { return 1; }; export -f gitleaks; CI=1 "$priv" -C "$repo" -- clean.txt 2>&1); status=$?
+check "gitleaks failing: 2, and says so" test "$status:$err" = "2:privacy: gitleaks failed: no secret scan"
+# shellcheck disable=SC2329
+out=$(gitleaks() { return 1; }; export -f gitleaks; CI=1 "$priv" -C "$repo" --untracked -- kinds.txt 2>/dev/null); status=$?
+check "  what the path scan found still counts" test "$status:$(grep -c '^kinds.txt' <<<"$out")" = "1:3"
+sed '/^PATH=/d' "$priv" >"$tmp/privacy-path.sh"
+bare() { env -i HOME="$HOME" PATH=/usr/bin:/bin CI=1 "$@" bash "$tmp/privacy-path.sh" -C "$repo" -- clean.txt 2>&1; }
+if ! PATH=/usr/bin:/bin command -v gitleaks >/dev/null; then
+  out=$(bare GITHUB_ACTIONS=true); status=$?
+  check "no gitleaks on GitHub Actions: 2" test "$status:$out" = "2:privacy: gitleaks not installed: no secret scan"
+  out=$(bare X=1); status=$?
+  check "  elsewhere: skipped, and says so" test "$status:$out" = "0:privacy: gitleaks not installed: secret scan skipped"
+fi
 rm "$repo/kinds.txt"
 
 # --- commit-guard.sh: deny a commit that would publish personal data
