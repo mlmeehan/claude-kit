@@ -1,3 +1,11 @@
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+---
+
 > ## Documentation Index
 > Fetch the complete documentation index at: https://code.claude.com/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
@@ -65,7 +73,7 @@ To start the guided setup, run the setup subcommand in your shell and follow the
 claude self-hosted-runner setup
 ```
 
-The setup doesn't start a test session itself: it tells you to start one at claude.ai/code. The setup's last step stops the runner it started. If you leave the setup before that step, the runner keeps running. To keep going after the last step, start the runner again in your shell with the command in `./runner-setup/CHEAT-SHEET.md`, then [route a session to the environment](#route-a-session).
+The setup's last step can stop the runner it started. If you leave the setup before that step, the runner keeps running. If the runner has stopped when the setup ends, accept the setup's offer to start it again. The offer requires Claude Code v2.1.341 or later. On earlier versions, follow `./runner-setup/CHEAT-SHEET.md` to start the runner. Once the runner is running, [route a session to the environment](#route-a-session).
 
 ### Set up manually
 
@@ -73,11 +81,9 @@ Create the environment on claude.ai, start the runner from a terminal on the hos
 
 **1. Create an environment**
 
-Go to the [**Cloud environments** page](https://claude.ai/admin-settings/cloud-environments) in admin settings. Under **Self-hosted environments**, select **New**, name the environment, and select **Create**. On the wizard's second step, select **Copy environment key** to copy the environment secret, which the admin UI labels an environment key. claude.ai shows the secret once, and you can't retrieve it later; it expires 365 days after creation. The environment's `ccpool_...` ID stays visible in its detail dialog; you'll need it for the `aud` check in [token verification](https://code.claude.com/docs/en/self-hosted-environments-identity.md) and for dispatching [test sessions from CI](https://code.claude.com/docs/en/self-hosted-environments-testing.md#run-the-test-loop).
+Go to the [**Cloud environments** page](https://claude.ai/admin-settings/cloud-environments) in admin settings. Under **Self-hosted environments**, select **New**, name the environment, and select **Create**.
 
-If the secret may have leaked, follow [the deploy page's steps for a suspected compromise](https://code.claude.com/docs/en/self-hosted-environments-deploy.md#after-a-suspected-compromise), not the rotation below.
-
-If you lose the secret or plan to rotate it, create a new secret from the environment's **Configuration** tab. Roll the new secret out to your runners, then revoke the old one. Runners holding a revoked secret fail their next authenticated poll and exit, logging `poll auth failed`, and your orchestrator restarts them with the new secret.
+On the wizard's second step, select **Copy environment key** to copy the environment secret, which the admin UI labels an environment key. claude.ai shows the secret once, and it expires 365 days after creation. If you lose it, [replace the secret](#replace-the-environment-secret).
 
 **2. Start a runner**
 
@@ -111,7 +117,7 @@ The runner logs `Registered: runner_id=<runner-id>` once it has registered with 
 
 **3. Verify the runner appears**
 
-Return to the [**Cloud environments** page](https://claude.ai/admin-settings/cloud-environments). Your environment's status changes from **No runners deployed** to **Healthy** within a few seconds of the runner starting; open the environment and select **Activity** to see the runner itself. If you don't have access to the admin page, the `Registered: runner_id=<runner-id>` line in the runner's log from the previous step gives you the same signal.
+Return to the [**Cloud environments** page](https://claude.ai/admin-settings/cloud-environments). Your environment's status changes from **No runners deployed** to **Healthy** within a few seconds of the runner starting. To see the runner itself, open the environment's **Activity** tab and select the **Runners** view. If you don't have access to the admin page, the `Registered: runner_id=<runner-id>` line in the runner's log from the previous step gives you the same signal.
 
 **4. Route a session to the environment**
 
@@ -127,6 +133,15 @@ If the session doesn't start working, match what you see:
   * **Clone over SSH instead**: if the runner host already has an SSH key, see [Rewrite git URLs for private networks](https://code.claude.com/docs/en/self-hosted-environments-deploy.md#rewrite-git-urls-for-private-networks)
   * **After either fix**: start the runner again and watch the failed session instead of starting a new one. If it has failed several times, wait several minutes for the runner to log `Picked up session`.
   * **To use a different repository instead**: [archive](https://code.claude.com/docs/en/claude-code-on-the-web.md#archive-sessions) or [delete](https://code.claude.com/docs/en/claude-code-on-the-web.md#delete-sessions) the failed session, then start the runner again and start a new session. Otherwise, the runner can pick up the failed session instead of the new one.
+
+### Replace the environment secret
+
+Replace the environment secret if you suspect it leaked, after you lose it, or to rotate it:
+
+* **The secret may have leaked**: follow [the deploy page's steps for a suspected compromise](https://code.claude.com/docs/en/self-hosted-environments-deploy.md#after-a-suspected-compromise).
+* **You lost the secret or plan to rotate it**: have an [Owner](https://code.claude.com/docs/en/cloud-environments.md#organization-shared-environments) go to the [**Cloud environments** page](https://claude.ai/admin-settings/cloud-environments), open the environment's **Configuration** tab, and select **Issue new key**. Roll the new secret out to your runners, then have the Owner revoke the old one on the same tab.
+
+After the old secret is revoked, runners that started with it fail their next authenticated poll and exit, logging `poll auth failed`. Start them again with the new secret, or let your orchestrator restart them.
 
 ### If the runner exits
 

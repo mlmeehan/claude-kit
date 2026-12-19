@@ -1,3 +1,11 @@
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+---
+
 > ## Documentation Index
 > Fetch the complete documentation index at: https://code.claude.com/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
@@ -60,6 +68,15 @@ Summarizing doesn't change files on disk, and the original messages stay in the 
 >
 > Summarize keeps you in the same session and compresses context, like a targeted `/compact`. To branch off and try a different approach while preserving the original session intact, use [`/branch`](https://code.claude.com/docs/en/sessions#branch-a-session) or `claude --continue --fork-session` instead.
 
+### Rewind in VS Code
+
+In the [VS Code extension](https://code.claude.com/docs/en/vs-code.md), you can rewind from the chat panel. Hover over a message, click its rewind button, then choose an option:
+
+* **Rewind code to here**: revert file changes to before this message, within the [limitations](#limitations), and keep the whole conversation.
+* **Fork session from here**: start a new branch of the conversation at this message and keep the file changes.
+* **Fork session and rewind code**: start a new branch of the conversation and revert file changes to before this message.
+* **Rewind session to here**: replace this session with a copy that ends before this message while keeping code changes intact. To read the later messages, open the original under [**Archived sessions**](https://code.claude.com/docs/en/vs-code-guide.md#archive-or-restore-a-session). Requires Claude Code v2.1.339 or later with the [**New Look** setting](https://code.claude.com/docs/en/vs-code-settings.md#turn-the-new-look-on-or-off) on.
+
 ## Common use cases
 
 Checkpoints are particularly useful when:
@@ -96,7 +113,7 @@ To undo the file edits Claude made after that message, select the prompt that st
 
 ### Symlinked and hard-linked paths not restored
 
-Checkpointing doesn't rewind symlinked or hard-linked files. When you pick **Restore code** or **Restore code and conversation** from the `/rewind` menu, Claude Code skips any tracked path that is a symlink or hard link and shows a `Restored the code, but skipped N files` warning. The skipped files keep their current contents. To undo the session's changes to one of them, ask Claude to reverse the edit or edit the file yourself. Config files a dotfile manager symlinks into your project and files pnpm hard-links into place both fall into this category.
+When you pick **Restore code** or **Restore code and conversation** from the `/rewind` menu, Claude Code skips any tracked path that is a symlink or hard link and shows a `Restored the code, but skipped N files` warning. The skipped files keep their current contents. To undo the session's changes to one of them, ask Claude to reverse the edit or edit the file yourself.
 
 To see which paths a restore skips, turn on debug logging with `/debug` before you restore: the debug log at `~/.claude/debug/<session-id>.txt` names each skipped path. For every skip reason and the recovery steps, see [the skipped-files entry in the error reference](https://code.claude.com/docs/en/errors.md#restored-the-code-but-skipped-files).
 

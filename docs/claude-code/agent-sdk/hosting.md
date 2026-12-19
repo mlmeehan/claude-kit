@@ -1,3 +1,11 @@
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+---
+
 > ## Documentation Index
 > Fetch the complete documentation index at: https://code.claude.com/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
@@ -57,7 +65,7 @@ Three kinds of agent state live on the container's filesystem by default. None o
 | State | Default location |
 | - | - |
 | Session transcripts | `~/.claude/projects/`, or the `projects/` directory under `CLAUDE_CONFIG_DIR` if set |
-| `CLAUDE.md` memory files | `~/.claude/CLAUDE.md` for the user tier and the session's working directory for the project tier |
+| `CLAUDE.md` memory files | User tier: `~/.claude/CLAUDE.md`, or `CLAUDE.md` under `CLAUDE_CONFIG_DIR` if set. Project tier: the session's working directory |
 | Working-directory artifacts | The session's working directory |
 
 To persist transcripts across hosts, configure a [`SessionStore` adapter](https://code.claude.com/docs/en/agent-sdk/session-storage). Memory files and other working-directory artifacts need their own storage strategy, such as a mounted volume or an object-store sync.
@@ -113,7 +121,7 @@ Example workloads include an email agent that triages and responds to incoming m
 
 The container exposes an HTTP or WebSocket endpoint and maps each active session to a long-lived query and the subprocess behind it. The calls that keep sessions open and warm differ between the SDKs:
 
-* **TypeScript**: use [`streamInput()`](https://code.claude.com/docs/en/agent-sdk/typescript#query-object) to add turns to an active session. Call [`startup()`](https://code.claude.com/docs/en/agent-sdk/typescript#startup) to pre-warm subprocesses ahead of incoming traffic. If you don't know a session's working directory until its first request arrives, pre-warm with [`prewarm()`](https://code.claude.com/docs/en/agent-sdk/typescript#prewarm) instead.
+* **TypeScript**: use [streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode.md#send-more-than-one-message-to-a-session) to add turns to an active session. Call [`startup()`](https://code.claude.com/docs/en/agent-sdk/typescript#startup) to pre-warm subprocesses ahead of incoming traffic. If you don't know a session's working directory until its first request arrives, pre-warm with [`prewarm()`](https://code.claude.com/docs/en/agent-sdk/typescript#prewarm) instead.
 * **Python**: use [`ClaudeSDKClient`](https://code.claude.com/docs/en/agent-sdk/python#claudesdkclient) to hold a session open across turns.
 
 Size the container so it can hold the maximum number of concurrent sessions in memory.
@@ -195,7 +203,7 @@ The container needs your SDK's language runtime:
 * Python 3.10+ for the Python SDK, or Node.js 18.14+ for the TypeScript SDK
 * Both the TypeScript and Python SDKs bundle a native Claude Code binary for most installs, and the spawned CLI needs no separate Node.js install. See the [quickstart's install note](https://code.claude.com/docs/en/agent-sdk/quickstart.md) for the installs that need a separate native Claude Code install.
 
-The bundled binary is pinned to the SDK package version, so updating the SDK is how you update the CLI. The SDK follows semver: take patch releases continuously and review the [TypeScript](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md) or [Python](https://github.com/anthropics/claude-agent-sdk-python/blob/main/CHANGELOG.md) changelog before taking a minor.
+The bundled binary is pinned to the SDK package version, so updating the SDK is how you update the CLI. Patch releases can include breaking changes, so review the [TypeScript](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md) or [Python](https://github.com/anthropics/claude-agent-sdk-python/blob/main/CHANGELOG.md) changelog before each update.
 
 ### Resources
 

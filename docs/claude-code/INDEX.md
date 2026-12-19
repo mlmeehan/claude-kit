@@ -36,7 +36,6 @@
 - [Claude Code on mobile](mobile.md): Start, monitor, and steer Claude Code tasks from your phone with the Claude app for iOS and Android.
 - [Use Claude Code with Chrome](chrome.md): Connect Claude Code to your Chrome browser to test web apps, debug with console logs, automate form filling, and extract data from web pages.
 - [Let Claude use your computer from the CLI](computer-use.md): Enable computer use in the Claude Code CLI so Claude can open apps, click, type, and see your screen on macOS. Test native apps, debug visual issues, and automate GUI-only tools without leaving your terminal.
-- [Use Claude Code in VS Code](vs-code.md): Install and configure the Claude Code extension for VS Code. Get AI coding assistance with inline diffs, @-mentions, plan review, and keyboard shortcuts.
 - [JetBrains IDEs](jetbrains.md): Use Claude Code with JetBrains IDEs including IntelliJ, PyCharm, WebStorm, and more
 - [Claude Tag](claude-tag.md): Bring Claude into your team's Slack channels with Claude Tag and find its setup and usage documentation on claude.com.
 
@@ -50,11 +49,21 @@
 ##### Claude Code on desktop
 
 - [Get started with the desktop app](desktop-quickstart.md): Install the Claude desktop app, open the Code tab, and start your first Claude Code session on a project folder on your computer.
-- [Desktop application](desktop.md): Get more out of Claude Code Desktop: parallel sessions with Git isolation, drag-and-drop pane layout, integrated terminal and file editor, side chats, computer use, Dispatch sessions from your phone, visual diff review, app previews, PR monitoring, connectors, and enterprise configuration.
+- [Desktop application](desktop.md): Reference for the Code tab in Claude Desktop: parallel sessions, diff review, app previews, computer use, connectors, and enterprise configuration.
+- [SSH sessions in Claude Desktop](desktop-ssh.md): Run Claude Code on a remote machine over SSH from Claude Desktop, and leave a task running there.
+- [Troubleshoot SSH sessions in Claude Desktop](desktop-ssh-troubleshooting.md): Fix SSH connections that fail and SSH sessions that stop in Claude Desktop. Find the message that Desktop shows, then follow the steps for it.
+- [Manage SSH sessions for your organization](desktop-ssh-admin.md): Restrict which hosts Claude Desktop connects to over SSH, give your team saved SSH connections, and review what Desktop installs and runs on a remote machine.
 - [Claude Desktop on Linux (beta)](desktop-linux.md): Install and update the Claude desktop app on Ubuntu and Debian
 - [Claude Code Desktop in WSL](desktop-wsl.md): Run Code sessions inside a WSL 2 distribution on Windows
 - [Schedule recurring tasks in Claude Code Desktop](desktop-scheduled-tasks.md): Set up scheduled tasks in Claude Code Desktop to run Claude automatically on a recurring basis for daily code reviews, dependency audits, or morning briefings.
 - [Test iOS apps in the simulator](desktop-ios-simulator.md): Claude Code Desktop opens your app in the iOS Simulator pane when Claude builds, runs, or checks it.
+
+##### Visual Studio Code
+
+- [Use Claude Code in VS Code](vs-code.md): Install the Claude Code extension for VS Code or Cursor, sign in, and have your first conversation with Claude in a chat panel beside your files.
+- [Use the VS Code extension](vs-code-guide.md): Chat with Claude in VS Code: add files, switch models, review and undo edits, manage sessions, and connect MCP servers, plugins, and Chrome.
+- [VS Code extension settings and shortcuts](vs-code-settings.md): Reference for Claude Code VS Code extension settings, commands, and shortcuts, plus using the CLI with VS Code and uninstalling.
+- [Troubleshoot the VS Code extension](vs-code-troubleshooting.md): Fix the Claude Code VS Code extension when you can't install it, start it, or sign in, or when a button, shortcut, or conversation is missing.
 
 #### Code review and pull requests
 
@@ -76,7 +85,7 @@
 - [Set up PR Steward](pr-steward-setup.md): Turn on PR Steward for your Claude organization: require reviews, add a repository, set spend limits, and choose when it starts and for which authors
 - [Work with PR Steward on a pull request](pr-steward-pull-requests.md): See what PR Steward adds to your GitHub pull request, give it instructions, start or stop it with a comment or a label, and limit what it does for you
 - [What PR Steward can access](pr-steward-security.md): Check which GitHub identity, permissions, and repositories PR Steward uses, where its sessions run, and what limits approvals and merges
-- [Troubleshoot PR Steward](pr-steward-troubleshooting.md): Fix a PR Steward that didn't start, stopped, or paused on a GitHub pull request, and resolve the messages that an Owner sees while setting it up
+- [Troubleshoot PR Steward](pr-steward-troubleshooting.md): Fix a PR Steward that didn't start, stopped, or paused on a GitHub pull request, and resolve the messages that you see while setting it up
 
 ##### Claude Approvals
 
@@ -90,12 +99,13 @@
 
 ##### /ship and /steward
 
-- [Get a pull request ready with /ship and /steward](ship-command.md): Run `/ship` to open a GitHub pull request, get a review, and have Claude work on feedback and failing checks, or `/steward` to skip the review on an open one.
+- [Get a pull request ready with /ship and /steward](ship-command.md): Run `/ship` to open a pull request, get a review, and have Claude work on feedback and failing checks, or `/steward` to skip the review on an open one.
 - [Troubleshoot /ship and /steward](ship-command-troubleshooting.md): Look up a message or a symptom from `/ship` or `/steward`: a missing command, nothing committed or pushed, a watch that didn't start, or one that stopped.
 
 ##### On-demand reviews
 
 - [Review locally with /code-review](code-review-local.md): Run `/code-review` in a Claude Code session to find bugs in your branch's changes, point the review at a pull request or path, and have Claude apply the fixes.
+- [Test and tune code review with /eval-builder](eval-builder.md): Find out which of your past bugs `/code-review` catches, tune `REVIEW.md` from the results, and test Claude Approvals classifiers.
 - [Find bugs with ultrareview](ultrareview.md): Run a deep, multi-agent code review in the cloud with /code-review ultra to find and verify bugs before you merge.
 
 ##### Security scans
@@ -167,7 +177,7 @@
 #### Use plugins
 
 - [Install and manage plugins](plugins/install.md): Install Claude Code plugins from a marketplace on any surface you use, choose an install scope, and update or remove them later.
-- [Anthropic's marketplaces](plugins/anthropic-marketplaces.md): Anthropic's official and community plugin marketplaces for Claude Code: their names, repositories, how you add each, and where to browse their plugins.
+- [Anthropic's marketplaces](plugins/anthropic-marketplaces.md): Get Anthropic's official plugin marketplace for Claude Code, browse its plugins, and move off the deprecated marketplaces.
 - [Code intelligence plugins](plugins/code-intelligence.md): Install a language server plugin so Claude sees type errors after edits and navigates code by symbol, and answer the LSP plugin recommendation dialog.
 - [Plugin security and trust](plugins/security.md): Decide whether to trust a plugin before you install it, from what a plugin can do on your machine to how to review one and remove it.
 
@@ -234,6 +244,7 @@
 - [Configure server-managed settings](server-managed-settings.md): Centrally configure Claude Code for your organization through server-delivered settings, without requiring device management infrastructure.
 - [Control MCP server access for your organization](managed-mcp.md): Restrict which MCP servers users can add or connect to, or provide servers to every user, with managed configuration files, managed settings, allowlists, and denylists.
 - [Configure auto mode](auto-mode-config.md): Tell the auto mode classifier which repos, buckets, and domains your organization trusts, set your own block and allow rules, and inspect your config.
+- [Require Bash sandboxing for your organization](sandbox-admin-config.md): Require Bash sandboxing with managed settings, limit which settings developers can change, and test your policy.
 
 #### Deployment
 
@@ -256,7 +267,7 @@
 
 - [Claude apps gateway for Amazon Bedrock, Claude Platform on AWS, Google Cloud, and Microsoft Foundry](claude-apps-gateway.md): Run Claude Code through Amazon Bedrock, Claude Platform on AWS, Google Cloud, or Microsoft Foundry behind a self-hosted gateway with SSO sign-in, per-group model access, and OTLP telemetry.
 - [Claude apps gateway configuration](claude-apps-gateway-config.md): Reference for every gateway.yaml option: listener and TLS, OIDC, session, Postgres store, Amazon Bedrock, Claude Platform on AWS, Google Cloud's Agent Platform, and Microsoft Foundry upstreams, model routing, managed policies, and telemetry.
-- [Claude apps gateway spend limits](claude-apps-gateway-spend-limits.md): Cap each developer's spend through the Claude apps gateway by day, week, or month. Set limits with an Admin API and the gateway enforces them live on every request.
+- [Claude apps gateway spend limits](claude-apps-gateway-spend-limits.md): Cap each developer's spend through the Claude apps gateway by day, week, or month. Set limits with an Admin API; the gateway enforces them live.
 - [Claude apps gateway deployment and operations](claude-apps-gateway-deploy.md): Register the gateway with your IdP, build the container, deploy on Kubernetes or Cloud Run, and operate it: health checks, secret rotation, upgrades, and security.
 - [Deploy Claude apps gateway on AWS](claude-apps-gateway-on-aws.md): A worked example of running Claude apps gateway on AWS: ECS Fargate or EKS, Amazon RDS for PostgreSQL, AWS Secrets Manager, and IAM-role auth to Amazon Bedrock.
 - [Deploy Claude apps gateway on Google Cloud](claude-apps-gateway-on-gcp.md): A worked example of running Claude apps gateway on Google Cloud: Cloud Run or GKE, Cloud SQL for PostgreSQL, Secret Manager, and service-account auth to Google Cloud's Agent Platform.
@@ -279,11 +290,10 @@
 - [Security](security.md): Learn about Claude Code's security safeguards and best practices for safe usage.
 - [Data usage](data-usage.md): Learn about Anthropic's data usage policies for Claude
 - [Zero data retention](zero-data-retention.md): Learn about Zero Data Retention (ZDR) for Claude Code, available to qualified accounts on Claude for Enterprise, including scope, disabled features, and how to request enablement.
-- [Set up Claude Code (local mode) for a HIPAA-ready organization](hipaa-setup.md): Prepare developers' computers to run Claude Code (local mode) under the HIPAA configuration. Covers versions, network access, managed settings, and local data.
+- [Set up Claude Code for a HIPAA-ready organization](hipaa-setup.md): Prepare computers and organization settings to run Claude Code under the unified HIPAA configuration, with cloud sessions, scheduled tasks, and Remote Control.
 
 #### Adoption
 
-- [Communications kit](communications-kit.md): Launch announcements, drip-campaign messages, and FAQ responses for rolling Claude Code out to your engineering organization.
 - [Champion kit](champion-kit.md): A playbook for engineers advocating Claude Code internally: what to share, how to answer questions, and how to grow adoption on your team.
 
 ## Configuration
@@ -300,9 +310,15 @@
 
 - [Configure permissions](permissions.md): Control what Claude Code can access and do with fine-grained permission rules, modes, and managed policies.
 - [Choose a permission mode](permission-modes.md): Control whether Claude asks before acting. Switch permission modes with Shift+Tab in the CLI, the mode indicator in VS Code, or the mode selector in Desktop.
-- [Auto mode classifier request charges](auto-mode-classifier-billing.md): Resolve the Claude Code notice saying this session isn't eligible for auto mode's no-charge classifier requests: what it means, why it appears, and what to do.
-- [Configure the sandboxed Bash tool](sandboxing.md): Restrict the files and network hosts Claude Code's shell commands can reach with the built-in sandbox. Turn it on, set the boundary, and fix what it breaks.
+- [Auto mode classifier request charges](auto-mode-classifier-billing.md): Resolve Claude Code's auto mode notice saying this session isn't eligible: what it means, why it appears, and what to do.
 - [Choose a sandbox environment](sandbox-environments.md): Compare Claude Code sandbox options: the built-in sandboxed Bash tool, sandbox runtime, dev containers, Docker, and VMs. Choose the right isolation for your threat model.
+
+##### Bash sandboxing
+
+- [Bash sandboxing overview](sandboxing.md): Understand what Bash sandboxing is, which commands it limits, how it works with permissions, and whether it fits your work.
+- [Set up Bash sandboxing](sandbox-setup.md): Choose a sandbox mode, turn on Bash sandboxing, check that it works, and change which folders, hosts, and credentials sandboxed commands can reach.
+- [Bash sandboxing reference](sandbox-reference.md): Reference for Bash sandboxing: default access, what runs outside the sandbox, new hosts by permission mode, and sandbox settings files.
+- [Troubleshoot Bash sandboxing](sandbox-troubleshooting.md): Fix sandboxed commands that fail in Claude Code, including blocked hosts, git errors, and Bash sandboxing startup errors.
 
 #### Environments
 
@@ -317,6 +333,17 @@
 - [Test self-hosted environments end to end](self-hosted-environments-testing.md): Verify a self-hosted runner image from CI: dispatch a session with the CLI, read Claude's replies through a Stop hook, and script the full loop.
 - [Self-hosted environments reference](self-hosted-environments-reference.md): Reference for the self-hosted runner and orchestrator: CLI flags, environment variables, and Prometheus metrics.
 - [Verify session identity in self-hosted environments](self-hosted-environments-identity.md): Verify the CLAUDE_CODE_SESSION_ACCESS_TOKEN JWT so services on your network can trust requests from sessions in your self-hosted environment.
+
+##### Self-hosted Agent Proxy
+
+- [Self-hosted Agent Proxy](self-hosted-agent-proxy.md): Understand the self-hosted Agent Proxy for self-hosted sessions: how requests flow through it, where credentials come from, and its main limits.
+- [Set up the self-hosted Agent Proxy](self-hosted-agent-proxy-setup.md): Set up a self-hosted Agent Proxy on a Linux VM, place its key, and point your self-hosted runners at it.
+- [Deploy the self-hosted Agent Proxy to production](self-hosted-agent-proxy-deploy.md): Check how runners register through the self-hosted Agent Proxy, plan for open paths and GitHub limits, and run the proxy in a Kubernetes pod.
+- [Credentials for the self-hosted Agent Proxy](self-hosted-agent-proxy-credentials.md): Keep credential values on the self-hosted Agent Proxy's side with secret references, and give the proxy its own AWS or Google Cloud identity.
+- [Request hooks and redaction for the self-hosted Agent Proxy](self-hosted-agent-proxy-hooks.md): Write a request hook for the self-hosted Agent Proxy, redact header and query values in the proxy's checks, or strip headers from requests.
+- [What the self-hosted Agent Proxy sends to Anthropic](self-hosted-agent-proxy-data.md): See what a self-hosted Agent Proxy sends to Anthropic: request checks, API calls, and relayed GitHub traffic, and how to keep values out.
+- [Update and troubleshoot the self-hosted Agent Proxy](self-hosted-agent-proxy-troubleshooting.md): Update or roll back the self-hosted Agent Proxy, respond to a leaked key or exposed machine, and look up the errors the proxy shows.
+- [Self-hosted Agent Proxy reference](self-hosted-agent-proxy-reference.md): Reference for the self-hosted Agent Proxy: settings, files, service setup, ports, and network.
 
 #### Model and responses
 
@@ -344,7 +371,7 @@
 - [CLI reference](cli-reference.md): Reference for the Claude Code command-line interface, including commands and flags.
 - [Commands](commands.md): Reference for commands available in Claude Code, including built-in commands and bundled skills.
 - [Environment variables](env-vars.md): Reference for environment variables that control Claude Code behavior.
-- [Tools reference](tools-reference.md): Reference for the tools Claude Code can use, including permission requirements and per-tool behavior.
+- [Tools reference](tools-reference.md): Reference for the tools Claude Code can use, including permission rule formats and per-tool behavior.
 - [Interactive mode](interactive-mode.md): Reference for keyboard shortcuts, input modes, and interactive features in Claude Code sessions.
 - [Checkpointing](checkpointing.md): Track, rewind, and summarize Claude's edits and conversation to manage session state.
 - [Hooks reference](hooks.md): Reference for Claude Code hook events, configuration schema, JSON input/output formats, exit codes, async hooks, HTTP hooks, prompt hooks, and MCP tool hooks.
@@ -427,14 +454,14 @@
 
 ## Indexes
 
-- [French (220 pages)](https://code.claude.com/docs/_llms/fr.txt): Premiers pas, Développer avec Claude Code, Plugins, Administration, Configuration, Référence, SDK Agent, Ressources.
-- [German (220 pages)](https://code.claude.com/docs/_llms/de.txt): Erste Schritte, Mit Claude Code entwickeln, Plugins, Administration, Konfiguration, Referenz, Agent SDK, Ressourcen.
-- [Italian (220 pages)](https://code.claude.com/docs/_llms/it.txt): Per iniziare, Crea con Claude Code, Plugin, Amministrazione, Configurazione, Riferimento, Agent SDK, Risorse.
-- [Japanese (220 pages)](https://code.claude.com/docs/_llms/jp.txt): はじめに, Claude Code で構築, プラグイン, 管理, 設定, リファレンス, Agent SDK, リソース.
-- [Spanish (220 pages)](https://code.claude.com/docs/_llms/es.txt): Primeros pasos, Crea con Claude Code, Plugins, Administración, Configuración, Referencia, Agent SDK, Recursos.
-- [Korean (220 pages)](https://code.claude.com/docs/_llms/ko.txt): 시작하기, Claude Code로 만들기, 플러그인, 관리, 구성, 레퍼런스, Agent SDK, 리소스.
-- [Simplified Chinese (220 pages)](https://code.claude.com/docs/_llms/zh-cn.txt): 快速入门, 使用 Claude Code 构建, 插件, 管理, 配置, 参考, Agent SDK, 资源.
-- [Traditional Chinese (220 pages)](https://code.claude.com/docs/_llms/zh-tw.txt): 快速入門, 使用 Claude Code 打造, 外掛, 管理, 設定, 參考資料, Agent SDK, 資源.
-- [Russian (220 pages)](https://code.claude.com/docs/_llms/ru.txt): Начало работы, Разработка с Claude Code, Плагины, Администрирование, Конфигурация, Справочник, Agent SDK, Ресурсы.
-- [Indonesian (220 pages)](https://code.claude.com/docs/_llms/id.txt): Memulai, Membangun dengan Claude Code, Plugin, Administrasi, Konfigurasi, Referensi, Agent SDK, Sumber Daya.
-- [Brazilian Portuguese (220 pages)](https://code.claude.com/docs/_llms/pt-br.txt): Primeiros passos, Desenvolva com Claude Code, Plugins, Administração, Configuração, Referência, Agent SDK, Recursos.
+- [French (238 pages)](https://code.claude.com/docs/_llms/fr.txt): Premiers pas, Développer avec Claude Code, Plugins, Administration, Configuration, Référence, SDK Agent, Ressources.
+- [German (238 pages)](https://code.claude.com/docs/_llms/de.txt): Erste Schritte, Mit Claude Code entwickeln, Plugins, Administration, Konfiguration, Referenz, Agent SDK, Ressourcen.
+- [Italian (238 pages)](https://code.claude.com/docs/_llms/it.txt): Per iniziare, Crea con Claude Code, Plugin, Amministrazione, Configurazione, Riferimento, Agent SDK, Risorse.
+- [Japanese (238 pages)](https://code.claude.com/docs/_llms/jp.txt): はじめに, Claude Code で構築, プラグイン, 管理, 設定, リファレンス, Agent SDK, リソース.
+- [Spanish (238 pages)](https://code.claude.com/docs/_llms/es.txt): Primeros pasos, Crea con Claude Code, Plugins, Administración, Configuración, Referencia, Agent SDK, Recursos.
+- [Korean (238 pages)](https://code.claude.com/docs/_llms/ko.txt): 시작하기, Claude Code로 만들기, 플러그인, 관리, 구성, 레퍼런스, Agent SDK, 리소스.
+- [Simplified Chinese (238 pages)](https://code.claude.com/docs/_llms/zh-cn.txt): 快速入门, 使用 Claude Code 构建, 插件, 管理, 配置, 参考, Agent SDK, 资源.
+- [Traditional Chinese (238 pages)](https://code.claude.com/docs/_llms/zh-tw.txt): 快速入門, 使用 Claude Code 打造, 外掛, 管理, 設定, 參考資料, Agent SDK, 資源.
+- [Russian (238 pages)](https://code.claude.com/docs/_llms/ru.txt): Начало работы, Разработка с Claude Code, Плагины, Администрирование, Конфигурация, Справочник, Agent SDK, Ресурсы.
+- [Indonesian (238 pages)](https://code.claude.com/docs/_llms/id.txt): Memulai, Membangun dengan Claude Code, Plugin, Administrasi, Konfigurasi, Referensi, Agent SDK, Sumber Daya.
+- [Brazilian Portuguese (238 pages)](https://code.claude.com/docs/_llms/pt-br.txt): Primeiros passos, Desenvolva com Claude Code, Plugins, Administração, Configuração, Referência, Agent SDK, Recursos.

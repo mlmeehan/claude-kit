@@ -1,3 +1,11 @@
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+---
+
 > ## Documentation Index
 > Fetch the complete documentation index at: https://code.claude.com/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
@@ -6,17 +14,11 @@
 
 > Where Claude Code reads CLAUDE.md, settings.json, hooks, skills, commands, subagents, workflows, rules, and auto memory. Explore the .claude directory in your project and ~/.claude in your home directory.
 
-Claude Code reads instructions, settings, skills, subagents, and memory from your project directory and from `~/.claude` in your home directory. Commit project files to git to share them; files in `~/.claude` are personal configuration that applies across all your projects.
-
-On Windows, `~/.claude` resolves to `%USERPROFILE%\.claude`. If you set [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars), every `~/.claude` path on this page lives under that directory instead. The same applies to `.claude.json`, which otherwise sits at `~/.claude.json`.
-
-Most users only edit `CLAUDE.md` and `settings.json`. If your repository already has an `AGENTS.md` for other coding agents, Claude Code [can read that](https://code.claude.com/docs/en/memory.md#agents-md) in place of a `CLAUDE.md`. The rest of the directory is optional: add skills, rules, or subagents as you need them.
+`.claude` is a directory where you keep Claude Code configuration, such as instructions, settings, skills, and subagents.
 
 ## Explore the directory
 
-Click files in the tree to see what each one does, when it loads, and an example.
-
-Configuration files
+This file tree shows your project's `.claude` directory, the [`~/.claude` directory](#directory-locations) in your home directory, and related files next to them, such as `CLAUDE.md`. Click files in the tree to see what each one does, when it loads, and an example.
 
 **`CLAUDE.md`**
 
@@ -215,6 +217,15 @@ The explorer covers files you author and edit. A few related files live elsewher
 
 `~/.claude` also holds data Claude Code writes as you work: transcripts, prompt history, file snapshots, caches, and logs. See [application data](#application-data) below.
 
+## Directory locations
+
+A `.claude` directory applies to one project or to all your projects, depending on where you put it:
+
+* **In a project**: `.claude/` applies to [that project](https://code.claude.com/docs/en/settings.md#where-settings-live). If you use git, commit [most of its files](#file-reference) to share them.
+* **In your home directory**: `~/.claude` applies to all your projects on this machine. On Windows, the path is `%USERPROFILE%\.claude`.
+
+To have Claude Code use a different directory for your personal settings, session history, plugins, and `.claude.json` file, set the [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) environment variable.
+
 ## Choose the right file
 
 Different kinds of customization live in different files.
@@ -309,11 +320,13 @@ Claude Code deletes the files in the paths below once they're older than [`clean
 | `projects/<project>/<session>/subagents/` | [Subagent](https://code.claude.com/docs/en/sub-agents.md) transcripts in the same format as the session transcript, removed with the parent session transcript when it ages out |
 | `projects/<project>/<session>/tool-results/` | Large tool outputs spilled to separate files, and full-size copies of [images that MCP tools return](https://code.claude.com/docs/en/mcp.md#images-in-tool-results) |
 | `projects/<project>/<session>/mcp-tasks/` | What a resumed session needs to follow its running [MCP tasks](https://code.claude.com/docs/en/mcp.md#mcp-tasks-that-run-on-the-server) again, and the results of finished tasks that Claude hasn't read yet |
+| `projects/<project>.<hash>/connector-downloads/` | Files Claude [saved from a connector](https://support.claude.com/en/articles/18534325-send-files-to-connected-apps-and-save-files-from-them#h_4c5bd074f6) |
 | `file-history/<session>/` | Pre-edit snapshots of files Claude changed, used for [checkpoint restore](https://code.claude.com/docs/en/checkpointing.md). Holds snapshots for the 100 most recent checkpoints; snapshot files that no retained checkpoint references are deleted, except each file's first snapshot |
 | `plans/` | Plan files written during [plan mode](https://code.claude.com/docs/en/permission-modes.md#analyze-before-you-edit-with-plan-mode) |
 | `debug/` | Per-session debug logs, written while debug logging is on, such as when you start with [`--debug`](https://code.claude.com/docs/en/cli-reference#cli-flags) or run `/debug` |
+| `child-logs/` | Per-session logs from [`claude remote-control`](https://code.claude.com/docs/en/remote-control#start-a-remote-control-session). This directory stays in `~/.claude` if you set the [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars) variable. |
 | `paste-cache/` | Contents of large pastes |
-| `image-cache/<session>/` | Attached images saved by Claude Code v2.1.274 and earlier. Later versions save pasted and attached images outside `~/.claude`, in an `images/` directory for each session under the temp directory that [`CLAUDE_CODE_TMPDIR`](https://code.claude.com/docs/en/env-vars) controls. The sweep removes other sessions' leftover directories here, whatever their age. |
+| `image-cache/<session>/` | Attached images saved by Claude Code v2.1.274 and earlier. Later versions save pasted and attached images in a per-session `images/` directory under the temp directory that [`CLAUDE_CODE_TMPDIR`](https://code.claude.com/docs/en/env-vars) controls. The sweep removes other sessions' leftover directories in `image-cache/` without waiting for the `cleanupPeriodDays` cutoff. |
 | `uploads/<session>/` | Files you attach from the web or mobile app, and photos you attach from the mobile app, when messaging a [Remote Control](https://code.claude.com/docs/en/remote-control.md) session. An attachment to a [cloud session](https://code.claude.com/docs/en/claude-code-on-the-web.md) is saved in that session's own cloud environment instead, not on your machine. |
 | `dev-mods/<session>/` | [Mods that Claude wrote](https://code.claude.com/docs/en/plugins/mods/create.md#ask-claude-for-a-mod) during the session |
 | `session-env/` | Per-session environment metadata |
@@ -321,7 +334,7 @@ Claude Code deletes the files in the paths below once they're older than [`clean
 | `shell-snapshots/` | Aliases, functions, and shell options applied by the [Bash tool](https://code.claude.com/docs/en/tools-reference.md#bash-tool-behavior) to each command. Removed on clean exit. The sweep clears any left after a crash. |
 | `backups/` | Earlier versions of `~/.claude.json`, copied when Claude Code rewrites the file. Claude Code keeps the five newest copies, plus a copy of any version it couldn't parse. Past the age cutoff, the last copy that holds your configuration is deleted too. If the current file parses, holds your configuration, and is under 8 MiB, you're left with a new copy of it. |
 | `feedback-bundles/` | Redacted transcript archives written by `/feedback` on third-party providers or when no Anthropic credentials are configured, for sending to your Anthropic account team |
-| `feedback/drafts/` | Queued [Claude-drafted feedback](https://code.claude.com/docs/en/tools-reference.md#sendfeedback-tool-behavior) awaiting your review in `/feedback`. Swept after `cleanupPeriodDays` or 30 days, whichever is shorter. When the queue is at its 10-draft limit, Claude Code deletes the oldest draft to make room. |
+| `feedback/drafts/` | Unsent drafts from [Claude-drafted feedback](https://code.claude.com/docs/en/tools-reference.md#sendfeedback-tool-behavior), which was removed. Swept after `cleanupPeriodDays` or 30 days, whichever is shorter. |
 | `usage-data/` | `report.html` and timestamped report copies written by [`/insights`](https://code.claude.com/docs/en/costs#analyze-your-usage-patterns), plus cached per-session analysis data used to build them |
 | `skills/.trash/`, `plugins/.trash/` | [Skills](https://code.claude.com/docs/en/skills.md#how-synced-skills-behave) and [plugins](https://code.claude.com/docs/en/plugins/loading.md#synced-plugins) that the claude.ai sync removed, such as after you turn one off on claude.ai or stop syncing. Recover them here. Claude Code can delete a folder before the age cutoff when it's over 7 days old and has three newer copies, or when `.trash/` holds over 1,024 folders |
 | `plugins/installed_plugins.set-aside.<date>.<hash>.json`, `plugins/installed_plugins.unreadable.<date>.<hash>.kept` | Dated copies Claude Code makes before rewriting [`installed_plugins.json`](https://code.claude.com/docs/en/plugins/loading#find-plugins-on-disk): install records it dropped, and the contents of a file it couldn't read. |
@@ -331,7 +344,7 @@ Claude Code deletes the files in the paths below once they're older than [`clean
 
 Session files in `sessions/`, auto memory, and Claude Desktop and Cowork transcripts each follow their own retention rule:
 
-* **`sessions/`**: holds one small file per running session, used to detect concurrent sessions and crashes. It isn't part of the age-based sweep: Claude Code removes each file when its session exits and clears crash leftovers on the next launch.
+* **`sessions/`**: contains one small file per running session, used to detect concurrent sessions and crashes. Claude Code removes each file when its session exits and can clear crash leftovers when a later session starts.
 * **`seed-admin/`**: scratch git directories Claude Code makes while packaging your repository for an [ultrareview](https://code.claude.com/docs/en/ultrareview.md) or a [cloud session upload](https://code.claude.com/docs/en/claude-code-on-the-web.md#send-local-repositories-without-github). When an upload ends, or in a later session if it was interrupted, Claude Code removes that upload's directory and leaves `seed-admin/` in place.
 * **Auto memory**: the sweep doesn't delete the memory files in a project's [auto memory](https://code.claude.com/docs/en/memory.md#auto-memory) directory, `projects/<project>/memory/`. Claude Code removes that directory only if it has been empty for the whole retention period. Before v2.1.228, the sweep treated folders inside the memory directory as session data and could delete old files beneath it.
 * **Claude Desktop and Cowork transcripts**: Claude Code keeps the transcript of a session you started or most recently continued in Claude Desktop or Cowork at any age. To give these transcripts an age limit, set [`desktopSessionCleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#desktopsessioncleanupperioddays). Requires Claude Code v2.1.248 or later; earlier versions delete them after `cleanupPeriodDays`.
@@ -354,15 +367,15 @@ To check that the machines in your organization run the sweep with the retention
 
 The scratchpad is a per-session directory that Claude Code gives Claude for temporary files: intermediate results, helper scripts, and drafts that don't belong in your project. When Claude says it saved something "to the scratchpad", the file is there. Claude uses it instead of `/tmp`, and can create, edit, and read files in it without a permission prompt.
 
-The scratchpad lives under Claude Code's temp directory rather than `~/.claude`. These are the paths on each platform:
+To get the scratchpad's exact path, ask Claude. Claude Code creates the scratchpad inside its temp directory. These are the temp directory's paths on each platform:
 
-* **macOS**: `/private/tmp/claude-<uid>/<project>/<session-id>/scratchpad/`
-* **Linux**: `/tmp/claude-<uid>/<project>/<session-id>/scratchpad/`, or the same shape under `$TMPDIR` when your system sets one
-* **Windows**: `%TEMP%\claude\<project>\<session-id>\scratchpad\`
+* **macOS**: `/private/tmp/claude-<uid>/`
+* **Linux**: `/tmp/claude-<uid>/`, or `$TMPDIR/claude-<uid>/` when `$TMPDIR` is set
+* **Windows**: `%TEMP%\claude\`
 
-`<project>` is your working directory path with every character other than letters and digits replaced by `-`, such as `-Users-you-my-project`. On Windows, `<project>` is a 16-character hash of that string, such as `73295dabccd14c56`. In a Desktop app session, it can be the string itself. To get the exact path, ask Claude. If you set [`CLAUDE_CODE_TMPDIR`](https://code.claude.com/docs/en/env-vars), the tree moves under that directory instead. Hooks receive the current session's path as [`scratchpad_dir`](https://code.claude.com/docs/en/hooks#common-input-fields).
+To move the temp directory, set the [`CLAUDE_CODE_TMPDIR`](https://code.claude.com/docs/en/env-vars) environment variable. Hooks receive the current session's scratchpad path in the [`scratchpad_dir`](https://code.claude.com/docs/en/hooks#common-input-fields) field.
 
-Scratchpad files last as long as the session's transcript: the [retention sweep](#cleaned-up-automatically) deletes the directory when it deletes the transcript, and [`claude purge`](#clear-local-data) doesn't touch the temp directory. Because the directory sits under the system temp location, your operating system can also clear it, such as on restart. To keep something Claude wrote there, ask Claude to move it into your project.
+Scratchpad files last as long as the session's transcript: the [retention sweep](#cleaned-up-automatically) deletes the scratchpad when it deletes the transcript, and [`claude purge`](#clear-local-data) doesn't touch the temp directory. Because the scratchpad sits under the system temp location, your operating system can also clear it, such as on restart. To keep something Claude wrote there, ask Claude to move it into your project.
 
 A session has a scratchpad only when all of these hold:
 
@@ -409,7 +422,7 @@ Run `claude purge` to delete the state Claude Code holds for one project. It del
 * Matching prompt lines in `history.jsonl`
 * The project's entry in `~/.claude.json`
 
-Images you pasted or attached in the project's sessions and each session's [scratchpad](#session-scratchpad-directory) are stored under Claude Code's temp directory rather than `~/.claude`, so the purge doesn't remove them. The [retention sweep](#cleaned-up-automatically) still deletes the images once they're older than `cleanupPeriodDays`; a purged session's scratchpad stays until you delete it or your operating system clears the temp directory.
+Images you pasted or attached in the project's sessions and each session's [scratchpad](#session-scratchpad-directory) are in Claude Code's [temp directory](#session-scratchpad-directory), so the purge doesn't remove them. The [retention sweep](#cleaned-up-automatically) deletes the images once they're older than `cleanupPeriodDays`.
 
 The command prints the full deletion plan and asks for confirmation before removing anything.
 
@@ -446,7 +459,7 @@ Delete with a single confirmation prompt:
 claude purge ~/work/my-repo
 ```
 
-The command prints the same plan, then asks `Delete 3 item(s) for /home/user/work/my-repo? This cannot be undone. [y/N]` and deletes only if you answer `y`.
+The command prints the same plan, then asks `Delete 3 item(s) for /home/user/work/my-repo from this computer? This can't be undone. [y/N]` and deletes only if you answer `y`.
 
 Omit the path to pick a project from an interactive list.
 
@@ -482,11 +495,18 @@ You can also delete any of the application-data paths above yourself, apart from
 | `~/.claude/tasks/` | Your [task lists](https://code.claude.com/docs/en/interactive-mode.md#task-list), including any still in use |
 | `~/.claude/skills/.trash/`, `~/.claude/plugins/.trash/` | The chance to recover [synced skills](https://code.claude.com/docs/en/skills.md#how-synced-skills-behave) and [synced plugins](https://code.claude.com/docs/en/plugins/loading.md#synced-plugins) that Claude Code removed |
 | `~/.claude/plugins/installed_plugins.set-aside.<date>.<hash>.json`, `~/.claude/plugins/installed_plugins.unreadable.<date>.<hash>.kept` | The copies of plugin install records that Claude Code dropped or couldn't read. Nothing reads them back |
-| `~/.claude/debug/`, `~/.claude/plans/`, `~/.claude/session-env/`, `~/.claude/shell-snapshots/` | Nothing user-facing |
+| `~/.claude/session-env/` | The environment variables that hooks saved for each session through [`CLAUDE_ENV_FILE`](https://code.claude.com/docs/en/hooks#persist-environment-variables) |
+| `~/.claude/debug/`, `~/.claude/plans/`, `~/.claude/shell-snapshots/` | Nothing user-facing |
 | `~/.claude/backups/` | The earlier copies you can [restore `~/.claude.json` from](https://code.claude.com/docs/en/errors#configuration-error-in-claude-json) |
 | `~/.claude/todos/`, `~/.claude/statsig/`, `~/.claude/logs/`, `~/.claude/image-cache/` | Nothing. Legacy directories not written by current versions. |
 
 Don't delete `~/.claude.json`, `~/.claude/settings.json`, or `~/.claude/plugins/`: those hold your account details, preferences, and installed plugins.
+
+#### Finish a failed `claude purge`
+
+If `claude purge` prints `Couldn't delete`, fix the cause or follow the instructions shown for each listed item. Then run the same command again, adding the project's path if you picked the project from the interactive list.
+
+If the failed purge ran on a version before v2.1.339, also manually delete any paths in its `Couldn't delete` list that are inside `~/.claude/projects/`, `~/.claude/tasks/`, `~/.claude/debug/`, or `~/.claude/file-history/`.
 
 ## Related resources
 

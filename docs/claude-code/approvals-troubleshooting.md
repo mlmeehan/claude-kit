@@ -1,3 +1,11 @@
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+---
+
 > ## Documentation Index
 > Fetch the complete documentation index at: https://code.claude.com/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
@@ -33,11 +41,11 @@ The following table gives the next step for comments Claude posts on your pull r
 | Comment says | What to do |
 | :- | :- |
 | Approvals "did not run on this change" | Do what the comment says. One cause is a pull request that moves a file into or out of the paths that the policy's rules cover. Make that move in two pull requests, one that adds the file under its new name and one that removes the old one |
-| "More than one Claude organization is connected to this GitHub account" | Ask an Owner of the Claude organization that should run Approvals to click **Connect** next to the repository's GitHub organization on [**Organization settings > Claude Ship**](https://claude.ai/admin-settings/claude-ship). Then push a commit |
+| "More than one Claude organization is connected to this GitHub account" | Ask an Owner or [Claude Ship admin](https://code.claude.com/docs/en/claude-ship.md#delegate-claude-ship-administration) of the Claude organization that should run Approvals to click **Connect** next to the repository's GitHub organization on [**Organization settings > Claude Ship**](https://claude.ai/admin-settings/claude-ship). Then push a commit |
 
-### Ask an Owner to check your Claude organization
+### Ask an Owner or Claude Ship admin to check your Claude organization
 
-Ask an Owner to check each of these for your Claude organization:
+Ask an Owner or Claude Ship admin to check each of these for your Claude organization:
 
 | What to check | Where |
 | :- | :- |
@@ -53,15 +61,17 @@ Ask an owner of the repository's GitHub organization or enterprise whether it re
 
 ## Approvals doesn't pass after you resolve a review thread
 
-Check whether your policy's [`findings`](https://code.claude.com/docs/en/approvals-policy#findings) list names you.
+If the **Claude Approvals** check doesn't pass after you resolve a review thread, check whether your policy's [`findings`](https://code.claude.com/docs/en/approvals-policy#findings) list names you. To close the finding, push a fix, or ask someone on the list to resolve the thread.
 
-If your resolve doesn't count, push a fix, or ask someone on the list to resolve the thread.
+To add or change the list, edit the [`findings` key](https://code.claude.com/docs/en/approvals-policy#findings) and merge the change. Five minutes after the merge, reopen the thread if it's still resolved, and have someone on the list resolve it. If the check still doesn't pass, push a fix.
 
 ## Approvals passed and GitHub still blocks merging
 
 Read the rule that GitHub's merge box names. If it asks for a review, GitHub's branch rules require one that the policy doesn't, so have someone other than the author approve in a GitHub review. For what GitHub counts, see [Required reviews and CODEOWNERS](https://code.claude.com/docs/en/approvals-github-rules.md#required-reviews-and-codeowners).
 
 ## Fix a policy file that Approvals refuses
+
+If the **Claude Approvals** check's summary names your organization's policy file, fix that file in the [config repository](https://code.claude.com/docs/en/approvals-policy.md#organization-policy).
 
 This table lists **Claude Approvals** check titles for a refused policy file, and which copy to fix:
 
