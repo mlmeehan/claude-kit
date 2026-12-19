@@ -155,7 +155,7 @@ To keep the rounds from before, run `batch-tally --import` once from the project
 | Panels | What they need |
 | --- | --- |
 | Rounds, round time by what it waited on, the machine's merge time, issues, build parallelism, review passes, findings | The round's own record (`batch_run`), sent when `batch-next` runs after it. |
-| By workflow version | The same. Rounds sent before the plugin said which version ran are one group with no name. |
+| By workflow version | The same. Rounds sent before the plugin said which version ran are one group, "not recorded". |
 | Tokens by model and by role | `batch_usage`. The box at the top picks the kind of token. |
 | The owner's merge time; escalations by kind and topic | `batch_escalation`, sent once each has ended: one still open isn't there. |
 | Cost per round | Claude Code's own telemetry (its logs, with `OTEL_LOGS_EXPORTER`) in the same Loki, and the plugin's `batch_step` records. If your sessions set `OTEL_SERVICE_NAME`, put that in the box. |

@@ -290,7 +290,7 @@
       "type": "loki",
       "uid": "${source}"
      },
-     "expr": "count by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | unwrap seconds [$__range])))",
+     "expr": "count by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap seconds [$__range])))",
      "queryType": "instant",
      "format": "table",
      "instant": true
@@ -301,7 +301,7 @@
       "type": "loki",
       "uid": "${source}"
      },
-     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | unwrap seconds [$__range])))",
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap seconds [$__range])))",
      "queryType": "instant",
      "format": "table",
      "instant": true
@@ -312,7 +312,7 @@
       "type": "loki",
       "uid": "${source}"
      },
-     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | unwrap merged [$__range])))",
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap merged [$__range])))",
      "queryType": "instant",
      "format": "table",
      "instant": true
@@ -323,7 +323,7 @@
       "type": "loki",
       "uid": "${source}"
      },
-     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | unwrap builds_average [$__range])))",
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap builds_average [$__range])))",
      "queryType": "instant",
      "format": "table",
      "instant": true
@@ -334,7 +334,7 @@
       "type": "loki",
       "uid": "${source}"
      },
-     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | unwrap passes [$__range])))",
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap passes [$__range])))",
      "queryType": "instant",
      "format": "table",
      "instant": true
@@ -345,7 +345,7 @@
       "type": "loki",
       "uid": "${source}"
      },
-     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | unwrap tokens_output_tokens [$__range])))",
+     "expr": "avg by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_run\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap tokens_output_tokens [$__range])))",
      "queryType": "instant",
      "format": "table",
      "instant": true
@@ -1432,7 +1432,7 @@
       "type": "loki",
       "uid": "${source}"
      },
-     "expr": "sort_desc(sum by (workflow, role) (max by (project, batch, workflow, role, model) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_usage\" | project=~\"$project\" | workflow=~\"$workflow\" | unwrap $tokens [$__range]))) / on (workflow) group_left () count by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_usage\" | project=~\"$project\" | workflow=~\"$workflow\" | unwrap $tokens [$__range]))))",
+     "expr": "sort_desc(sum by (workflow, role) (max by (project, batch, workflow, role, model) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_usage\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap $tokens [$__range]))) / on (workflow) group_left () count by (workflow) (max by (project, batch, workflow) (max_over_time({service_name=\"batch-telemetry\"} | event=\"batch_usage\" | project=~\"$project\" | workflow=~\"$workflow\" | label_format workflow=`{{ if .workflow }}{{ .workflow }}{{ else }}not recorded{{ end }}` | unwrap $tokens [$__range]))))",
      "queryType": "instant",
      "format": "table",
      "instant": true
