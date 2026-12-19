@@ -351,6 +351,9 @@ ask 20 t B5 '[{"id":"P1","question":"Which one?","options":["a","b"],"recommende
 post answer '{"issue":20,"id":"P1","answer":"b. but later","pick":1}' >/dev/null
 post answer '{"issue":20,"id":"P2","answer":"y","pick":1}' >/dev/null
 check "asked again keeps its place in the log, and one no longer asked is withdrawn" test "$(events 20)" = "asked asked asked withdrawn asked-again asked-again answered:recommended+ answered:option"
+printf '%s' '{"title":"t","batch":"B5","keep":true,"questions":[{"id":"review-0-r1","question":"Kept?"}]}' | panel ask --issue 10
+printf '%s' '{"title":"t","batch":"B5","keep":true,"questions":[{"id":"review-1-r1","question":"Too?"}]}' | panel ask --issue 10
+check "a review's question leaves those open there as they are" test "$(events 10)" = "asked asked"
 check "  from when it was first asked" test "$(jq -rs '[.[] | select(.issue == 20)][0].at' "$log")" = "$at"
 ask 21 t B '[{"id":"T","kind":"task","question":"Buy it"},{"id":"W","question":"How?","recommendation":"Slowly"},{"id":"V","question":"When?","options":["soon","late"],"recommendation":"In the spring"}]'
 post skip '{"issue":21,"skip":true}' >/dev/null; post skip '{"issue":21,"skip":true}' >/dev/null; post skip '{"issue":21,"skip":false}' >/dev/null
@@ -374,6 +377,10 @@ post pause '{"paused":true}' >/dev/null
 check "a run can be paused" is "d['paused']" "True"
 panel answered --issues 7
 check "nor is any while the run is paused" grep -qx '{"answered": \[\]}' "$tmp/out"
+waited=$(date +%s)
+BATCH_ANSWER_WAIT_S=2 panel answered --wait --issues 7
+check "a wait with no answer ends at its limit, naming none" grep -qx '{"answered": \[\]}' "$tmp/out"
+check "  and not before" test $(($(date +%s) - waited)) -ge 1
 
 # --- what was settled without the owner: listed from the kept rounds' files, and marked there, never a question
 hist=$tmp/state/history/escalations
