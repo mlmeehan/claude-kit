@@ -128,7 +128,7 @@ A page at `http://127.0.0.1:<BATCH_PANEL_PORT>` (8790 unless the settings name a
 
 ## Command
 
-Every step that is only a command runs as `batch:batch-command`. The prompt gives the command whole, after the board's tag and nothing else; the script built it and reads what it prints. The relay reads no runbook: these rules are its agent definition's (`agents/batch-command.md`), and this section is the owner's copy of them, kept the same.
+Every step that is only a command runs as `batch:batch-command`. The prompt gives the command whole, after the board's tag, and for some a line on how to read it or what it does; the script built it and reads what it prints. The `batch-land` steps that land nothing (`--owner`, `--passed`, `--hold`) say so there, since the owner's own words in the session can reach the relay, and "land nothing" is no reason to refuse them. The relay reads no runbook: these rules are its agent definition's (`agents/batch-command.md`), and this section is the owner's copy of them, kept the same.
 
 - Run exactly that one command, its arguments unchanged, as one Bash call. Add nothing to it: no `; echo $?`, no `2>&1`, no pipe, redirection or second command. The Bash tool reports the exit code, and the guard refuses anything else.
 - When the prompt names a Bash timeout (a command that waits: `batch-capacity --wait`, `batch-branch setup`, `batch-branch remove --merged`, `batch-gate --into`, `batch-ci --wait`, `batch-land`), run it in the foreground with that timeout.

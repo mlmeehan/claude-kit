@@ -428,10 +428,10 @@ function fakes(o) {
     }
     // batch-land --hold after a land (holdJson): o.holdSays what the hold finds, o.draftFails that it can't hold the PR,
     // o.holdAnswer the step's answer as it is.
-    if (l === 'pr hold') return holdJson(+/\nbatch-land --hold (\d+)$/.exec(prompt)[1], '', o.holdSays)
+    if (l === 'pr hold') return holdJson(+/\nbatch-land --hold (\d+)$/m.exec(prompt)[1], '', o.holdSays)
     if (l === 'draft') {
       if (o.holdAnswer !== undefined) return o.holdAnswer
-      const [, pr, sha] = /\nbatch-land --hold (\d+) ([0-9a-f]{40})$/.exec(prompt) || []
+      const [, pr, sha] = /\nbatch-land --hold (\d+) ([0-9a-f]{40})$/m.exec(prompt) || []
       return holdJson(+pr, sha, o.draftFails ? (o.draftFails === 'unread' ? 'unread' : 'unheld') : o.holdSays)
     }
     // A number or a cause is batch-land's line for it, as its header gives it; L(x, over) the same with fields changed;
@@ -612,6 +612,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ ownerCheck: { exit: 0, out: '.github/x.yml' } }, { land: false }))
   check("an owner check that exits 0 yet prints files is unchecked: a draft, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land') && !calls.includes('passed'))
   ;({ r, calls, prompts } = await run({ ownerCheck: { exit: 0, out: '  \n' } }, { land: false }))
+  check("the owner check and the label say they land nothing, so an owner's \"land nothing\" doesn't stop them", ['owner check', 'passed'].every((l) => /\nIt lands and merges nothing: /.test(prompts[l])))
   check('one that prints only blank space is none', r.outcome === 'clean' && r.passed && /When it prints nothing, out is the empty string/.test(prompts['owner check']))
   ;({ r, calls } = await run({ ownerCheck: { exit: 9, out: "land: BATCH_OWNER_PATHS isn't a pattern grep -E accepts" } }, { land: false }))
   check("an owner check that can't check (a bad pattern) is tried again, then waits as unchecked: a draft, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && count2(calls, 'owner check') === 2 && !calls.includes('passed'))
@@ -942,7 +943,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
 
   // A PR left marked batch-landing (a land that never finished) is held before the run claims anything.
   ;({ r, calls, prompts } = await run({ landing: [42, 43] }))
-  check('each PR left marked batch-landing is held, after the settings and before the claim', calls.indexOf('hold 42') > calls.indexOf('settings') && calls.indexOf('hold 43') < calls.indexOf('batch id') && /\nbatch-land --hold 42$/.test(prompts['hold 42']) && r.outcome === 'merged')
+  check('each PR left marked batch-landing is held, after the settings and before the claim', calls.indexOf('hold 42') > calls.indexOf('settings') && calls.indexOf('hold 43') < calls.indexOf('batch id') && /\nbatch-land --hold 42$/m.test(prompts['hold 42']) && r.outcome === 'merged')
   ;({ r, calls } = await run({ landing: [42], deaths: { 'hold 42': 2 } }))
   check("one that can't be held is logged, and the run goes on", count2(calls, 'hold 42') === 2 && r.outcome === 'merged')
   ;({ r, calls, logs } = await run({ landingUnread: true }))
@@ -1063,7 +1064,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // read after the hold: its state, head and base. No other step reads it.
   ;({ r, calls, prompts } = await run({ landAlways: { exit: 3, out: 'it timed out, I think' }, holdSays: 'MERGED' }))
   check('a Land answer with no JSON is a dead step: held, and the hold, finding it merged at the reviewed head, a merge, named', r.outcome === 'merged' && r.reasons.length === 0 && r.cleanup === 'the PR merged, but the Land step said the step died' && calls.includes('parents') && count2(calls, 'draft') === 1 && calls.indexOf('draft') > calls.indexOf('land') && !calls.includes('landed check'))
-  check('the hold names the reviewed head, and its JSON is read', prompts.draft.endsWith(`\nbatch-land --hold 9 ${H(1)}`) && /the last line it printed/.test(prompts.draft))
+  check('the hold names the reviewed head, and its JSON is read', prompts.draft.includes(`\nbatch-land --hold 9 ${H(1)}\n`) && /the last line it printed/.test(prompts.draft) && /\nIt lands and merges nothing: /.test(prompts.draft))
   check('a merge at the reviewed head is reported clean, the dead step in the reasons', commentOf(prompts.round).includes(`merged, clean at ${H(1)}`) && /the Land step said the step died/.test(commentOf(prompts.round)))
   ;({ r, prompts } = await run({ deaths: { land: 1 }, holdSays: 'MERGED' }))
   check('so is a Land step that died after the merge', r.outcome === 'merged')

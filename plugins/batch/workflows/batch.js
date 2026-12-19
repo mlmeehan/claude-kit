@@ -302,12 +302,14 @@ ${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: p
 }
 // holdPr: batch-land --hold PR pr (sha: the reviewed head, or ''), as holdWord takes it. An answer that holds nothing
 // (not held, and neither merged nor closed) is asked once more, like a step that died; the last word given stands, so
-// the script still learns an open PR it couldn't hold is open. null: no word at all.
+// the script still learns an open PR it couldn't hold is open. null: no word at all. Its note, like the owner check's
+// and the label's, says it lands nothing: an owner's "land nothing" reaches the relay, which read batch-land as a land
+// and refused to run it.
 const holdPr = async (label, ph, pr, sha) => {
   let last = null
   const once = async () => {
     const v = await command(label, ph, `batch-land --hold ${pr}${sha ? ` ${sha}` : ''}`,
-      { json: HOLD, exits: [0, 1], retry: false, check: (x, r) => !!holdWord(x, pr, sha, r.exit) })
+      { json: HOLD, exits: [0, 1], retry: false, note: 'It lands and merges nothing: it turns the PR back into a draft, with auto-merge off.', check: (x, r) => !!holdWord(x, pr, sha, r.exit) })
     if (v) last = v
     return v && (v.held || v.state === 'MERGED' || v.state === 'CLOSED') ? v : null
   }
@@ -1070,7 +1072,8 @@ const waits = () => [...reasons, ...yours]
 // ready itself, auto-merge off, for a project whose owner merges ready PRs.
 let passed = false, landTried = false
 const markPassed = async () => {
-  const r = await command('passed', 'Ship', `batch-land --passed ${ship.pr}`)
+  const r = await command('passed', 'Ship', `batch-land --passed ${ship.pr}`,
+    { note: 'It lands and merges nothing: it labels the PR as waiting on the owner, with auto-merge off.' })
   passed = !!r && passedWord(r.out, ship.pr)
   if (!passed) reasons.push("the PR passed, but couldn't be labeled as passed: look at it before merging")
 }
@@ -1079,7 +1082,7 @@ const markPassed = async () => {
 const OWNED = "touches the owner's list: "
 const ownerCheck = async () => {
   const o = await command('owner check', 'Ship', `batch-land --owner ${ship.pr}`,
-    { exits: [0, 5], all: true, note: 'Change nothing. When it prints nothing, out is the empty string.' })
+    { exits: [0, 5], all: true, note: 'It lands and merges nothing: it only lists the PR\'s files that need the owner\'s review. When it prints nothing, out is the empty string.' })
   if (!o || (o.exit === 0 && o.out.trim())) reasons.push(`the PR's files couldn't be checked against the owner's paths (batch-land --owner ${ship.pr}): look at them before merging`)
   else if (o.exit === 5) { yours.push(OWNED + o.out.trim().split('\n').map((x) => x.trim()).filter(Boolean).join(' ')); measured.held.push('owner-paths') }
 }
