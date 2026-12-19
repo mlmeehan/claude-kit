@@ -1,3 +1,11 @@
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+---
+
 > ## Documentation Index
 > Fetch the complete documentation index at: https://code.claude.com/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
@@ -49,7 +57,7 @@ rules:
     verdict: { claude: comments, seats: 2 }
     override:
       - { if: "claude/code_review = pass", verdict: { claude: approves, seats: 1 } }
-  - purpose: "A change to the review rules takes two people."
+  - purpose: "A change in a .claude folder takes two people."
     paths: ["**/.claude/**"]
     nested: inherit
     verdict: { claude: comments, seats: 2 }
@@ -61,7 +69,7 @@ This policy can start a billed Code Review at each push, and observe mode is bil
 
 Use this starter policy to ask for two people on each change. Once you enforce it, a pull request usually needs one person besides the author, and Claude only comments.
 
-In this policy, both rules ask for two people. The first rule lists `claude/code_review` under [`advisory`](https://code.claude.com/docs/en/approvals-policy#advisory), so reviews follow your Code Review settings:
+In this policy, the first rule lists `claude/code_review` under [`advisory`](https://code.claude.com/docs/en/approvals-policy#advisory), so pull requests can get a [billed Code Review](#what-approvals-costs):
 
 ```yaml theme={null}
 # .claude/approvals.yml
@@ -72,7 +80,7 @@ rules:
     paths: ["**"]
     verdict: { claude: comments, seats: 2 }
     advisory: [claude/code_review]
-  - purpose: "A change to the review rules takes two people."
+  - purpose: "A change in a .claude folder takes two people."
     paths: ["**/.claude/**"]
     nested: inherit
     verdict: { claude: comments, seats: 2 }
@@ -127,6 +135,8 @@ Five minutes after the merge, comment `@claude approvals rerun` on each one whos
 
 **3. Require Claude Approvals in GitHub**
 
+Require the check only in a repository whose default branch has a [root policy file](https://code.claude.com/docs/en/approvals-policy.md#where-to-put-a-policy-file), or that a rule in your [organization policy](https://code.claude.com/docs/en/approvals-policy.md#organization-policy) matches. In other repositories, a required check can block merges.
+
 For the default branch and each branch you listed, [require status checks to pass](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging) and add **Claude Approvals**. As its source, select the Claude app that reported it.
 
 **4. Confirm that Approvals blocks a merge**
@@ -141,11 +151,16 @@ Set the required check's source to the Claude app. If you allow **any source**, 
 
 ## Control what Approvals spends
 
-Approvals bills your organization's usage credits for the model runs that a policy starts, and observe mode is billed. Billing can start, and [continues, while usage credits are turned off](https://code.claude.com/docs/en/claude-ship.md#how-each-claude-ship-agent-is-billed). To keep any policy file from starting billing, an Owner can [turn off Approvals](#turn-off-approvals) for the whole organization.
+Approvals bills your organization's usage credits for the model runs that a policy starts, and observe mode is billed. Billing can start, and [continues, while usage credits are turned off](https://code.claude.com/docs/en/claude-ship.md#how-each-claude-ship-agent-is-billed). To keep any policy file from starting billing, an Owner or [Claude Ship admin](https://code.claude.com/docs/en/claude-ship.md#delegate-claude-ship-administration) can [turn off Approvals](#turn-off-approvals) for the whole organization.
+
+You can stop the billed runs that a policy starts in the following ways:
+
+* **Remove the classifiers**: take `claude/code_review` and any other [classifiers](https://code.claude.com/docs/en/approvals-classifiers.md) out of your policy files. That can change who has to approve, and normally also [stops automatic Code Reviews](https://code.claude.com/docs/en/approvals.md#keep-automatic-code-reviews).
+* **Delete the policy files or turn off Approvals**: follow the order in [Turn off Approvals](#turn-off-approvals), for a repository or your organization. Code Review then runs by [its own settings](https://code.claude.com/docs/en/code-review-setup.md#set-when-reviews-run), and those reviews are billed.
 
 ### What Approvals costs
 
-A policy with `claude/code_review` in an `if` condition can start a [billed Code Review](https://code.claude.com/docs/en/code-review-costs.md) when a pull request opens and at each push. To stop those reviews, move it from the conditions to `advisory`. When `claude/code_review` is only under `advisory`, with no [`level`](https://code.claude.com/docs/en/approvals-classifiers#read-a-classifier’s-answer-from-a-rule), reviews follow your Code Review settings.
+If you name `claude/code_review` in an `if` condition or under [`advisory`](https://code.claude.com/docs/en/approvals-policy#advisory), you can be [billed for a Code Review](https://code.claude.com/docs/en/code-review-costs.md) when a pull request opens and at each push.
 
 A rule can also read other [classifiers](https://code.claude.com/docs/en/approvals-classifiers.md). For `claude/diff` and custom classifiers, each [run that calls a model](https://code.claude.com/docs/en/approvals-classifiers.md#what-a-classifier-run-costs) is billed. To limit each run of a custom classifier, set its [`budget`](https://code.claude.com/docs/en/approvals-classifiers#budget) key.
 
@@ -181,7 +196,7 @@ Follow this order:
 3. **Turn Approvals off**: [choose how](#ways-to-turn-off-approvals), by the scope that you want.
 4. **Dismiss Claude's reviews**: on open pull requests that Claude approved, dismiss that review in GitHub.
 
-To keep Approvals on and stop the check from blocking, first stop requiring it on branches other than the default branch. Then put `mode: observe` in every policy file. The check then [normally stops blocking](https://code.claude.com/docs/en/approvals-pull-requests.md#approvals-in-observe-mode), and classifiers still run and bill.
+To keep Approvals on and stop the check from blocking, first stop requiring it on branches other than the default branch. Then put `mode: observe` in every policy file in the repository. If you have an [organization policy](https://code.claude.com/docs/en/approvals-policy.md#organization-policy), exclude the repository from it: in the policy's config repository, add `"!org:<repository>/**"` to the `paths` of every organization rule. The check then [normally stops blocking](https://code.claude.com/docs/en/approvals-pull-requests.md#approvals-in-observe-mode), and classifiers still run and bill.
 
 ### Ways to turn off Approvals
 
@@ -189,9 +204,9 @@ The following table shows how to turn off Approvals for a repository or an organ
 
 | Scope | How to turn off Approvals |
 | :- | :- |
-| One repository, without an Owner | Delete every policy file from the default branch |
-| A GitHub organization, or a repository whose **Edit** dialog shows **Claude Approvals** | With an [Owner role](https://code.claude.com/docs/en/server-managed-settings.md#access-control), go to [**Organization settings > Claude Ship**](https://claude.ai/admin-settings/claude-ship), click **Edit** on its row, and turn off **Claude Approvals** |
-| The whole Claude organization | With an Owner role, go to [**Organization settings > Claude Ship**](https://claude.ai/admin-settings/claude-ship) and click **Block globally** in the **Approve** row. To turn it back on, click **Allow policy files** in the same row |
+| One repository, without an Owner or Claude Ship admin | Delete every policy file from the default branch. If you have an [organization policy](https://code.claude.com/docs/en/approvals-policy.md#organization-policy), also add `"!org:<repository>/**"` to the `paths` of each of its rules, in its config repository |
+| A GitHub organization, or a repository whose **Edit** dialog shows **Claude Approvals** | With an [Owner role](https://code.claude.com/docs/en/server-managed-settings.md#access-control) or the [Claude Ship Admin permission](https://code.claude.com/docs/en/claude-ship.md#delegate-claude-ship-administration), go to [**Organization settings > Claude Ship**](https://claude.ai/admin-settings/claude-ship), click **Edit** on its row, and turn off **Claude Approvals** |
+| The whole Claude organization | With an Owner role or the Claude Ship Admin permission, go to [**Organization settings > Claude Ship**](https://claude.ai/admin-settings/claude-ship) and click **Block globally** in the **Approve** row. To turn it back on, click **Allow policy files** in the same row |
 
 After you turn off Approvals for the whole Claude organization, it stays off when a policy file merges later. If you're turning off Code Review too, turn off Approvals first, because a policy can start billed reviews where Code Review is off.
 

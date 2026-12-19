@@ -1,3 +1,11 @@
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://code.claude.com/docs/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+---
+
 > ## Documentation Index
 > Fetch the complete documentation index at: https://code.claude.com/docs/llms.txt
 > Use this file to discover all available pages before exploring further.
@@ -75,12 +83,12 @@ Here is how those parts connect, from you through the conversation to the thread
 
 ## Create a project
 
-You create and use projects at [claude.ai/code](https://claude.ai/code), in the Code tab of the desktop app, or in the Claude mobile app for [iOS](https://apps.apple.com/us/app/claude-by-anthropic/id6473753684) and [Android](https://play.google.com/store/apps/details?id=com.anthropic.claude). In the browser and the desktop app there are two ways to start a project:
+You create and use projects at [claude.ai/code](https://claude.ai/code), in the Code tab of the desktop app, or in the Claude mobile app for [iOS](https://apps.apple.com/us/app/claude-by-anthropic/id6473753684) and [Android](https://play.google.com/store/apps/details?id=com.anthropic.claude). In the browser and the desktop app, you can start a project in these ways:
 
 * **From scratch**, when you know the stream of work you want Claude to run: open the **New project** dialog and name it. [Start a new project from scratch](#start-a-new-project-from-scratch) walks through the dialog.
 * **From a cloud session that's already doing the work**: on a Pro, Max, or Ultra plan, open that session's sidebar menu and choose **Continue in project**, then **Continue as new project**. Claude proposes the project's setup from what the session was doing. See [Start from an existing cloud session](#start-from-an-existing-cloud-session).
 
-Either way, [check the prerequisites](#check-the-prerequisites) first.
+[Check the prerequisites](#check-the-prerequisites) first.
 
 ### Prerequisites
 
@@ -105,7 +113,7 @@ At [claude.ai/code](https://claude.ai/code) or in the Code tab of the desktop ap
 Scope the project to one stream of work you'll keep adding to, such as everything it takes to keep one API under its latency target. [When to use a project](#when-to-use-a-project) has more examples. Then fill in the dialog's fields:
 
 * **Name**: how the project appears in the **Projects** list.
-* **What do you want to work on?** (optional): one line that becomes the project's goal, such as "Hold p95 API latency under 200 ms". Claude in the conversation works toward it. Without a goal, Claude works from the tasks you send, and you can add a goal later in **Project settings > General**.
+* **What do you want to work on?** (optional): one line that becomes the project's goal, such as "Hold p95 API latency under 200 ms". Claude in the conversation works toward it. You can add a goal later in **Project settings > Memory**.
 * **Context** (optional): the GitHub repositories this project works on, plus any files, folders, or Google Drive folders threads should read. Click **+** for each. Add the repositories most tasks need rather than every one the work might touch; [Decide which repositories to add](#decide-which-repositories-to-add) covers the choice, and you can add more later in **Project settings > Environment**.
 * **Project coordinator**: if you see this toggle, leave it on. If you turn it off, you create a [classic project](#classic-projects).
 
@@ -149,7 +157,7 @@ Do the same for a session on your own machine if:
 
 ### Move a chat or cloud session into a project
 
-You can move a claude.ai chat or a cloud session into a project, where it continues as a thread. Open the chat's or session's menu, choose **Move to project**, pick a project, and confirm. **Move to project** is rolling out gradually on Pro and Max plans.
+You can move a claude.ai chat or a cloud session into a project, where it continues as a thread. Open the chat's or session's menu, choose **Move to project**, pick a project, and confirm. **Move to project** is rolling out gradually on Pro, Max, and Ultra plans.
 
 #### Find or delete a moved chat or session
 
@@ -274,9 +282,9 @@ Claude saves preferences like these to [project memory](#give-a-project-standing
 
 ### Unblock a thread waiting on approval
 
-When a thread needs your approval, the prompt is inside that thread and the thread waits until you answer it there. If you tell Claude in the project conversation to proceed, the thread keeps waiting.
+When a thread needs your approval, the prompt is inside that thread and the thread waits until you answer it. If you tell Claude in the project conversation to proceed, the thread keeps waiting.
 
-Threads run in [auto mode](https://code.claude.com/docs/en/permission-modes.md#eliminate-prompts-with-auto-mode) when it's available, so most tool calls run without asking you. Cloud threads don't read [permission rules](https://code.claude.com/docs/en/permissions.md) from a repository's `.claude/settings.json`, so you rely on auto mode and on the approvals you give inside each thread.
+Threads run in [auto mode](https://code.claude.com/docs/en/permission-modes.md#eliminate-prompts-with-auto-mode) when it's available, so most tool calls run without asking you. Cloud threads don't read [permission rules](https://code.claude.com/docs/en/permissions.md) from a repository's `.claude/settings.json`, so you rely on auto mode and on the approvals you give.
 
 ### Run a thread on your own computer
 
@@ -288,13 +296,13 @@ Compared with a cloud thread, a thread on your computer:
 * Starts with the project's instructions, but not with its memory files loaded
 * Runs only while that computer is awake with Remote Control turned on
 
-On Team and Enterprise plans, an Owner needs to [turn on Remote Control for the organization](https://code.claude.com/docs/en/remote-control.md#requirements) first.
+On Team and Enterprise plans, [Remote Control must be on for the organization](https://code.claude.com/docs/en/remote-control.md#requirements), and an [Owner](https://code.claude.com/docs/en/server-managed-settings.md#access-control) turns it on.
 
 **1. Connect the folder**
 
 On the computer that has the folder the task needs, make it available through Remote Control in one of two ways. Both need Claude Code v2.1.302 or later on that computer.
 
-* **In the Claude desktop app**: open **Settings > Code** or **Settings > Claude Code** and turn on **Let your phone and claude.ai start sessions here**. Add the folder to the list under that switch. Threads can run on this computer while the app is open.
+* **In the Claude desktop app**: set the [Remote Control dropdown](https://code.claude.com/docs/en/desktop.md#choose-what-remote-control-does) to **Continue and start new sessions** or **Only start new sessions**. Add the folder to the **Folders** list in the app's settings. Threads can run on this computer while the app is open. If you don't see the dropdown, connect from a terminal instead.
 * **In a terminal**: run `claude remote-control` in the folder and leave it running. In a git repository, add `--spawn worktree` to give each thread there its own [worktree](https://code.claude.com/docs/en/worktrees.md) instead of the folder itself.
 
 **2. Ask for the task**
@@ -314,7 +322,7 @@ To run the thread in another mode, start `claude remote-control` with [`--settin
 While the thread runs, a laptop icon in its header shows whether your computer is connected. Click it to see which folder the thread is using or to turn the connection off. The thread pauses while that computer is asleep, and stops if the desktop app or `claude remote-control` quits.
 
 * **To get the thread going again**: see [Lost contact with your folder](#lost-contact-with-your-folder)
-* **To keep the computer from sleeping on its own**: in the desktop app, turn on **Keep this computer awake for Remote Control** in **Settings > Code** or **Settings > Claude Code**
+* **To keep the computer from sleeping on its own**: in the desktop app, set the **Keep computer awake for Claude Code** dropdown to **While Remote Control is on** in **Settings > Code** or **Settings > Claude Code**
 
 ## Give a project standing context
 
@@ -323,16 +331,20 @@ Project memory, project instructions, and the project's repositories, files, and
 | Context | What it carries | How you set it |
 | :- | :- | :- |
 | Project memory | Notes Claude keeps about the project, such as requirements, decisions, and pitfalls, stored as files. Every cloud thread reads the index file `MEMORY.md` when it starts and opens the other files when it needs them | Ask Claude in the project conversation or any cloud thread to remember a requirement, a decision, or a pitfall, or to forget one. Read the files, or delete any except `MEMORY.md`, in **Project settings > Memory** |
-| Project instructions | Text sent to each new thread and to Claude in the project conversation, up to 16,000 characters. [Write project instructions](#write-project-instructions) covers what to put in it | **Project settings > Memory > Project instructions**, or ask Claude to change the instructions |
-| Repositories, files, and environment | The repositories every cloud thread clones, the folders and files it can read under `/mnt/project-files`, and the cloud environment it runs in | Repositories and environment in **Project settings > Environment**, or ask Claude in the conversation to add a repository to the project. [Files and folders](#add-files-and-folders) from **Add context** in the project's [**Context** tab](#see-what-needs-you-in-overview) |
+| Project instructions | Text sent to each new thread and to Claude in the project conversation, up to 16,000 characters. [Write project instructions](#write-project-instructions) covers what to put in it | **Project settings > General > Project instructions**, or ask Claude to change the instructions |
+| Repositories, files, and environment | The repositories every cloud thread clones, the folders and files it can read under `/mnt/project-files`, and the cloud environment it runs in | Repositories and environment in **Project settings > Environment**, or ask Claude in the conversation to add a repository to the project. [Files and folders](#add-files-and-folders) in the project's [**Context** tab](#see-what-needs-you-in-overview) |
 
-**Project settings > Memory** lists these files under **Auto memory**, because Claude writes them itself as it works in the project. They're separate from the [auto memory](https://code.claude.com/docs/en/memory.md) Claude Code keeps on your machine, even though both use a `MEMORY.md` index. Project memory is also separate from the `CLAUDE.md` files in the project's repositories. Each cloud thread still reads those `CLAUDE.md` files from its clone when it starts, so put instructions about a repository in its `CLAUDE.md` and notes about the project in project memory.
+> [!NOTE]
+>
+> Project memory is separate from the [auto memory](https://code.claude.com/docs/en/memory.md) of your local sessions. Its files appear under **Auto memory** in **Project settings > Memory**.
+
+Each cloud thread also reads the `CLAUDE.md` files in the project's repositories when it starts. Put instructions about a repository in its `CLAUDE.md`, and notes about the project in project memory.
 
 If memory is off in your [claude.ai settings](https://claude.ai/settings/capabilities?highlight=memory), Claude can't read or save project memory. Turn it on there, then [restart Claude](#claude-hasnt-responded) and start a new thread.
 
 ### Write project instructions
 
-Project instructions are the brief every new thread starts from. Click the gear in the project header to open **Project settings**, then go to **Memory > Project instructions**. A useful brief covers:
+Project instructions are the brief every new thread starts from. Click the gear in the project header to open **Project settings**, then go to **General > Project instructions**. A useful brief covers:
 
 * What the project is for
 * Where the work happens: which repositories, which branch to start from, how to name pull requests
@@ -366,7 +378,7 @@ For a project that spans many repositories, such as one feature with server, web
 
 ### Add files and folders
 
-Add the files and folders you want threads to read in the **New project** dialog's **Context** field, or afterward with **Add context** in the project's [**Context** tab](#see-what-needs-you-in-overview). These limits apply to what you add:
+To give threads files and folders to read, add them in the **New project** dialog's **Context** field, or afterward in the project's [**Context** tab](#see-what-needs-you-in-overview). These limits apply to what you add:
 
 * **Files you upload at claude.ai/code or in the desktop app**: up to 1,000 files and 2 GB at a time, with a single file up to 480 MB.
 * **Folders you upload**: hidden files and `node_modules` aren't added. A project holds up to 10 folders and Google Drive folders combined, and single files don't count toward that limit.
@@ -381,8 +393,8 @@ Cloud threads can load each repository's skills, agents, and commands. A cloud t
 | `CLAUDE.md`, `.claude/CLAUDE.md`, and `.claude/rules/` at the repository root | Loaded from every repository when the thread starts. [Path-specific rules](https://code.claude.com/docs/en/memory.md#path-specific-rules) don't load at the start |
 | Skills, agents, and commands under `.claude/` | Loaded from every repository, except in [threads that skip them](#threads-that-skip-repository-skills) |
 | MCP servers in `.mcp.json` | Not loaded. Use the connectors on your claude.ai account instead, as [Get skills, plugins, connectors, and tools into threads](#get-skills-plugins-connectors-and-tools-into-threads) describes |
-| Permission rules in `.claude/settings.json` | Not applied. Approve tool calls inside the thread, as [Unblock a thread waiting on approval](#unblock-a-thread-waiting-on-approval) describes, or [run the thread on your own computer](#run-a-thread-on-your-own-computer) |
-| Hooks in `.claude/settings.json` | Not run. To use your hooks, [run the thread on your own computer](#run-a-thread-on-your-own-computer) |
+| Permission rules in `.claude/settings.json` | Not applied. Approve tool calls inside the thread, as [Unblock a thread waiting on approval](#unblock-a-thread-waiting-on-approval) describes, or [run the thread as a Remote Control session](#run-a-thread-on-your-own-computer) |
+| Hooks in `.claude/settings.json` | Not run. To use your hooks, [run the thread as a Remote Control session](#run-a-thread-on-your-own-computer) |
 | `env` in `.claude/settings.json` | Not applied. Set environment variables in the [cloud environment](#choose-an-environment-for-threads) |
 
 #### Threads that skip repository skills
@@ -390,7 +402,7 @@ Cloud threads can load each repository's skills, agents, and commands. A cloud t
 A cloud thread doesn't load its repositories' skills, agents, or commands in cases such as these:
 
 * **Older thread**: if the thread started before October 1, 2026, ask Claude to start a new one
-* **Repository name that starts with a dot**: if any of the thread's repositories has one, such as `.github`, [run the thread as a Remote Control session](#run-a-thread-on-your-own-computer). For skills, you can also [enable them for your claude.ai account](#get-skills-plugins-connectors-and-tools-into-threads).
+* **Repository name that starts with a dot**: if the thread started before December 8, 2026 and a repository name other than `.github` or `.permissions` starts with a dot, ask Claude to start a new thread
 * **Self-hosted environment**: [add your skills, agents, and commands to the runner image](https://code.claude.com/docs/en/self-hosted-environments-configuration.md#how-each-session’s-config-is-assembled)
 
 ### Choose an environment for threads
@@ -418,10 +430,11 @@ Settings save as you change them; a text field you're editing, such as the goal 
 
 | Setting | Section | What it controls |
 | :- | :- | :- |
-| Name, icon, and goal | General | The project's name and icon in the sidebar, and its one-line goal |
+| Name and icon | General | The project's name and icon in the sidebar |
+| Initial goal | Memory | The project's one-line goal |
 | Coordinator | General | The model for Claude in the project conversation |
 | Threads | General | The model and [effort level](https://code.claude.com/docs/en/model-config.md#adjust-effort-level) for new threads |
-| Project instructions | Memory | [Standing rules](#give-a-project-standing-context) every new thread receives |
+| Project instructions | General | [Standing rules](#give-a-project-standing-context) every new thread receives |
 | Repositories in every thread | Environment | The repositories new cloud threads clone |
 | Cloud environment | Environment | The [cloud environment](#choose-an-environment-for-threads) new cloud threads run in |
 | Usage | Usage | [Token use](#usage-and-cost) by thread |
@@ -442,7 +455,7 @@ After you pause or archive the project, a [thread on your computer](#run-a-threa
 
 ## Turn Projects on for your organization
 
-To turn Projects on for a Team or Enterprise organization, an [Owner](https://code.claude.com/docs/en/server-managed-settings.md#access-control) needs to turn on three settings in this order: **Cloud sessions**, **Chat and Cowork unified**, and **Project coordinator**. Some organizations can't use Projects, so check the [organization and seat requirements](#organization-and-seat-requirements) before you start.
+To turn Projects on for a Team or Enterprise organization, an [Owner](https://code.claude.com/docs/en/server-managed-settings.md#access-control) needs to turn on three settings in this order: **Cloud sessions**, **Chat and Cowork unified**, and **Project coordinator**. On a Team plan, the **Project coordinator** setting can be on by default, and you can [turn it off](#turn-projects-off). Some organizations can't use Projects, so check the [organization and seat requirements](#organization-and-seat-requirements) before you start.
 
 **1. Turn on Cloud sessions**
 
@@ -456,7 +469,7 @@ Go to [**Organization settings > Capabilities**](https://claude.ai/admin-setting
 
 Go to [**Organization settings > Projects**](https://claude.ai/admin-settings/projects) and turn on the **Project coordinator** setting. [Project coordinator](#how-a-project-is-organized) is the role Claude takes in a project.
 
-![The Projects page of organization settings, showing the Project coordinator setting marked Beta with its toggle turned on.](https://mintcdn.com/claude-code/L16X4BRRR8wh6IgM/images/projects-admin-coordinator-light.png?fit=max\&auto=format\&n=L16X4BRRR8wh6IgM\&q=85\&s=76c1761add8f61e59437226fbc1fc992)
+![The Projects page of organization settings, showing the Project coordinator setting marked Beta with its toggle turned on.](https://mintcdn.com/claude-code/m8g1GCAfXOC2S2lu/images/projects-admin-coordinator-light.png?fit=max\&auto=format\&n=m8g1GCAfXOC2S2lu\&q=85\&s=88b5f523430e9211c50926447a6bb5c1)
 
 To confirm Projects are on, go to [claude.ai/code/projects/browse](https://claude.ai/code/projects/browse) and check that it has a **New project** button.
 
@@ -508,10 +521,6 @@ When you turn the **Project coordinator** setting off, threads that are already 
 * **Cloud threads**: [pause their projects](#pause-archive-or-delete-a-project), then resume them after you turn the **Project coordinator** setting back on.
 * **Threads on their own computer**: [quit the desktop app or `claude remote-control`](#run-a-thread-on-your-own-computer), whichever they connected the folder with.
 
-#### Keep Projects off on a Team plan
-
-If a notice under the **Project coordinator** toggle says Projects will be turned on for your team, select **Keep disabled** under the notice to keep them off.
-
 ## Usage and cost
 
 A thread that stops at your plan's limit waits and by default continues on its own when the limit resets. Its work then counts against your next usage window. To keep threads from continuing, see [A thread hit the usage limit](#usage-limit-reached).
@@ -550,7 +559,7 @@ Several Claude Code features let more than one session work at the same time, so
 * **Remote Control**: [Remote Control](https://code.claude.com/docs/en/remote-control.md) connects claude.ai to a Claude Code session running on your machine. A project [uses it to run a thread on your computer](#run-a-thread-on-your-own-computer).
 * **Local sessions and agent view**: a session you start yourself in your terminal, IDE, or the desktop app's local environment stays outside your projects, though you can [bring its work into one](#start-from-an-existing-cloud-session). [Agent view](https://code.claude.com/docs/en/agent-view.md) is a screen for tracking several local sessions side by side, and you still start each one and give it its task yourself.
 * **Worktrees**: a [worktree](https://code.claude.com/docs/en/worktrees.md) gives each local session its own working copy of a repository. Cloud threads don't need them: each clones its repositories into its own cloud sandbox and works on its own branch.
-* **Agent teams**: an [agent team](https://code.claude.com/docs/en/agent-teams.md) is one session that starts teammate sessions for a single task, on your machine or inside a cloud session, and ends with that task.
+* **Agent teams**: an [agent team](https://code.claude.com/docs/en/agent-teams.md) is one terminal session that starts teammate sessions for a single task.
 * **Subagents**: a [subagent](https://code.claude.com/docs/en/sub-agents.md) runs inside one session, does a side task in its own context window, and returns a summary to that session. A project's threads are whole sessions that Claude starts and that report back to the project conversation, and a thread can still use subagents for its own side tasks.
 
 [Run agents in parallel](https://code.claude.com/docs/en/agents.md) compares these options side by side.
@@ -561,7 +570,7 @@ A classic project is the earlier kind of project in claude.ai chat and Cowork. I
 
 ## Limitations
 
-* Projects are available at claude.ai/code, in the desktop app, and in the Claude mobile app, not in the terminal CLI, the VS Code extension, or the JetBrains plugin, and not through Amazon Bedrock, Google Cloud's Agent Platform, or Microsoft Foundry.
+* With a Claude account, projects are available at claude.ai/code, in the desktop app, and in the Claude mobile app. They aren't available in the terminal CLI, the VS Code extension, or the JetBrains plugin.
 * Project threads are [cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web.md), or sessions on your own machine connected through [Remote Control](https://code.claude.com/docs/en/remote-control.md). [Security](https://code.claude.com/docs/en/security.md) and [Data usage](https://code.claude.com/docs/en/data-usage.md) cover how cloud sessions are isolated and what's retained, and [Connection and security](https://code.claude.com/docs/en/remote-control.md#connection-and-security) covers how a thread on your machine connects and what's stored.
 * You can't add a session you started yourself on your machine to a project, though you can [bring its work into one](#start-from-an-existing-cloud-session).
 * A cloud thread's sandbox pauses between turns and resumes when the thread continues. If the sandbox can't be resumed, the thread continues from a fresh clone, so uncommitted changes can be lost. On long tasks, ask Claude to commit and push work in progress.
@@ -611,7 +620,7 @@ A thread or the project conversation made a request your plan covers only with u
 
 A thread running on your computer shows this when the Claude Code session there stopped responding, usually because the computer went to sleep or the desktop app or `claude remote-control` quit. Wake the computer. If the desktop app or `claude remote-control` is no longer running there, start it again:
 
-* **Desktop app**: reopen the app and confirm **Let your phone and claude.ai start sessions here** is still on under **Settings > Code** or **Settings > Claude Code**
+* **Desktop app**: reopen the app and confirm the [Remote Control dropdown](https://code.claude.com/docs/en/desktop.md#choose-what-remote-control-does) is still set to **Continue and start new sessions** or **Only start new sessions**
 * **Terminal**: run `claude remote-control` again in the same folder
 
 ### Other messages
