@@ -12,8 +12,8 @@ Prints one JSON object:
 starts from origin/main; when nothing there can build, from the oldest open batch PR that passed (labeled
 BATCH_PASSED_LABEL: it waits on the owner) and that a waiting issue needs. Whether a skipped issue waits or is out
 for the run is its `kind`, never its words; a kind it doesn't know exits 1. Closes a parent whose sub-issues are all
-closed (batch-parents). First it keeps the record of every finished round not kept yet and sends its telemetry
-(batch-tally --pending --send); a failure there is only a warning. Exits 0, 2 on usage, 1 when GitHub can't be read
+closed (batch-parents). First it keeps the record of every finished round not kept yet, reads what became of
+the PRs left to the owner, and sends their telemetry (batch-tally --pending --send); a failure there is only a warning. Exits 0, 2 on usage, 1 when GitHub can't be read
 (with --wait, it tries again).
 """
 import argparse

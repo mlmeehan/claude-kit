@@ -49,14 +49,15 @@ const question=(n,q)=>{
   const name='o'+cards.size, box=el('textarea',{placeholder:q.kind==='task'?'Notes, if any':q.options.length?'Notes, or your own answer':'Your answer'}), send=el('button',{className:'main',textContent:q.kind==='task'?'Done':'Answer'}), body=el('div',{className:'q'})
   box.setAttribute('aria-label',box.placeholder)
   box.value=q.answer||''
-  const rec=(o)=>q.recommendation&&o.trim().toLowerCase()===q.recommendation.trim().toLowerCase()
-  const opts=q.options.map((o)=>el('label',{className:'opt'},el('input',{type:'radio',name,value:o}),el('span',{textContent:o+(rec(o)?' (recommended)':'')})))
-  if(q.recommendation&&!q.options.some(rec))opts.push(el('label',{className:'opt'},el('input',{type:'radio',name,value:q.recommendation}),el('span',{textContent:`As recommended: ${q.recommendation}`})))
+  const rec=(i)=>i===q.recommended, marked=(o)=>/\(recommended\)/i.test(o)
+  const opts=q.options.map((o,i)=>el('label',{className:'opt'},el('input',{type:'radio',name,value:o}),el('span',{textContent:o+(rec(i)&&!marked(o)?' (recommended)':'')})))
+  if(q.recommendation&&!q.options.some((_,i)=>rec(i)))opts.push(el('label',{className:'opt'},el('input',{type:'radio',name,value:q.recommendation}),el('span',{textContent:`As recommended: ${q.recommendation}`})))
   send.onclick=async()=>{
-    const picked=body.querySelector('input:checked'), note=box.value.trim()
+    const radios=[...body.querySelectorAll('input')], at=radios.findIndex((r)=>r.checked), picked=radios[at], note=box.value.trim()
+    const pick=at<0?undefined:at<q.options.length?at:'recommendation'
     const text=q.kind==='task'?(note?`Done. ${note}`:'Done'):[picked&&picked.value,note].filter(Boolean).join('. ')
     if(!text){box.focus();$('err').textContent='Pick an option or write an answer.';return}
-    if(await post('/api/answer',{issue:n,id:q.id,answer:text},send)){editing.delete(`${n} ${q.id}`);last='';draw()}
+    if(await post('/api/answer',{issue:n,id:q.id,answer:text,pick},send)){editing.delete(`${n} ${q.id}`);last='';draw()}
   }
   body.append(el('p',{textContent:(q.kind==='task'?'To do: ':'')+q.question}),...opts,box,el('div',{className:'row'},send),...(q.why?[el('p',{className:'mu',textContent:q.why,style:'margin:8px 0 0;font-size:14px'})]:[]))
   cards.set(key,body);return body

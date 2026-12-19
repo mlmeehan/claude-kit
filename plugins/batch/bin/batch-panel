@@ -6,7 +6,8 @@ run's progress and takes the owner's answers.
                                            (none: the queue), and prints the page's address
   batch-panel ask --issue N --b64 B64 --sum SUM     B64: {"title": T, "batch": B, "questions": [...], "answers": [...]}
                                            puts an issue's questions to the owner: [{id, kind, question, options,
-                                           recommendation, why}], kind question, task (something only the owner can
+                                           recommendation, recommended, why}], recommended the
+                                           place of the recommended option, from 0; kind question, task (something only the owner can
                                            do) or notready (triage says there is nothing to build); and saves the
                                            Decider's answers, as decided does, in the same call. Either list may be
                                            empty, not both. Prints, last, {"asked": N, "saved": N, "unsaved": why}:
@@ -37,6 +38,7 @@ the JSON on stdin. Exits 1 on JSON they refuse, 2 on usage, 65 when B64 doesn't 
 
 State is panel.json in the project's state folder (lib/common.py), which batch-scope reads: an issue with
 an unanswered question, or one the owner skipped, isn't built. An answer goes into its issue's Decided section.
+What was asked, and what came of it, is also logged in escalations.jsonl there (lib/escalations.py).
 
 The server listens on 127.0.0.1 only, on BATCH_PANEL_PORT (.claude/batch.env): each project its own. Its address is
 http://127.0.0.1:<port>, never localhost, which may name ::1 first, where another program can listen on the same port.
@@ -68,6 +70,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from common import BATCH_BRANCH, GH, PROJECT, STATE, batch_authors, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
+import escalations  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DIR = STATE
@@ -146,13 +149,27 @@ def is_open(q):
     return not q.get("answer")
 
 
-def add_question(it, q, batch):
+def uid_of(s, n, q, new=False):
+    """The question's own number in the log of what was asked (lib/escalations.py); one from before the log joins it."""
+    if not q.get("uid"):
+        s["asked"] = s.get("asked", 0) + new
+        q["uid"] = f"{n}.{s['asked']}" if new else escalations.before(n, q)
+        escalations.event("asked", q["uid"], at=q["asked_at"], **{k: q.get(k) for k in escalations.ASKED if k != "issue"}, issue=n)
+    return q["uid"]
+
+
+def add_question(s, n, q, batch):
     """Adds a question, or rewords the one open under its id. An answered id asked again is a new question."""
-    qid, n = q["id"], 2
+    it = issue_of(s, n)
+    qid, k = q["id"], 2
     while any(x["id"] == qid and not is_open(x) for x in it["questions"]):
-        qid, n = f"{q['id']}-{n}", n + 1
-    it["questions"] = [x for x in it["questions"] if x["id"] != qid]
-    it["questions"].append(dict(q, id=qid, batch=batch, asked_at=now(), answer=""))
+        qid, k = f"{q['id']}-{k}", k + 1
+    new = dict(q, id=qid, batch=batch, asked_at=now(), answer="")
+    for old in [x for x in it["questions"] if x["id"] == qid]:
+        new["uid"] = uid_of(s, n, old)
+        escalations.event("asked-again", new["uid"], **{k: new.get(k) for k in escalations.ASKED if k not in ("issue", "id", "kind")})
+    uid_of(s, n, new, new=True)
+    it["questions"] = [x for x in it["questions"] if x["id"] != qid] + [new]
 
 
 def check_questions(v):
@@ -165,8 +182,11 @@ def check_questions(v):
         kind = q.get("kind") or "question"
         if kind not in KINDS:
             raise ValueError(f"unknown kind {kind}")
-        out.append({"id": str(q["id"]), "kind": kind, "question": str(q["question"]).strip(), "options": [str(o) for o in q.get("options") or []],
-                    "recommendation": str(q.get("recommendation") or ""), "why": str(q.get("why") or "")})
+        options, means, place = [str(o) for o in q.get("options") or []], str(q.get("recommendation") or ""), q.get("recommended")
+        if not isinstance(place, int) or isinstance(place, bool) or not 0 <= place < len(options):
+            place = escalations.recommended(options, means)
+        out.append({"id": str(q["id"]), "kind": kind, "question": str(q["question"]).strip(), "options": options,
+                    "recommendation": means, "recommended": place, "why": str(q.get("why") or "")})
     return out
 
 
@@ -174,9 +194,12 @@ def ask(n, title, batch, questions):
     with state() as s:
         it = issue_of(s, n, title)
         # What an earlier round asked and this one didn't is no longer open: its triage read the issue afresh.
-        it["questions"] = [x for x in it["questions"] if not is_open(x) or x["id"] in {q["id"] for q in questions}]
+        gone = [x for x in it["questions"] if is_open(x) and x["id"] not in {q["id"] for q in questions}]
+        for q in gone:
+            escalations.event("withdrawn", uid_of(s, n, q))
+        it["questions"] = [x for x in it["questions"] if x not in gone]
         for q in questions:
-            add_question(it, q, batch)
+            add_question(s, n, q, batch)
 
 
 def answered(issues):
@@ -221,7 +244,7 @@ def record_round(r):
             it = issue_of(s, x["number"])
             it["attempts"] = it.get("attempts", 0) + 1
             if it["attempts"] >= 2:
-                add_question(it, {"id": "stuck", "kind": "stuck", "question": f"The batch couldn't finish this, twice. The last time: {x['why']}", "options": ["Try again"],
+                add_question(s, x["number"], {"id": "stuck", "kind": "stuck", "question": f"The batch couldn't finish this, twice. The last time: {x['why']}", "options": ["Try again"],
                                   "recommendation": "", "why": "Say what to do differently, or skip the issue."}, r["batch"])
 
 
@@ -295,7 +318,9 @@ def building(n, since):
     return any(x.get("issue") == n and str(x.get("label", "")).startswith("build") and x.get("started_at", 0) >= since for x in live())
 
 
-def answer(n, qid, text):
+def answer(n, qid, text, **pick):
+    """Saves the owner's answer. pick=: the place of the option picked, "recommendation", or None for their own words
+    (lib/escalations.py, choice); left out, it is read from the text."""
     text = " ".join(text.split())
     if not text:
         raise Refused("The answer is empty.")
@@ -314,13 +339,20 @@ def answer(n, qid, text):
             body = json.loads(gh("issue", "view", str(n), "--json", "body"))["body"]
             gh("issue", "edit", str(n), "--body-file", "-", stdin=with_decided(body, line, q.get("line", "")))
             q["line"] = line
+        uid = uid_of(s, n, q)
         q["answer"], q["answered_at"] = text, now()
+        picked, noted = escalations.choice(q, text, **pick)
+        escalations.event("answered", uid, answer=text, choice=picked, noted=noted)
         it["attempts"] = 0
 
 
 def skip(n, on):
     with state() as s:
-        issue_of(s, n)["skipped"] = on
+        it = issue_of(s, n)
+        if it["skipped"] != on:
+            for q in filter(is_open, it["questions"]):
+                escalations.event("skipped" if on else "back", uid_of(s, n, q))
+        it["skipped"] = on
 
 
 def leaf(*args):
@@ -459,7 +491,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise Refused("That is too long.")
             v = json.loads(self.rfile.read(size) or b"{}")
             if self.path == "/api/answer":
-                answer(int(v["issue"]), str(v["id"]), str(v["answer"]))
+                answer(int(v["issue"]), str(v["id"]), str(v["answer"]), **({"pick": v["pick"]} if "pick" in v else {}))
             elif self.path == "/api/skip":
                 skip(int(v["issue"]), bool(v["skip"]))
             elif self.path == "/api/drop":

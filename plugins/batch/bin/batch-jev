@@ -24,7 +24,8 @@
 # in code from the answers as the runbook's Jev section says, so every agent routes alike:
 #   triage    {"ready": yes|no|unsettled, "open_choice": ..., "size": <score>, "batchable": bool (level 4 below 0.3),
 #              "migration": yes|no|unsettled}
-#   decision  {"owner": bool, "why": [<owner topics that sent it to the owner>], "sources_settle": bool}
+#   decision  {"owner": bool, "why": [<owner topics that sent it to the owner>], "sources_settle": bool,
+#              "scores": {<question>: <probability>}}
 #   finding   {"keep": yes|no|unsettled, "kind": defect|missed|prose|other}
 # The key comes from TYPESAFE_API_KEY, or else from what BATCH_JEV_KEY_CMD (.claude/batch.env: a command such as a
 # secret manager's read) prints, and never reaches argv, a
@@ -100,7 +101,8 @@ jq -c --arg s "$set_name" '
         # Owner when any reserved topic is not a confident no; whether the sources settle it is reported, never
         # routed: an implementation choice no source settles is for the Decider.
         [("policy", "data_migration", "adr_change", "spending_or_terms", "product_direction") | select((p(.) // 1) > 0.3)] as $why
-        | {owner: ($why | length > 0), why: $why, sources_settle: ((p("sources_settle") // 0) >= 0.7)}
+        | {owner: ($why | length > 0), why: $why, sources_settle: ((p("sources_settle") // 0) >= 0.7),
+           scores: ($a | with_entries(select(.value.noul != null) | .value = (.value.noul * 100 | round / 100)))}
       else
         {keep: band(p("more_than_nit")),
          kind: (if (p("missed_requirement") // 0) >= 0.7 then "missed" elif (p("code_defect") // 0) >= 0.7 then "defect"

@@ -166,7 +166,7 @@ Ask Jev the decision set for each, with `question`, `answer` (your recommendatio
 
 A settled answer is saved in the issue's `## Decided` section by the step after this one (`batch-panel ask`, which puts the issue's open questions on the panel in the same call), marked as the Decider's, so a later round doesn't decide it again.
 
-Anything else **escalates**: the question, up to four options, your recommendation, and why (Jev's `why` included). The owner is asked on the [panel](#panel). Return each decision's route as `jev`, keyed by its id.
+Anything else **escalates**: the question, up to four options, your recommendation, `recommended`, the place of the option that says the same, counted from 0 (-1 when none does; don't mark it in its words: the panel does), and why (Jev's `why` included). The owner is asked on the [panel](#panel). Return each decision's route as `jev`, keyed by its id, whole, its `scores` included.
 
 ## Owner questions
 
@@ -183,7 +183,7 @@ An answer that bears on something built meanwhile is fixed there.
 Jev, a model of TypeSafe's (an outside service, which needs an API key), answers typed questions about a state with probabilities; it writes no text. It is off unless `BATCH_JEV=1`, and then needs `TYPESAFE_API_KEY` or `BATCH_JEV_KEY_CMD` ([Setup](#setup)). `batch-jev --set <set> --state '<json>'` (or `--state-b64 '<base64>' --sum <bytes>:<crc32>`, the state's UTF-8 JSON in standard base64 and its checked sum, or the state on stdin) sends one request with every question of the set (the plugin's `lib/jev.json`, or the file `BATCH_JEV_SETS` names) and prints the answers and a route worked out in code, so every agent routes alike. Pass the state in one plain command: a session isolated in a worktree refuses a heredoc or pipe it can't check. A state holding issue text (a finding, a title) goes as `--state-b64`, so its words never reach the guard as a command; the Jev finding step's prompt gives the command whole.
 
 - **The sets.** `triage` (readiness, an open choice, size, a change to stored data), `decision` (is it a decision, and five owner topics plus whether the sources settle it) and `finding` (four review-finding questions, kept as worded where they were tested).
-- **Thresholds.** A noul is yes at 0.7 or above, no at 0.3 or below and unsettled between; an unsettled answer is its own outcome, never rounded. The decision route sends a decision to the owner when any owner topic isn't a confident no; whether the sources settle it (0.7) is reported, never routed.
+- **Thresholds.** A noul is yes at 0.7 or above, no at 0.3 or below and unsettled between; an unsettled answer is its own outcome, never rounded. The decision route sends a decision to the owner when any owner topic isn't a confident no; whether the sources settle it (0.7) is reported, never routed. Its `scores` are each question's probability, so the rounds' records can show how near the line the owner's questions were.
 - **Trial questions** (all but `is_decision` and the finding set) only ever make a route stricter: they can send an item to the owner or keep a finding, never settle or drop one alone.
 - **What goes:** issue titles, bodies and labels, decision questions, quotes and review findings. Never comments, a user's data or a secret.
 
@@ -451,17 +451,25 @@ Each finished round leaves one permanent record, `history/<batch>.json` in the s
 
 The run file is Claude Code's own and undocumented. Without it, or with one of another shape, times come from the transcripts, and what only the workflow's result says is left out.
 
-**Past rounds.** `batch-tally --import`, run once from the project's checkout, keeps every past round whose files still exist, marked `imported`, those of earlier versions of the workflow included. It sends nothing and changes no record already kept. A run that may still be going is left: run it again later.
+**Escalations.** What a round put to the owner outlives it: they answer, and merge the PR it left them, hours or days later. So each round has a second file, `history/escalations/<batch>.json`, which `batch-next` brings up to date, through `batch-tally`, until all of it has ended.
+
+- **`escalations`:** each question, task, issue with nothing to build or stuck twice, each PR left to the owner, and each round that stopped with none. `topics` says why it went to them, in fixed words: the owner topics Jev's route gave, `decider` (Jev saw none, the Decider sent it), `no-jev`, `decider-died`, `decider-unanswered`, `task`, `nothing-to-build`, `stuck`, and a PR's `owner-paths`, `stacked`, `land-off` or `problem`. With them: Jev's `scores`, the `choice` (`recommended`, `option` for another one, `own` for the owner's own words, `done` for a task, `unknown` when no option could be matched to the recommendation), whether they added a note or changed it later, when it was asked and when it ended, and whether the answer came in time for its round (`joined`). A PR ends when GitHub says it merged or closed.
+- **`decisions`:** each open choice triage found, and what the Decider did with it. The `settled` ones are those made without the owner, with the answer, its sources and the scores.
+- **Where it comes from:** the panel logs each asking, answer, skip and withdrawal in the state folder's `escalations.jsonl`, since its own state keeps only the latest; why, and Jev's word, come from the steps' answers. Questions asked before there was a log are read from the panel's state.
+
+**Past rounds.** `batch-tally --import`, run once from the project's checkout, keeps every past round whose files still exist, marked `imported`, those of earlier versions of the workflow included. It sends nothing and changes no record already kept. A run that may still be going is left: run it again later. `--panel <file>` reads the questions in another `panel.json` too, such as the one an earlier copy of the workflow kept in its own state folder.
 
 ## Telemetry
 
-After each round `batch-tally` sends three kinds of `batch` record, worked out from the [round's record](#round-records), once each. Cost isn't in them: Claude Code's own telemetry has each request's cost under its agent id. Never issue text, a finding, a reason or a decision's words, nor a file's name: only numbers, ids, kinds and outcomes. A round that ended over a week ago, or that was imported, isn't sent.
+After each round `batch-tally` sends three kinds of `batch` record, and a fourth as each escalation ends, worked out from the [round's record](#round-records), once each. Cost isn't in them: Claude Code's own telemetry has each request's cost under its agent id. Never issue text, a finding, a reason or a decision's words, nor a file's name: only numbers, ids, kinds and outcomes. A round that ended over a week ago, or that was imported, isn't sent.
 
 - **`batch_issue`**, one per issue: batch, issue, outcome (`merged`, `stuck` or `left`, with `left_kind`), the agent ids of each of its steps by role, steps, tokens by kind, models, when it was triaged, built and merged, and how long its build waited for what (`wait_blocker_s`, `wait_shared_files_s`, `wait_slot_s`, `wait_capacity_s`).
 - **`batch_usage`**, one per role and model: steps, their seconds added up (`step_s`), and the four token counts.
-- **`batch_run`**, one per batch: issues, PR, outcome, merged and stuck counts, whether it escalated, reasons, steps and dead steps, tokens, seconds, the seconds charged to each phase and role (`phase_s`, `role_s`, `idle_s`), build parallelism, issues left out by kind, review passes, findings by fate, failures by kind, the settings that shape a round, agent ids.
+- **`batch_run`**, one per batch: issues, PR, outcome, merged and stuck counts, whether it escalated, reasons, steps and dead steps, tokens, seconds, the seconds charged to each phase and role (`phase_s`, `role_s`, `idle_s`), build parallelism, issues left out by kind, what it asked of the owner by kind, what the Decider did with its open choices, review passes, findings by fate, failures by kind, the settings that shape a round, agent ids.
 
-All three carry `ended_at`, the round's end (the record's own time is when it was sent), and `plugin` and `script`, the version that ran.
+- **`batch_escalation`**, one per [escalation](#round-records), when it has ended (a skipped one that is answered after all, again, so the latest counts): its number in the log, kind, topics, issue or PR, outcome, choice, `wait_s`, the times, and Jev's scores. A change of mind after that isn't sent.
+
+All carry `ended_at`, the round's or the escalation's end (the record's own time is when it was sent), and `plugin` and `script`, the version that ran.
 
 - **The project tag.** Every record carries `project` (`BATCH_PROJECT`, by default the main checkout's folder name), as a resource label and an attribute, so one board shows every project's batches apart. The service is `batch-telemetry`.
 - **`batch_step`** and **`batch_capacity`** come from the role agents' hooks ([Board](#board)): a step's card (batch, phase, label, issue, column, card, status, model, effort, turns, tokens, elapsed time, agent id and type) and the host's room for builds.

@@ -129,7 +129,7 @@ All are off until set.
 
 ## Round records
 
-Every finished round leaves a record on this computer, with or without telemetry: `history/<batch>.json` in the state folder, `~/.local/state/batch/<project>/`. It says what the round waited on, why each issue waited or was left out, what became of each finding, the tokens by step and model, and the plugin version and settings that ran. Beside it, `history/raw/` keeps the workflow's own files, transcripts included, compressed to at most about 30 MB a round; nothing deletes them but you. `batch-next` writes both. They are never sent anywhere.
+Every finished round leaves a record on this computer, with or without telemetry: `history/<batch>.json` in the state folder, `~/.local/state/batch/<project>/`. It says what the round waited on, why each issue waited or was left out, what became of each finding, the tokens by step and model, and the plugin version and settings that ran. `history/escalations/<batch>.json` says what the round asked of you and why, whether you took the recommendation, and how long it waited; `batch-next` updates it as you answer and merge. `history/raw/` keeps the workflow's own files, transcripts included, compressed to at most about 30 MB a round; nothing deletes them but you. `batch-next` writes them all. They are never sent anywhere.
 
 To keep the rounds from before, run `batch-tally --import` once from the project's checkout: Claude Code deletes their files after 30 days unless `cleanupPeriodDays` says otherwise. The runbook's *Round records* describes the fields.
 

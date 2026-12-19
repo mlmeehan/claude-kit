@@ -4,7 +4,7 @@ Code keeps of its workflow runs, so no session has to add them up.
 
   batch-tally --batch ID [--send] [--again]    one batch: print its records
   batch-tally --pending [--send]               every round the panel recorded that isn't kept or sent yet (batch-next)
-  batch-tally --import                         every past batch whose files still exist and that isn't kept yet
+  batch-tally --import [--panel FILE]          every past batch whose files still exist and that isn't kept yet
 
 --send keeps the round's record, <state>/history/<batch>.json, and the files it came from, history/raw/<batch>.tar.gz
 (lib/rounds.py says what is in them), then sends its telemetry when BATCH_OTLP_URL is set: a `batch_issue` record per
@@ -14,9 +14,14 @@ agent_id, and these list their agent ids. A batch is sent once (<state>/tally/<b
 batch run again in another session, whose runs are more than its record names, is kept again. A round that ended more
 than a week ago is kept, never sent: a collector would file it under today.
 
+Both also bring up to date what each kept round put to the owner, <state>/history/escalations/<batch>.json
+(lib/escalations.py): the owner answers, and merges the PR a round left them, after it ended. A PR's end is read from
+GitHub (BATCH_GH), a few PRs a call, and a read that fails is only a warning. Once an escalation has ended, --send sends
+one `batch_escalation` record for it.
+
 --import keeps past rounds before Claude Code cleans their files up (30 days by default), marked `imported`, and sends
 nothing. It takes a round the panel no longer holds, and one of an earlier version of the workflow, by its run's own
-result; one that may still be running it leaves. Run again, it changes nothing that is kept.
+result; --panel names the panel.json of an earlier copy of the workflow, for the questions put there; one that may still be running it leaves. Run again, it changes nothing that is kept.
 
 The files are found under Claude Code's projects folder (CLAUDE_CONFIG_DIR, else ~/.claude; BATCH_JOURNALS_DIR
 overrides it). An issue's outcome is the round record's (batch-panel round): `merged`, `stuck`, or `left` (neither).
@@ -25,16 +30,19 @@ Exits 0; 1 when --batch finds no run or no round, or a record couldn't be writte
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_ID, PROJECT, STATE  # noqa: E402
+from common import BATCH_ID, GH, PROJECT, ROOT, STATE  # noqa: E402
+import escalations  # noqa: E402
 import rounds  # noqa: E402
 import telemetry  # noqa: E402
 
 SEND_WITHIN_S = 7 * 86400
+PR_READS = 10  # a call: batch-next waits for it. --import reads them all
 EXTRA = {"source": "batch_workflow", "project": PROJECT}
 
 
@@ -100,20 +108,79 @@ def sendable(rec):
     return not rec.get("imported") and (ended is None or time.time() - ended < SEND_WITHIN_S)
 
 
+def post(records):
+    try:
+        telemetry.emit_records(records)
+    except telemetry.Warned as e:
+        print(f"batch-tally: warning: {e}", file=sys.stderr)
+
+
 def send(batch, issues, usage, run):
     """Sends the records; False when telemetry is off (nothing sent, nothing marked)."""
     if not telemetry.collector_url():
         return False
     records = [telemetry.record("batch", {**x, **EXTRA, "event": event})
                for event, xs in (("batch_issue", issues), ("batch_usage", usage), ("batch_run", [run])) for x in xs]
-    try:
-        telemetry.emit_records(records)
-    except telemetry.Warned as e:
-        print(f"batch-tally: warning: {e}", file=sys.stderr)
+    post(records)
     m = mark(batch)
     m.parent.mkdir(parents=True, exist_ok=True)
     m.write_text(f"{len(records)}\n")
     return True
+
+
+def pr_end(pr):
+    """(merged or closed, when) of a PR on GitHub, or None while it is open."""
+    out = subprocess.run([GH, "pr", "view", str(pr), "--json", "state,mergedAt,closedAt"], capture_output=True, text=True, cwd=ROOT, timeout=20)
+    if out.returncode != 0:
+        raise OSError(f"PR #{pr}: {out.stderr.strip()[:200]}")
+    v = json.loads(out.stdout)
+    at = rounds.ts(v.get("mergedAt") or v.get("closedAt") or "")
+    return ("merged" if v.get("mergedAt") else "closed", at) if v.get("state") in ("MERGED", "CLOSED") and at is not None else None
+
+
+def owner_side(found, reads, panels=()):
+    """Brings every kept round's escalations up to date, and returns [(file, those ended and not sent yet)]. The newest
+    round's PR is read first, so a few left open for good never keep a new one from being read."""
+    log, out = escalations.asked(panels), []
+    for b in sorted((p.stem for p in rounds.HISTORY.glob("*.json")), key=lambda b: [int(x) for x in re.findall(r"\d+", b)], reverse=True):
+        f = escalations.load(b)
+        try:
+            if f is None:
+                if not found.get(b):
+                    continue  # kept before there were escalations, its files gone since
+                f = escalations.build(rounds.kept(b), found[b], log)
+            else:
+                f = escalations.refresh(f, log)
+            for e in f["escalations"]:
+                if e["kind"] == "pr" and e["outcome"] == "open" and reads > 0:
+                    reads -= 1
+                    try:
+                        end = pr_end(e["pr"])
+                    except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as why:
+                        print(f"batch-tally: whether the owner merged wasn't read: {why}", file=sys.stderr)
+                        reads = 0
+                        continue
+                    if end:
+                        e["outcome"], e["ended_at"] = end
+            escalations.save(f)
+        except Exception as why:  # noqa: BLE001 - one file that can't be read must not hold up the others
+            print(f"batch-tally: {b}: its escalations: {type(why).__name__}: {why}", file=sys.stderr)
+            continue
+        out.append((f, [e for e in f["escalations"] if e["outcome"] not in ("open", e.get("sent"))]))
+    return out
+
+
+def send_escalations(files):
+    if not telemetry.collector_url():
+        return
+    for f, ended in files:
+        new = [e for e in ended if not f["imported"] and e["ended_at"] is not None and time.time() - e["ended_at"] < SEND_WITHIN_S]
+        if not new:
+            continue
+        post([telemetry.record("batch", {**escalations.telemetry_of(f, e), **EXTRA, "event": "batch_escalation"}) for e in new])
+        for e in new:
+            e["sent"] = e["outcome"]  # one skipped, then taken back and answered, is sent again
+        escalations.save(f)
 
 
 def is_kept(batch, its):
@@ -157,14 +224,18 @@ def main():
     g.add_argument("--import", dest="past", action="store_true")
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--again", action="store_true")
+    ap.add_argument("--panel", type=Path)
     a = ap.parse_args()
     if a.batch is not None and not re.fullmatch(BATCH_ID, a.batch):
         ap.error(f"not a batch id: {a.batch}")
     if a.past and (a.send or a.again):
         ap.error("--import sends nothing")
+    if a.panel and not (a.past and a.panel.is_file()):
+        ap.error("--panel names a panel.json, with --import")
     panel, found = panel_rounds(), rounds.runs(a.batch)
     if a.past:
         out = import_all(found, panel)
+        owner_side(found, 10**6, [a.panel] if a.panel else [])
         print(json.dumps(out))
         return 1 if out["failed"] else 0
     if a.batch:
@@ -174,11 +245,12 @@ def main():
         todo = [a.batch]
     else:
         todo = [b for b in found if b in panel and waiting(b, found[b])]
-    out, failed = [], False
+    out, failed, log = [], False, escalations.asked()
     for b in todo:
         try:
             rec = rounds.build(b, found[b], panel[b])
             issues, usage, run = telemetry_of(rec)
+            run.update(escalations.counts(escalations.build(rec, found[b], log)))
         except Exception as e:  # noqa: BLE001 - one round that can't be read must not hold up the others
             failed = True
             print(f"batch-tally: {b}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -197,6 +269,8 @@ def main():
             else:
                 sent = sendable(rec) and send(b, issues, usage, run)
         out.append({"batch": b, "issues": issues, "usage": usage, "run": run, "kept": saved, "sent": sent})
+    if a.send:
+        send_escalations(owner_side(found if not a.batch else rounds.runs(), PR_READS))
     if out or not a.batch:
         print(json.dumps(out[0] if a.batch else out))
     return 1 if failed else 0

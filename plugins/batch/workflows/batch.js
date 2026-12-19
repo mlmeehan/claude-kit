@@ -118,7 +118,7 @@ const ASKED = S({ asked: INT, saved: INT, unsaved: STR }) // batch-panel ask's J
 const DECIDE = S({
   number: INT,
   settled: ARR(S({ id: STR, answer: STR, sources: ARR(STR) })),
-  escalate: ARR(S({ id: STR, question: STR, recommendation: STR, options: ARR(STR), why: STR })),
+  escalate: ARR(S({ id: STR, question: STR, recommendation: STR, options: ARR(STR), recommended: INT, why: STR })), // recommended: the option's place, from 0; -1, none of them
   jev: { type: 'object' },
 })
 const SETUP = S({ branch: STR, worktree: STR, head: STR }) // batch-branch setup's JSON
@@ -405,8 +405,9 @@ const short = (x) => {
 const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
-// the arguments that shape a round, what each issue built after, and how often each failure came back.
-const measured = { max: MAX, parallel: PAR, land: A.land !== false, chosen: [], failures: {} }
+// the arguments that shape a round, what each issue built after, how often each failure came back, and why the PR is
+// the owner's to merge, by kind (held: owner-paths, stacked, problem or land-off).
+const measured = { max: MAX, parallel: PAR, land: A.land !== false, chosen: [], failures: {}, held: [] }
 const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
 const finish = async ({ report = null, ...result }) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
@@ -489,7 +490,7 @@ Decisions: ${JSON.stringify(choices)}`,
   const of = Object.fromEntries(choices.map((x) => [x.id, x.question]))
   const answers = s.d ? s.d.settled.map((x) => ({ id: x.id, question: of[x.id] || '', answer: x.answer, sources: x.sources })) : []
   if (s.open.length || answers.length) {
-    const items = s.open.map((q) => ({ id: q.id, kind: q.kind || 'question', question: q.question, options: q.options || [], recommendation: q.recommendation || '', why: q.why || '' }))
+    const items = s.open.map((q) => ({ id: q.id, kind: q.kind || 'question', question: q.question, options: q.options || [], recommendation: q.recommendation || '', ...(q.recommended >= 0 ? { recommended: q.recommended } : {}), why: q.why || '' }))
     const sent = await command(`ask #${n}`, 'Triage', `batch-panel ask --issue ${n} --b64 ${b64({ title: c.title, batch: A.batch, questions: items, answers })}`, { json: ASKED })
     if (!sent && items.length) unasked.push({ issue: n, title: c.title, questions: items })
     if (answers.length && (!sent || sent.unsaved)) log(`#${n}: the Decider's answers weren't saved on the issue${sent ? `: ${sent.unsaved}` : ''}`)
@@ -681,6 +682,7 @@ if (!merged.length) {
 // base squash-merged into main never is (main holds other commits for it), so a round on one waits on the owner too.
 if (ledger && !ledger.base_merged) {
   const open = ledger.base_open_issues.length ? `, and carries open issues ${ledger.base_open_issues.map((n) => '#' + n).join(' ')}` : ''
+  measured.held.push('stacked')
   yours.push(`stacked on ${BASE}, which isn't in origin/main${open}: merging this PR merges it too, so merge it once ${BASE}'s batch has merged (one squash-merged never counts as in main)`)
 }
 
@@ -1067,7 +1069,7 @@ const ownerCheck = async () => {
   const o = await command('owner check', 'Ship', `batch-land --owner ${ship.pr}`,
     { exits: [0, 5], all: true, note: 'Change nothing. When it prints nothing, out is the empty string.' })
   if (!o || (o.exit === 0 && o.out.trim())) reasons.push(`the PR's files couldn't be checked against the owner's paths (batch-land --owner ${ship.pr}): look at them before merging`)
-  else if (o.exit === 5) yours.push(OWNED + o.out.trim().split('\n').map((x) => x.trim()).filter(Boolean).join(' '))
+  else if (o.exit === 5) { yours.push(OWNED + o.out.trim().split('\n').map((x) => x.trim()).filter(Boolean).join(' ')); measured.held.push('owner-paths') }
 }
 // What a stop needs from the owner, by batch-land's cause.
 const STOP_HELP = {
@@ -1152,7 +1154,7 @@ for (;;) {
     }
     break
   }
-  if (land.next === 'owner') { yours.push(`touches the owner's paths: ${land.reason}`); await markPassed(); break }
+  if (land.next === 'owner') { yours.push(`touches the owner's paths: ${land.reason}`); measured.held.push('owner-paths'); await markPassed(); break }
   if (land.next === 'stop') { reasons.push(`it did not land: ${how}${STOP_HELP[land.cause] ? `; ${STOP_HELP[land.cause]}` : ''}`); break }
   // retry, review, merge-main and fix: each cause has its own rounds.
   const stop = giveUp('merge', [land.cause])
@@ -1190,6 +1192,8 @@ if (ship && landTried && !landed && !holdDone) {
 }
 
 const outcome = landed ? 'merged' : !ship ? 'failed' : waits().length ? 'escalated' : 'clean'
+if (reasons.length) measured.held.push('problem')
+if (outcome === 'clean') measured.held.push('land-off')
 let parents = null
 if (landed) {
   parents = await command('parents', 'Ship', `batch-parents ${merged.join(' ')}`, { json: PARENTS, retry: false })
