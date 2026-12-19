@@ -224,7 +224,7 @@ def stamped(r):
     the plugin updated or the settings changed. Unreadable, the round is recorded without."""
     try:
         import rounds
-        return dict(r, plugin=rounds.plugin_commit(), settings=rounds.shaping())
+        return dict(r, plugin=rounds.plugin_commit(), workflow=rounds.workflow_version(), settings=rounds.shaping())
     except Exception as e:  # noqa: BLE001 - never a round's loss
         sys.stderr.write(f"panel: the round's version and settings weren't read ({e})\n")
         return r

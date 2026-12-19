@@ -216,6 +216,7 @@ done
 # The round records' bucket, and the command that prints its credentials, are for the owner's session alone.
 for r in builder gater reader runner command; do
     check "$r" 2 'batch-bucket --pull'
+    check "$r" 2 'batch-retro --done'
     check "$r" 2 'grep BATCH_S3_KEY_CMD /x/batch.env'
 done
 # The security review's bypasses: each is refused.

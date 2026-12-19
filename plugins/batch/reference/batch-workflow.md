@@ -50,6 +50,7 @@ Each step runs through these parts of the plugin:
 - [Report](#report)
 - [What each command does](#what-each-command-does)
 - [Round records](#round-records)
+- [Retro](#retro)
 - [Telemetry](#telemetry)
 - [Board](#board)
 - [Stopping and resuming](#stopping-and-resuming)
@@ -99,7 +100,7 @@ A run goes on, a round at a time, until every issue it was given is closed or wa
 
 1. `batch-next` keeps every finished round's [record](#round-records) and sends its [telemetry](#telemetry); after a `failed` round, `next` names the `batch-tally` command that does. Tell the owner the round's verdict in a line or two; the PR carries it as a comment ([Report](#report)), unless the result's `commented` is false, and then `next` says to give the owner the verdict and reasons yourself. A round that landed at the reviewed head removed its integration worktree and local branch itself ([Merged branch](#merged-branch)); when the result's `cleanup` says they stay, or for a PR the owner merged later, remove them as in [After the run](#after-the-run). For a PR that waits on the owner, delete its worktree's build output. Put each of `unasked` on the panel: `batch-panel ask --issue <n>` with `{"title", "batch", "questions"}` on stdin, as in [Panel](#panel).
 2. A `failed` round starts no other: say why and stop.
-3. Run the command in the result's `next`, `batch-next --args '<next_args>'`, and do what it prints:
+3. Run the command in the result's `next`, `batch-next --args '<next_args>'`, pass on its line when a [retro](#retro) is due, and do what it prints:
    - `run`: start `/batch:batch` again with its `args`, unchanged.
    - `wait`: nothing can build until the owner answers, merges or unpauses. Tell the owner, then run the same command with `--wait` as a background command, which costs nothing and wakes the session when it isn't `wait` any more.
    - `done`: tell the owner what was left out, and stop.
@@ -441,7 +442,7 @@ After a merge at the reviewed head (never one at a head that wasn't reviewed), `
 
 Each finished round leaves one permanent record, `history/<batch>.json` in the state folder, whether or not telemetry is on. `batch-tally` works it out from what Claude Code keeps of the round's workflow runs, so it costs no step and no tokens; `batch-next` runs it for every finished round not kept yet. It is what to read to see whether a change to the workflow helped. It holds words too (findings, reasons), so it is readable by its owner alone, and only its numbers go to [telemetry](#telemetry).
 
-- **`version` and `settings`:** the plugin's commit and the settings that shape a round, stamped by `batch-panel round` as the round ends; a digest of the workflow script; and the run's `max`, `parallel` and `land`. Compare rounds only where these are alike.
+- **`version` and `settings`:** the plugin's commit, a digest of its files that shape a round (`workflow`: a commit that changes only what measures rounds leaves it the same) and the settings that shape one, stamped by `batch-panel round` as the round ends; a digest of the workflow script; and the run's `max`, `parallel` and `land`. Compare rounds only where `workflow`, the script's digest and the settings are alike.
 - **`seconds` and `waited_on`:** the round's time, and each second of it charged to the step the round was waiting on, by `phase` and by `role`; `path` lists those steps in order. Steps overlap, so their own times don't add up to the round's; these, with `idle_s` (no step running), do. A round stopped and resumed, or run again in a later session, went in several `legs`: it counts their time, `between_runs_s` is the gap, and there is no `path`.
 - **`issues`:** each one's outcome, when it was triaged, built and merged, what it was built after, and what its build waited for, in turn: a blocker, an issue it shares files with, a build slot, room on the computer. **`left`:** the issues left out, each with its reason's `kind`. **`build_parallelism`:** how many builds ran at once, on average while any did, and at most.
 - **`passes` and `findings`:** each review pass, and each finding with the lenses that found it, whether the first refuter doubted it, Jev's word, and its `fate`: `refuted`, `jev-dropped`, `fixed`, `disputed` (its fixer disputed it and a refuter agreed) or `open`. They are rebuilt from the steps' answers; `findings_agree` is false when the script counted otherwise.
@@ -461,6 +462,18 @@ The run file is Claude Code's own and undocumented. Without it, or with one of a
 
 **The bucket.** With `BATCH_S3_URL` and `BATCH_S3_BUCKET` set, `batch-next` copies both files of each round to the project's S3 bucket (`batch-bucket --push`) when they are new or have changed, under `<prefix>/<project>/<batch>/<run>/`, where `<run>` is the round's first workflow run: two computers can give two rounds one batch id. The transcripts never go. A copy that fails is a warning, and waits for the next round. `batch-bucket --pull` brings down the rounds other computers ran, to `history/bucket/<batch>/<run>/`, apart from this computer's own: `batch-tally` neither updates them nor sends their telemetry. Both are the owner's session's, never a step's.
 
+## Retro
+
+The owner starts one with `/batch:retro`; `batch-next` says in a line when five rounds have ended on this computer since the last. `batch-retro` works out every figure from the [round records](#round-records), those of the project's bucket included, with or without a collector; the agent judges them and proposes. It applies nothing the owner hasn't approved.
+
+- **What is compared.** Only rounds of one workflow version and the same settings, the newest round's (`current`); the others are listed apart (`others`), never averaged in. Imported rounds are left out, and any whose record is short (`untimed_steps`, `unread_steps`) or whose findings were counted two ways; `left_out` says how many of each.
+- **What counts as merged.** A round whose PR reached the default branch, whether the workflow landed it or the owner merged it. An issue's tokens are the round's, with those of rounds that merged nothing, shared by the issues that did: the review, the gate and a failed round are part of the cost. A round whose PR still waits is left out of that figure until it merges or closes.
+- **The baseline** is the rounds up to the fifth that merged something. Before that there is nothing to conclude, and nothing is proposed: `batch-retro --done` refuses it. The rounds after it are compared with it, and five of those have to merge something before the difference means much.
+- **Proposals:** three at most, each with its evidence, the exact change, the gain expected, and the figure that would show it worked. `batch-retro --done` keeps them in the state folder's `retros.json`, with the owner's word on each and the figure as it was, so the next retro can say whether an approved one worked, by the rounds that ended since, and doesn't repeat a declined one.
+- **Where an approved one goes:** a project setting in that project's `.claude/batch.env`; `max`, `parallel` or `land` in the arguments the owner starts the next run with; a change to the plugin in an issue on its repository, which is public, with figures only, naming no project and quoting no question, finding or answer.
+- **What may be settled without the owner.** A retro may propose it for product behavior (`product_direction`) or a change to a recorded architecture decision (`adr_change`), one topic at a time, when at least ten questions went to the owner for that topic alone and nine in ten were answered as recommended, with no note and no change of mind. Never for a policy on data or privacy, a change to stored data, spending or terms, or the workflow's own guardrails; nor does a retro propose to change those (`BATCH_OWNER_PATHS`, `BATCH_GATE`, `BATCH_PR_GATE`, `BATCH_PREFLIGHT`, `BATCH_BUILDER_DENY`). No setting does this yet, so an approved one becomes an issue on the plugin.
+- **Quality beside speed.** Escaped defects aren't recorded yet, and the report says so: a faster round isn't shown to be a better one.
+
 ## Telemetry
 
 After each round `batch-tally` sends three kinds of `batch` record, and a fourth as each escalation ends, worked out from the [round's record](#round-records), once each. Cost isn't in them: Claude Code's own telemetry has each request's cost under its agent id. Never issue text, a finding, a reason or a decision's words, nor a file's name: only numbers, ids, kinds and outcomes. A round that ended over a week ago, or that was imported, isn't sent.
@@ -471,7 +484,7 @@ After each round `batch-tally` sends three kinds of `batch` record, and a fourth
 
 - **`batch_escalation`**, one per [escalation](#round-records), when it has ended (a skipped one that is answered after all, again, so the latest counts): its number in the log, kind, topics, issue or PR, outcome, choice, `wait_s`, the times, and Jev's scores. A change of mind after that isn't sent.
 
-All carry `ended_at`, the round's or the escalation's end (the record's own time is when it was sent), and `plugin` and `script`, the version that ran.
+All carry `ended_at`, the round's or the escalation's end (the record's own time is when it was sent), and `plugin`, `workflow` and `script`, the version that ran.
 
 - **The project tag.** Every record carries `project` (`BATCH_PROJECT`, by default the main checkout's folder name), as a resource label and an attribute, so one board shows every project's batches apart. The service is `batch-telemetry`.
 - **`batch_step`** and **`batch_capacity`** come from the role agents' hooks ([Board](#board)): a step's card (batch, phase, label, issue, column, card, status, model, effort, turns, tokens, elapsed time, agent id and type) and the host's room for builds.

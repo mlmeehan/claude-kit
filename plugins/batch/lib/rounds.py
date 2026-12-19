@@ -58,6 +58,28 @@ def plugin_commit():
     return out.stdout.strip()[:12] or None if out.returncode == 0 else None
 
 
+# What ships with the plugin but shapes no round: what measures one afterwards, and what only shows it. A change to these
+# alone leaves the workflow's version as it was. README.md, skills/ and the manifest are outside PARTS already.
+PARTS = ("workflows", "agents", "hooks", "bin", "lib", "reference")
+MEASURING = {"batch-tally", "batch-telemetry", "batch-record", "batch-bucket", "batch-retro", "rounds.py", "escalations.py", "retro.py",
+             "s3.py", "telemetry.py", "telemetry.sh", "dashboard.json", "dashboard-trends.json", "panel.html"}
+MEASURING_SECTIONS = ("Contents", "Round records", "Retro", "Telemetry", "Board")
+
+
+def workflow_version():
+    """A digest of the files that shape a round: two plugin commits with the same one ran the same workflow."""
+    h = hashlib.sha256()
+    for p in sorted(x for part in PARTS for x in (LIB.parent / part).rglob("*")):
+        if not p.is_file() or p.name in MEASURING or p.suffix == ".pyc":
+            continue
+        data = p.read_bytes()
+        if p.name == "batch-workflow.md":
+            parts = re.split(r"^(?=## )", data.decode("utf-8"), flags=re.M)
+            data = "".join(x for x in parts if x.split("\n", 1)[0][3:].strip() not in MEASURING_SECTIONS).encode()
+        h.update(f"{p.relative_to(LIB.parent).as_posix()}\0{hashlib.sha256(data).hexdigest()}\n".encode())
+    return h.hexdigest()[:12]
+
+
 def shaping():
     return {k: setting(k) for k in SHAPING if setting(k)}
 
@@ -554,10 +576,10 @@ def outcome_of(run):
 
 
 def version(run, rnd):
-    """What ran: the plugin's commit, as stamped when the round was recorded, and a digest of the workflow script, which
-    tells two versions apart when no commit was stamped."""
+    """What ran: the plugin's commit and workflow_version(), as stamped when the round was recorded, and a digest of the
+    workflow script, which tells two versions apart when neither was stamped."""
     script = run.meta.get("script")
-    return {"plugin": rnd.get("plugin"), "script": hashlib.sha256(script.encode()).hexdigest()[:12] if isinstance(script, str) and script else None}
+    return {"plugin": rnd.get("plugin"), "workflow": rnd.get("workflow"), "script": hashlib.sha256(script.encode()).hexdigest()[:12] if isinstance(script, str) and script else None}
 
 
 def settings_of(run, rnd, xs):

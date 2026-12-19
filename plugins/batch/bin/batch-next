@@ -14,8 +14,8 @@ BATCH_PASSED_LABEL: it waits on the owner) and that a waiting issue needs. Wheth
 for the run is its `kind`, never its words; a kind it doesn't know exits 1. Closes a parent whose sub-issues are all
 closed (batch-parents). First it keeps the record of every finished round not kept yet, reads what became of
 the PRs left to the owner, and sends their telemetry (batch-tally --pending --send), then copies the records to the
-project's bucket when it has one (batch-bucket --push); a failure in either is only a warning. Exits 0, 2 on usage, 1
-when GitHub can't be read (with --wait, it tries again).
+project's bucket when it has one (batch-bucket --push), and says on stderr when a retro is due (batch-retro --due); a
+failure in any is only a warning. Exits 0, 2 on usage, 1 when GitHub can't be read (with --wait, it tries again).
 """
 import argparse
 import json
@@ -124,6 +124,16 @@ def copy():
         sys.stderr.write(f"next: batch-bucket didn't run ({type(e).__name__}); the records wait for the next round\n")
 
 
+def remind():
+    """Says so when five rounds have ended here since the last retro. Not knowing is no reason to say anything."""
+    try:
+        r = subprocess.run([str(HERE / "batch-retro"), "--due"], capture_output=True, text=True, timeout=30)
+        if r.returncode == 0 and int(r.stdout) >= 5:
+            sys.stderr.write("next: five rounds have ended since the last retro: tell the owner /batch:retro is due\n")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wait", action="store_true")
@@ -140,6 +150,7 @@ def main():
     args = {k: v for k, v in args.items() if k not in ("batch", "base")}
     tally()
     copy()
+    remind()
     while True:
         before = stamp()
         try:

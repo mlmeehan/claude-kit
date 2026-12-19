@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Reads the past rounds for a retro (the runbook, Retro): every sum /batch:retro tells the owner is worked out here.
+
+  batch-retro [--offline]   prints the report, one JSON object (lib/retro.py says what is in it)
+  batch-retro --done        ends the retro: stdin is the list of its proposals, each with the owner's word on it
+  batch-retro --due         prints how many rounds ended on this computer since the last retro, up to five (batch-next)
+
+Before it reads, it brings the records up to date as batch-next does (batch-tally --pending --send: what the owner
+answered and merged since), and, with a bucket set, brings down the other computers' (batch-bucket --pull). Either
+failing is a line in the report's `notes`, and the records that are here are read; --offline does neither.
+
+A proposal: {"what", "change", "kind": "setting" | "run" | "plugin" | "settle", "figure": the one it is to move,
+"approved": true | false, "topic": with settle, "issue": once there is one}. They are kept in <state>/retros.json, which no other
+computer reads. --done takes at most three, none before there is a baseline, and one topic to settle at a time.
+
+The report holds figures, ids and fixed words only, but for the words of past proposals, and the settings, which are the
+owner's own. Exits 0, 1 when --done refuses (nothing is kept), 2 on usage.
+"""
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from common import setting  # noqa: E402
+import retro  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+
+
+def refresh():
+    """Runs the two, and returns a line for each that failed."""
+    notes = []
+    todo = [["batch-tally", "--pending", "--send"]]
+    if setting("BATCH_S3_URL") or setting("BATCH_S3_BUCKET"):
+        todo.append(["batch-bucket", "--pull"])
+    for cmd in todo:
+        try:
+            r = subprocess.run([str(HERE / cmd[0]), *cmd[1:]], capture_output=True, text=True, timeout=120)
+            if r.returncode != 0 or r.stderr.strip():
+                notes.append((r.stderr.strip() or f"{cmd[0]}: exit {r.returncode}").splitlines()[-1])
+        except (OSError, subprocess.SubprocessError) as e:
+            notes.append(f"{cmd[0]} didn't run ({type(e).__name__})")
+    return notes
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="batch-retro")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--offline", action="store_true")
+    g.add_argument("--done", action="store_true")
+    g.add_argument("--due", action="store_true")
+    a = ap.parse_args()
+    if a.due:
+        print(retro.due())
+        return 0
+    if a.done:
+        try:
+            print(json.dumps(retro.done(json.loads(sys.stdin.read()))))
+        except (ValueError, retro.Refused) as e:
+            print(f"batch-retro: {'stdin is not JSON' if isinstance(e, ValueError) else e}; nothing was kept", file=sys.stderr)
+            return 1
+        return 0
+    notes = [] if a.offline else refresh()
+    print(json.dumps({**retro.report(), "notes": notes}, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
