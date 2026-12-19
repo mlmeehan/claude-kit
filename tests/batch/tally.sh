@@ -86,6 +86,41 @@ agent "$d2" g2 claude-haiku 5 5 2031-02-03T11:30:00Z
 tally --batch "$B"
 check "two runs of a batch: both journals" q '.run.journals == 2 and .run.steps == 9' && check "  the time of both, not the gap between" q '.run.seconds == 3000 and .run.between_runs_s == 2400'
 
+# --unasked: questions the round's own step couldn't put on the panel, word for word from its run file.
+BU=2031-02-03-8
+du=$(printf '%s\n' 'triage #50 t50' | run s50 "$BU")
+agent "$du" t50 claude-opus 1 1 2031-02-03T12:00:00Z
+mkdir -p "$BATCH_JOURNALS_DIR/-proj/s50/workflows"
+cp "$state/panel.json" "$tmp/panel.before"
+asks() { (cd "$BATCH_ROOT" && "$root/batch-next" --unasked "$BU" "$@") >"$tmp/out" 2>"$tmp/err"; rc=$?; }
+p() { jq -e "$1" "$state/panel.json" >/dev/null; }
+asks
+check "--unasked before the run has ended: says to do it by hand, exit 1" test "$rc" = 1 && check "  says so" grep -q "batch-panel ask" "$tmp/err"
+jq -n '{result: {unasked: [{issue: 50, title: "T", questions: [
+  {id: "D1", kind: "question", question: "Is it \"a\" or `b`,\nand $(why)?", options: ["a – é", "b"], recommendation: "b", recommended: 1, why: "it'"'"'s said"},
+  {id: "D2", kind: "task", question: "Buy a key", options: [], recommendation: "", why: "w"}]}]}}' >"$BATCH_JOURNALS_DIR/-proj/s50/workflows/wf_1.json"
+asks
+# shellcheck disable=SC2016 # the $( ) is the question's own text, and must arrive as it is
+check "  once it has: on the panel" test "$rc" = 0 && check "  word for word" p '.issues["50"] | .title == "T" and [.questions[].id] == ["D1", "D2"] and (.questions[0] | .question == "Is it \"a\" or `b`,\nand $(why)?" and .options == ["a – é", "b"] and .recommended == 1 and .why == "it'"'"'s said" and .batch == "'"$BU"'")'
+before=$(cksum "$state/panel.json" "$state/escalations.jsonl")
+asks
+check "  again: nothing more" test "$rc" = 0 -a "$before" = "$(cksum "$state/panel.json" "$state/escalations.jsonl")"
+jq '.issues["50"].questions |= [.[0] | .answer = "b"]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
+asks
+check "  one answered stays, and only the one missing is added" p '[.issues["50"].questions[] | "\(.id) \(.answer)"] == ["D1 b", "D2 "]'
+jq 'del(.issues["50"])' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
+asks --args '{}'
+check "  with --args, first, and then what is next" p '.issues["50"].questions | length == 2' && check "  says so" grep -q "put 2 questions of #50 on the panel" "$tmp/err"
+jq '.result.unasked[0].questions[0].id = "not an id"' "$BATCH_JOURNALS_DIR/-proj/s50/workflows/wf_1.json" >"$tmp/p" && mv "$tmp/p" "$BATCH_JOURNALS_DIR/-proj/s50/workflows/wf_1.json"
+jq 'del(.issues["50"])' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
+asks
+check "  one the panel refuses is named" test "$rc" = 1 && check "    by its issue" grep -q "#50: " "$tmp/err"
+(cd "$BATCH_ROOT" && "$root/batch-next" --unasked 'x;y') >"$tmp/out" 2>"$tmp/err"; rc=$?
+check "  a bad id: exit 2" test "$rc" = 2
+(cd "$BATCH_ROOT" && "$root/batch-next") >"$tmp/out" 2>"$tmp/err"; rc=$?
+check "batch-next with neither: exit 2" test "$rc" = 2
+mv "$tmp/panel.before" "$state/panel.json" && rm -rf "$BATCH_JOURNALS_DIR/-proj/s50" "$state/escalations.jsonl" "$state/history/$BU.json" "$state/history/escalations/$BU.json" "$state/tally/$BU.sent"
+
 # --pending: rounds with a journal and no mark.
 B2=2031-02-03-2
 d3=$(printf '%s\n' 'build #20 b20' | run s3 "$B2")

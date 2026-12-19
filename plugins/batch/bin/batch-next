@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What a batch run does next (the runbook, Rounds): the owner's session runs it after each round.
 
-  batch-next [--wait] --args JSON    the run's settings, as the round's result gives them (next_args)
+  batch-next [--unasked ID] [--wait] --args JSON    the run's settings, as the round's result gives them (next_args)
+  batch-next --unasked ID                           only puts round ID's unasked questions on the panel
 
 Prints one JSON object:
   {"do": "run", "args": {...}}     start another round: the Workflow tool's args
@@ -15,18 +16,25 @@ for the run is its `kind`, never its words; a kind it doesn't know exits 1. Clos
 closed (batch-parents). First it keeps the record of every finished round not kept yet, reads what became of
 the PRs left to the owner, and sends their telemetry (batch-tally --pending --send), then copies the records to the
 project's bucket when it has one (batch-bucket --push), and says on stderr when a retro is due (batch-retro --due); a
-failure in any is only a warning. Exits 0, 2 on usage, 1 when GitHub can't be read (with --wait, it tries again).
+failure in any is only a warning.
+
+--unasked puts the questions that round couldn't (the result's `unasked`: the command model retypes them, and can get a
+character wrong) on the panel, word for word from the run's own file, before anything else: what is next is then
+`wait`, not `done`. One already there, answered or not, stays as it is. When one can't be put there, it says on stderr
+to do it by hand, and the rest goes on; on its own, it then exits 1. Exits 0, 2 on usage, 1 when GitHub can't be read (with --wait, it tries again).
 """
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, GH, SKIP_KINDS, STATE, setting, BIN, LIB, ROOT  # noqa: E402
+from common import BATCH_BRANCH, BATCH_ID, GH, SKIP_KINDS, STATE, setting, BIN, LIB, ROOT  # noqa: E402
+import rounds  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 DIR = STATE
@@ -97,6 +105,34 @@ def stamp():
         return 0
 
 
+def unasked(batch):
+    """Puts the questions a round couldn't on the panel; True when each is there."""
+    lost = []
+    try:
+        its = [r for r in rounds.runs(batch).get(batch, []) if r.result]
+        if not its:
+            raise ValueError(f"no finished run of {batch} was found")
+        for u in rounds.dicts(its[-1].result.get("unasked")):
+            n = u.get("issue")
+            there = {" ".join(str(q.get("question")).split()): q.get("answer") for q in (panel().get("issues") or {}).get(str(n), {}).get("questions") or []}
+            new = [q for q in rounds.dicts(u.get("questions")) if " ".join(str(q.get("question")).split()) not in there]
+            if not new:
+                continue
+            # batch-panel takes an issue's open questions whole: one left out is withdrawn.
+            still = [q for q in rounds.dicts(u.get("questions")) if not there.get(" ".join(str(q.get("question")).split()))]
+            r = subprocess.run([sys.executable, str(HERE / "batch-panel"), "ask", "--issue", str(n)], capture_output=True, text=True, timeout=60,
+                               input=json.dumps({"title": u.get("title"), "batch": batch, "questions": still}))
+            if r.returncode != 0:
+                lost.append(f"#{n}: {(r.stderr.strip() or f'exit {r.returncode}').splitlines()[-1]}")
+            else:
+                sys.stderr.write(f"next: put {len(new)} question{'s' * (len(new) != 1)} of #{n} on the panel\n")
+    except (OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError) as e:
+        lost.append(str(e) or type(e).__name__)
+    if lost:
+        sys.stderr.write(f"next: not every unasked question reached the panel ({'; '.join(lost)}): put each of the result's unasked there with batch-panel ask, its JSON on stdin\n")
+    return not lost
+
+
 def tally():
     """Keeps the record of every finished round not kept yet, and sends its telemetry (batch-tally --pending --send):
     its own failure is a warning, never the run's."""
@@ -137,8 +173,15 @@ def remind():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wait", action="store_true")
-    ap.add_argument("--args", required=True)
+    ap.add_argument("--args")
+    ap.add_argument("--unasked", metavar="ID")
     a = ap.parse_args()
+    if a.args is None and (a.wait or not a.unasked):
+        ap.error("--args is required")
+    if a.unasked is not None and not re.fullmatch(BATCH_ID, a.unasked):
+        ap.error("--unasked takes a batch id")
+    if a.args is None:
+        sys.exit(0 if unasked(a.unasked) else 1)
     try:
         args = json.loads(a.args)
         if not isinstance(args, dict):
@@ -148,6 +191,8 @@ def main():
         sys.exit(2)
     # A round picks its own id and base.
     args = {k: v for k, v in args.items() if k not in ("batch", "base")}
+    if a.unasked:
+        unasked(a.unasked)
     tally()
     copy()
     remind()
