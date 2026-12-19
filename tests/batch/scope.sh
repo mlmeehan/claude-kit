@@ -11,6 +11,10 @@ check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures
 # The graph: issue -> title, state, labels, children (sub-issues) and blockers (blocked_by).
 #   100 (parent, blocked by 400) -> 101 (blocked by 200), 102 (parent) -> 103 (blocked by 300), 104 (closed)
 #   300 (parent) -> 301, 302 (wontfix);  500 unrelated;  700 <-> 701 a cycle;  800 has an open PR
+# and, with the milestone an issue is in (ms):
+#   milestone 3 holds 2000 (parent) -> 2001 (in none), 2002 (in 4), 2003 (in 3), 2005 (in none) -> 2006 (in 4);
+#   2010, blocked by 2020 (parent, in 4) -> 2021 (in 5), 2022 (in none);  2030 (closed), 2040 (needs-info, P1), 2050 (wontfix)
+#   milestone 6 holds 2100 (parent) -> 2101 (in 4), and 2110, blocked by 2100
 cat >"$tmp/graph.json" <<'EOF'
 {"100": {"children": [101, 102, 104], "blockers": [400]},
  "101": {"blockers": [200]}, "102": {"children": [103]}, "103": {"blockers": [300]}, "104": {"state": "closed"},
@@ -18,6 +22,12 @@ cat >"$tmp/graph.json" <<'EOF'
  "700": {"blockers": [701]}, "701": {"blockers": [700]}, "800": {}, "900": {"blockers": [901]}, "901": {},
  "50": {"children": [51, 52, 53, 54]}, "51": {}, "52": {"blockers": [51]}, "53": {"blockers": [52]}, "54": {},
  "70": {"children": CHILDREN}, "80": {"more": true},
+ "2000": {"ms": 3, "children": [2001, 2002, 2003, 2005]}, "2001": {}, "2002": {"ms": 4}, "2003": {"ms": 3, "labels": ["P2"]},
+ "2005": {"children": [2006]}, "2006": {"ms": 4},
+ "2010": {"ms": 3, "created": "2020", "blockers": [2020]}, "2020": {"ms": 4, "children": [2021, 2022]}, "2021": {"ms": 5}, "2022": {},
+ "2030": {"ms": 3, "state": "closed"}, "2040": {"ms": 3, "labels": ["needs-info", "P1"]}, "2050": {"ms": 3, "labels": ["wontfix"]},
+ "2100": {"ms": 6, "children": [2101]}, "2101": {"ms": 4}, "2110": {"ms": 6, "blockers": [2100]},
+ "2200": {"ms": 7}, "2201": {"ms": 7, "state": "closed"}, "2300": {"ms": 9, "state": "closed"},
  "60": {"children": [104]}, "61": {"blockers": [60]}, "62": {"labels": ["needs-info"]}, "63": {"labels": ["ready-for-human"]}}
 EOF
 perl -pi -e "s/CHILDREN/[$(seq 1001 1045 | paste -sd, -)]/" "$tmp/graph.json"
@@ -43,13 +53,25 @@ if a.startswith("issue list"):
     print(open(os.environ["FIX"] + "/queue.json").read()); sys.exit()
 if sys.argv[1:3] != ["api", "graphql"]: sys.exit(f"unexpected: {a}")
 open(os.environ["FIX"] + "/calls", "a").write("graphql\n")
+def ms(n):
+    m = g.get(str(n), {}).get("ms")
+    return m and {"number": m}
 def node(n):
     i = issue(n)
-    return {"number": n, "title": i["title"], "state": i["state"].upper()}
+    return {"number": n, "title": i["title"], "state": i["state"].upper(), "milestone": ms(n)}
+# A milestone's issues, 2 a page: 7 is closed, 8 holds nothing, 99 doesn't exist.
+if "milestone(number:" in a:
+    arg = dict(x.split("=", 1) for x in sys.argv if re.match(r"(number|after)=", x))
+    if os.environ.get("MS_FAIL"): sys.exit("gh: HTTP 502")
+    m = int(arg["number"])
+    held = [int(n) for n, d in g.items() if d.get("ms") == m and ("CLOSED" in a or d.get("state") != "closed")]
+    at = int(arg.get("after", 0))
+    print(json.dumps({"data": {"repository": {"milestone": None if m == 99 else {"number": m, "title": f"v{m}", "state": "CLOSED" if m == 7 else "OPEN",
+        "issues": {"pageInfo": {"hasNextPage": at + 2 < len(held), "endCursor": str(at + 2)}, "nodes": [node(n) for n in held[at:at + 2]]}}}}})); sys.exit()
 def full(n):
     d = g.get(str(n), {})
     edge = lambda k: {"pageInfo": {"hasNextPage": d.get("more", False)}, "nodes": [node(x) for x in d.get(k, [])]}
-    return dict(node(n), labels={"nodes": issue(n)["labels"]}, subIssues=edge("children"), blockedBy=edge("blockers"))
+    return dict(node(n), createdAt=d.get("created", "2024"), labels={"nodes": issue(n)["labels"]}, subIssues=edge("children"), blockedBy=edge("blockers"))
 print(json.dumps({"data": {"repository": {f"i{n}": full(int(n)) for n in re.findall(r"issue\(number: (\d+)\)", a)}}}))
 EOF
 chmod +x "$tmp/gh"
@@ -132,6 +154,48 @@ echo '[]' >"$tmp/queue.json"
 scope --queue
 check "queue: an empty queue is empty" is "(d['order'], d['queue_empty'])" "([], True)"
 
+# A milestone: its open issues and what they reach, read again each time, in the queue's order.
+why() { echo "{s['number']: (s['kind'], s['final'], s['why']) for s in d['skipped']}[$1]"; }
+orders() { echo "[o['number'] for o in d['order']]"; }
+scope --milestone 3
+check "milestone: exits 0" test $? = 0
+check "milestone: its issues and what they reach, P1 first, then P2, then what others wait on, then age" is "$(orders)" "[2040, 2003, 2021, 2022, 2010, 2001]"
+check "milestone: a blocker outside it is built, all of it, and waited on" is "[o['blocked_by'] for o in d['order'] if o['number'] == 2010]" "[[2021, 2022]]"
+check "milestone: a sub-issue in another milestone is left out, for good" is "$(why 2002)" "('other-milestone', True, 'in another milestone (4)')"
+check "milestone: at any depth" is "$(why 2006)" "('other-milestone', True, 'in another milestone (4)')"
+check "milestone: wontfix is skipped, needs-info taken in" is "$(why 2050)" "('label', True, 'labeled wontfix')"
+check "milestone: nothing else is skipped" is "sorted(s['number'] for s in d['skipped'])" "[2002, 2006, 2050]"
+check "milestone: it says which" is "d['milestone']" "{'number': 3, 'title': 'v3', 'state': 'open'}"
+scope --named 2000
+check "named: a sub-issue in another milestone is still taken" is "sorted($(orders))" "[2001, 2002, 2003, 2006]"
+check "named: and no milestone is given" is "'milestone' in d" "False"
+scope --milestone 6
+check "milestone: a sub-issue in another one is built when an issue in scope waits on its parent" is "([(o['number'], o['blocked_by']) for o in d['order']], d['skipped'])" "([(2101, []), (2110, [2101])], [])"
+scope --milestone 3 --exclude 2040 2021 --max 1
+check "milestone: --exclude and --max as with --named" is "($(orders), $(why 2010)[0], d['queue_empty'])" "([2003, 2022, 2001], 'waits-skipped', True)"
+scope --milestone 3 --status
+check "milestone --status: its closed issues are done" is "d['done']" "[{'number': 2030, 'title': 't2030'}]"
+scope --milestone 8
+check "milestone: one holding nothing is empty" is "(d['order'], d['skipped'], d['queue_empty'])" "([], [], True)"
+scope --milestone 7 --status
+check "milestone: a closed one builds nothing, and its open issues are left" is "($(orders), $(why 2200), d['milestone']['state'])" "([], ('milestone-closed', True, 'milestone 7 is closed'), 'closed')"
+check "milestone: its closed issues are still done" is "d['done']" "[{'number': 2201, 'title': 't2201'}]"
+scope --milestone 99
+check "milestone: one that isn't there builds nothing, exit 0" is "($?, d['order'], d['skipped'], d['milestone'])" "(0, [], [], {'number': 99, 'title': '', 'state': 'missing'})"
+MS_FAIL=1 scope --milestone 3
+check "milestone: GitHub unreadable exits 1" test $? = 1
+scope --milestone 3 --named 100
+check "milestone: not with named issues" test $? = 2
+scope --milestone 0
+check "milestone: 0 is no number" test $? = 2
+rm -f "$tmp/calls"
+scope --milestone 3 --probe
+check "--probe: only whether it can be run" is "d" "{'milestone': {'number': 3, 'title': 'v3', 'state': 'open'}}"
+check "--probe: in one call, reading no issue's graph" test "$(wc -l <"$tmp/calls")" -eq 1
+scope --queue --probe
+check "--probe is --milestone's" test $? = 2
+echo x >"$tmp/calls"
+
 # Branches on origin, and a round on an open PR's branch.
 repo=$tmp/repo
 git init -q --bare "$tmp/origin.git"
@@ -159,6 +223,9 @@ check "--on: the rest builds from main" is "{s['number']: s['why'] for s in d['s
 check "--on: which isn't final" is "[(s['kind'], s['final']) for s in d['skipped']]" "[('builds-from-main', False)]"
 rscope --named 50 --on origin/none
 check "--on: an unreadable branch exits 1" test $? = 1
+
+rscope --milestone 3 --on origin/51-batch-x
+check "--on: a milestone's round takes only what needs the branch" is "$(orders)" "[]"
 
 rm "$tmp/calls"
 scope --named 70 --max 98

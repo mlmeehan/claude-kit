@@ -261,6 +261,7 @@ panel up --issues 7 9
 check "up exits 0" test $? = 0
 check "up prints the address, 127.0.0.1, never localhost" grep -qx "http://127.0.0.1:$port" "$tmp/out"
 check "up records the run's issues" is "d['goal']" "[7, 9]"
+check "  and no milestone" is "d['milestone']" "None"
 base=http://127.0.0.1:$port
 pid() { curl -s "$base/api/version" | python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])'; }
 # token_of [ADDRESS]: the token the page at ADDRESS carries, read as the JSON string it is.
@@ -415,10 +416,18 @@ check "so is the skip's undoing" test "$(post skip '{"issue":9,"skip":false}')" 
 sleep 1
 check "neither reads the issues from GitHub again" test "$(reads)" = "$n"
 check "and the page shows both" test "$(why)" = "answered: joins the round if it is still building, else the next|taken back in"
+panel up --milestone 3
+check "up --milestone records it, in place of the issues" is "(d['goal'], d['milestone'])" "([], 3)"
+check "  and the page is told" test "$(curl -s "$base/api/state" | jq -c '[.goal, .milestone]')" = '[[],3]'
+panel up --issues 7 --milestone 3
+check "  it doesn't take both" test $? = 2
 ask 8 t B4 '[{"id":"gone","kind":"notready","question":"Nothing.","options":["Close the issue"]}]'
 post answer '{"issue":8,"id":"gone","answer":"Close the issue"}' >/dev/null
 more() { for _ in $(seq 50); do [[ $(reads) -gt $n ]] && return; sleep 0.1; done; return 1; }
 check "closing an issue does" more
+check "  and it reads the milestone's scope" bash -c "tail -1 '$tmp/scoped' | grep -qx -- '--milestone 3 --max 998 --status'"
+panel up
+check "up alone is the queue" is "(d['goal'], d['milestone'])" "([], None)"
 rm "$tmp/scope.json"
 
 # --- leftover work
@@ -611,6 +620,16 @@ echo '{"order": [{"number": 8}], "skipped": [], "finished": []}' >"$tmp/after.js
 next --args "$A"
 check "a finished parent is closed" grep -qx 71 "$tmp/parents"
 check "and the scope read again" says '{"do": "run", "args": {"issues": [7], "land": false}}'
+next --args '{"milestone": 3, "exclude": [5]}'
+check "a milestone is asked for, each time" grep -q '^--milestone 3 --exclude 5 --max' "$tmp/scoped"
+check "  and goes on to the next round" says '{"do": "run", "args": {"milestone": 3, "exclude": [5]}}'
+echo '{"order": [], "skipped": [{"number": 1, "kind": "other-milestone", "why": "in another milestone (4)"}], "finished": [], "milestone": {"number": 3, "title": "v1", "state": "open"}}' >"$tmp/scope.json"
+next --args '{"milestone": 3}'
+check "done says which milestone, for the owner to close" says '{"do": "done", "left": ["#1: in another milestone (4)"], "milestone": {"number": 3, "title": "v1", "state": "open"}}'
+echo '{"order": [], "skipped": [{"number": 1, "kind": "milestone-closed", "why": "milestone 3 is closed"}], "finished": [], "milestone": {"number": 3, "title": "v1", "state": "closed"}}' >"$tmp/scope.json"
+next --wait --args '{"milestone": 3}'
+check "a milestone closed while the run goes on ends it, waiting on nothing" says '{"do": "done", "left": ["#1: milestone 3 is closed"], "milestone": {"number": 3, "title": "v1", "state": "closed"}}'
+echo '{"order": [{"number": 8}], "skipped": [], "finished": []}' >"$tmp/scope.json"
 next --args '{}'
 check "with no issue named, the queue is asked, as the Selection step ranks it" grep -q '^--queue --max' "$tmp/scoped"
 touch "$tmp/gh_down"

@@ -1,9 +1,9 @@
 export const meta = {
   name: 'batch',
   description: 'One round of a batch run: check the settings and claim a batch id, resolve the issues in scope, triage with Jev, build each in its own worktree into an integration branch (blockers first), review the whole branch, gate, open the PR, wait for CI, then land it or report the verdict to the owner',
-  whenToUse: 'From an owner session, one workflow run per round, until the issues named are done: batch-runbook Rounds',
+  whenToUse: 'From an owner session, one workflow run per round, until the issues named, or the milestone, are done: batch-runbook Rounds',
   phases: [
-    { title: 'Select', detail: 'settings and the Jev check, then the batch id; named issues and the graph they reach, else the queue by priority' },
+    { title: 'Select', detail: 'settings and the Jev check, then the batch id; named issues or a milestone and the graph they reach, else the queue by priority' },
     { title: 'Triage', detail: 'brief, Jev triage set, Decider plus Jev decision set; questions go to the panel, and an issue too large is split' },
     { title: 'Build', detail: 'blockers first, capacity-gated; implement, test, self-review, merge to integration, clean up; issues answered meanwhile join' },
     { title: 'Review', detail: 'the whole branch once all its issues merged, by two lenses that each read all of it: spec and standards; refute plus Jev finding set' },
@@ -13,26 +13,31 @@ export const meta = {
   ],
 }
 
-// args: issue numbers as a slash command passes them ('48', '#48, 50'), a number or an array of them, nothing (the
-// queue), or the object, also as JSON text: { batch: 'YYYY-MM-DD-k' (default: batch-id claims the next), issues: [n] (named: only they and what they reach), exclude: [n],
+// args: issue numbers as a slash command passes them ('48', '#48, 50'), a number or an array of them, 'milestone 3',
+// nothing (the queue), or the object, also as JSON text: { batch: 'YYYY-MM-DD-k' (default: batch-id claims the next), issues: [n] (named: only they and what they reach),
+// milestone: n (in place of issues: what it holds as each round starts, and what that reaches), exclude: [n],
 // base: 'origin/main' or a passed batch PR's branch, max: 10, parallel: 3,
 // land: true (merge a clean batch through batch-land; false reports and stops) }
 // Anything else is refused: a word it doesn't know ("48 don't land") would otherwise run with land on.
 const ID = /^\d{4}-\d{2}-\d{2}-[1-9]\d*$/
 const readArgs = (raw) => {
-  const refuse = (why) => { throw new Error(`batch args: ${why}. Give issue numbers, or the object in the batch runbook's Starting a run`) }
+  const refuse = (why) => { throw new Error(`batch args: ${why}. Give issue numbers, milestone <number>, or the object in the batch runbook's Starting a run`) }
+  // By number only: a title can be a number too, and it is free text, which never goes on a command line.
+  const milestone = (x) => (typeof x === 'number' || typeof x === 'string') && /^#?[1-9]\d*$/.test(String(x).trim()) ? Number(String(x).replace('#', ''))
+    : refuse(`a milestone is given by its number, the one in its GitHub URL (.../milestone/<number>), not ${JSON.stringify(x)}`)
   const numbers = (v, what) => [...new Set((Array.isArray(v) ? v : [v]).map((x) =>
     (typeof x === 'number' || typeof x === 'string') && /^#?[1-9]\d*$/.test(String(x)) ? Number(String(x).replace('#', '')) : refuse(`${what} holds ${JSON.stringify(x)}, not an issue number`)))]
   let v = raw === undefined || raw === null ? {} : raw
   if (typeof v === 'string') {
     const text = v.trim()
     if (/^[[{]/.test(text)) { try { v = JSON.parse(text) } catch { refuse('the JSON does not parse') } }
+    else if (/^milestone\b/i.test(text)) v = { milestone: text.slice('milestone'.length).trim() }
     else v = text ? { issues: text.split(/[\s,]+/).filter(Boolean) } : {}
   }
   if (Array.isArray(v) || typeof v !== 'object') v = { issues: v }
   const count = (x) => Number.isInteger(x) && x > 0
   const rules = {
-    batch: (x) => typeof x === 'string' && ID.test(x), issues: () => true, exclude: () => true, max: count, parallel: count,
+    batch: (x) => typeof x === 'string' && ID.test(x), issues: () => true, milestone: () => true, exclude: () => true, max: count, parallel: count,
     base: (x) => typeof x === 'string' && /^[\w./-]+$/.test(x), land: (x) => typeof x === 'boolean',
   }
   const out = {}
@@ -40,8 +45,9 @@ const readArgs = (raw) => {
     if (!rules[k]) refuse(`unknown key ${JSON.stringify(k)}`)
     if (x === undefined || x === null) continue
     if (!rules[k](x)) refuse(`${k} can't be ${JSON.stringify(x)}`)
-    out[k] = k === 'issues' || k === 'exclude' ? numbers(x, k) : x
+    out[k] = k === 'issues' || k === 'exclude' ? numbers(x, k) : k === 'milestone' ? milestone(x) : x
   }
+  if (out.milestone && out.issues && out.issues.length) refuse('a run takes a milestone or issues, not both')
   return out
 }
 const A = readArgs(args)
@@ -51,7 +57,9 @@ const MAX = A.max || 10
 const PAR = A.parallel || 3
 const BASE = A.base || 'origin/main'
 const ON = BASE === 'origin/main' ? '' : ` --on ${BASE}` // a round on an open PR's branch takes only what needs it
+// What the run was given, as batch-scope and batch-panel take it ('': the queue).
 const NAMED = Array.isArray(A.issues) && A.issues.length > 0
+const GIVEN = NAMED ? `--named ${A.issues.join(' ')}` : A.milestone ? `--milestone ${A.milestone}` : ''
 // Each judging step's agent reads its section of the plugin's runbook first; a command step reads none (command()).
 const RB = "your section of the batch runbook (run batch-runbook '<section>', with the section named below)"
 // The owner's paths (BATCH_OWNER_PATHS: a batch touching one passes, stays a draft and waits on the owner) are
@@ -97,10 +105,12 @@ const CMD = S({ exit: INT, out: STR })
 // The JSON a script prints, parsed here: command() checks it has the shape below, or the step counts as dead.
 // batch-settings --start's JSON: the settings, and a result for each other part of the start: jev_ok whether Jev
 // answers (null: Jev is off, and nothing was asked), landing the PRs left labeled batch-landing (null: not listed).
-// startWord holds the parts to what the settings say.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {} })
+// milestone: the run's, once GitHub said it is open (null: it isn't, and why is a problem; or the run has none).
+// startWord holds the parts to what the settings say, and the milestone to the one the run was given.
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {}, milestone: {} })
 const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) &&
   (v.preflight ? !!v.preflight_ok && typeof v.preflight_ok.ok === 'boolean' && typeof v.preflight_ok.why === 'string' : v.preflight_ok === null) &&
+  (v.milestone === null ? !A.milestone || v.problems.length > 0 : v.milestone === A.milestone) &&
   (v.landing === null || (Array.isArray(v.landing) && v.landing.every((n) => Number.isInteger(n) && n > 0)))
 const SCOPE = S({
   order: ARR(S({ number: INT, title: STR, blocked_by: ARR(INT) })),
@@ -306,8 +316,8 @@ const holdPr = async (label, ph, pr, sha) => {
 
 // The start is one step, batch-settings --start, which reads each part whatever the others found: the settings, the Jev
 // check and the PRs left landing. The decisions are the script's. The settings' problems (batch-settings --check's: no
-// gate, an owner pattern grep -E refuses, a panel port that isn't one) fail the round before an id is claimed.
-const conf = await command('settings', 'Select', 'batch-settings --start', { json: SETTINGS, wait: true, check: startWord })
+// gate, an owner pattern grep -E refuses, a panel port that isn't one; a milestone that isn't open) fail the round before an id is claimed.
+const conf = await command('settings', 'Select', `batch-settings --start${A.milestone ? ` --milestone ${A.milestone}` : ''}`, { json: SETTINGS, wait: true, check: startWord })
 if (!conf) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the settings step died'] }
 if (conf.problems.length) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: conf.problems }
 if (!conf.gate) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the project sets no gate: set BATCH_GATE in .claude/batch.env to the command its CI runs'] }
@@ -382,7 +392,7 @@ const b64 = (v) => {
   return `'${out}' --sum ${sumBytes(bytes)}`
 }
 
-const pn = await command('panel', 'Select', `batch-panel up${NAMED ? ` --issues ${A.issues.join(' ')}` : ''}`)
+const pn = await command('panel', 'Select', `batch-panel up${GIVEN && ` ${GIVEN.replace('--named', '--issues')}`}`)
 log(pn ? `panel: ${pn.out.trim()}` : "the panel didn't start: run batch-panel up")
 // finish: the round's result, recorded on the panel, its cleanup (a merge to look at again, a worktree left) among its
 // reasons, and the issues whose answers couldn't be read (answers_unread) beside them. An issue that got nowhere counts
@@ -428,14 +438,14 @@ const finish = async ({ report = null, ...result }) => {
   return { ...result, measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${then}` }
 }
 
-const sel = NAMED
-  ? await command('scope', 'Select', `batch-scope --named ${A.issues.join(' ')}${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max 98`,
+const sel = GIVEN
+  ? await command('scope', 'Select', `batch-scope ${GIVEN}${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max 98`,
     { json: SCOPE, model: 'sonnet', retry: false })
   : await command('select', 'Select', `batch-scope --queue${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max ${MAX}`,
     { json: SCOPE, model: 'sonnet', retry: false })
-if (!sel) return finish({ batch: A.batch, outcome: 'failed', step: NAMED ? 'scope' : 'select', reasons: ['it died'] })
+if (!sel) return finish({ batch: A.batch, outcome: 'failed', step: GIVEN ? 'scope' : 'select', reasons: ['it died'] })
 if (!sel.order.length) return finish({ batch: A.batch, outcome: 'nothing', queue_empty: sel.queue_empty, skipped: sel.skipped, parents: sel.parents })
-log(`${sel.order.length} in build order; ${sel.skipped.length} skipped${NAMED ? ` (scope of ${A.issues.map((n) => '#' + n).join(' ')})` : ''}`)
+log(`${sel.order.length} in build order; ${sel.skipped.length} skipped${GIVEN && ` (scope of ${NAMED ? A.issues.map((n) => '#' + n).join(' ') : `milestone ${A.milestone}`})`}`)
 const blockersOf = Object.fromEntries(sel.order.map((c) => [c.number, c.blocked_by || []]))
 
 // What earlier rounds, or a run that died, left unfinished: the next build of an issue starts from it.

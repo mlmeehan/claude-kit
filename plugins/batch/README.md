@@ -13,8 +13,11 @@ Issues the owner answers while the round builds join it. An issue too large for 
 ```
 /plugin install batch@claude-kit
 /batch:batch 48 50        # named issues, with their sub-issues and blockers
+/batch:batch milestone 3  # a GitHub milestone's open issues, with theirs: the number in its URL
 /batch:batch              # the queue: open issues labeled ready-for-agent or needs-triage
 ```
+
+A milestone is read again before each round, so you can add or take out issues while the run goes on, and close it to stop the run after the round under way. A sub-issue you put in another milestone is left for that one, unless something in this run waits on it. The run never closes the milestone itself.
 
 The workflow's rules live in its runbook, [`reference/batch-workflow.md`](reference/batch-workflow.md). The agents that judge or write read their section with `batch-runbook '<section>'`; the command role reads none, its rules being in its own definition.
 

@@ -228,6 +228,8 @@ SKIP_KINDS = {
     "blocker-outside": True,   # an open blocker outside the batch (--ranked, --queue)
     "label": True,             # labeled wontfix or batch, or (--ranked, --queue) needs-info or ready-for-human
     "excluded": True,          # in --exclude
+    "other-milestone": True,   # --milestone: a sub-issue in another milestone, which nothing in scope waits on
+    "milestone-closed": True,  # --milestone: the run's milestone isn't open any more
     "owner-skipped": True,     # skipped by the owner on the panel
     "owner-question": False,   # a question open on the panel
     "open-pr": False,          # an open PR closes it

@@ -7,7 +7,8 @@
 Prints one JSON object:
   {"do": "run", "args": {...}}     start another round: the Workflow tool's args
   {"do": "wait", "why": [...]}     nothing can build until the owner answers, merges or unpauses
-  {"do": "done", "left": [...]}    nothing is left but what the owner skipped or excluded
+  {"do": "done", "left": [...]}    nothing is left but what the owner skipped or excluded, or a closed milestone's
+                                   issues; over a milestone, with "milestone": {"number", "title", "state"}
 
 --wait keeps looking until it isn't `wait`: at once when the panel changes, and every five minutes for GitHub. A round
 starts from origin/main; when nothing there can build, from the oldest open batch PR that passed (labeled
@@ -61,8 +62,8 @@ def panel():
 
 
 def scope(args, on=None):
-    # Named issues, or the queue as the Selection step ranks it (batch-scope --queue).
-    which = ["--named", *map(str, args["issues"])] if args.get("issues") else ["--queue"]
+    # Named issues, a milestone as it is now, or the queue as the Selection step ranks it (batch-scope --queue).
+    which = ["--named", *map(str, args["issues"])] if args.get("issues") else ["--milestone", str(args["milestone"])] if args.get("milestone") else ["--queue"]
     ex = args.get("exclude") or []
     return json.loads(sh(sys.executable, str(BIN / "batch-scope"), *which, *(["--exclude", *map(str, ex)] if ex else []), "--max", "998", *(["--on", on] if on else [])))
 
@@ -95,7 +96,7 @@ def decide(args):
     waiting = [f"#{x['number']}: {x['why']}" for x in s["skipped"] if not final(x)]
     if waiting:
         return {"do": "wait", "why": waiting}
-    return {"do": "done", "left": [f"#{x['number']}: {x['why']}" for x in s["skipped"]]}
+    return {"do": "done", "left": [f"#{x['number']}: {x['why']}" for x in s["skipped"]], **({"milestone": s["milestone"]} if s.get("milestone") else {})}
 
 
 def stamp():

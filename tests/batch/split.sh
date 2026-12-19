@@ -33,8 +33,9 @@ if a[:2] == ["api", "user"]:
     print(json.dumps({"login": "me"})); sys.exit()
 if path.startswith("repos/{owner}/{repo}/issues?"):
     print(json.dumps([dict(x, user={"login": x.get("by", "me")}) for x in iss.values() if "needs-triage" in x["labels"]])); sys.exit()
-if a[:2] == ["issue", "view"] and a[3:] == ["--json", "labels"]:
-    print(json.dumps({"labels": [{"name": l} for l in iss[a[2]]["labels"]]}))
+if a[:2] == ["issue", "view"] and a[3:] == ["--json", "labels,milestone"]:
+    m = iss[a[2]].get("milestone")
+    print(json.dumps({"labels": [{"name": l} for l in iss[a[2]]["labels"]], "milestone": m and {"number": m, "title": "v1"}}))
 elif m := re.fullmatch(r"repos/\{owner\}/\{repo\}/issues/(\d+)/sub_issues", path):
     if "POST" in a:
         st["subs"].setdefault(m[1], []).append(by_id(int(a[a.index("-F") + 1].split("=")[1]))["number"])
@@ -50,7 +51,7 @@ elif m := re.fullmatch(r"repos/\{owner\}/\{repo\}/issues/(\d+)/dependencies/bloc
 elif path == "repos/{owner}/{repo}/issues" and a[a.index("--input") + 1] == "-":
     d = json.loads(sys.stdin.read())
     n = max(int(k) for k in iss) + 1
-    iss[str(n)] = {"id": 9000 + n, "number": n, "title": d["title"], "body": d["body"], "labels": d["labels"]}
+    iss[str(n)] = {"id": 9000 + n, "number": n, "title": d["title"], "body": d["body"], "labels": d["labels"], **({"milestone": d["milestone"]} if "milestone" in d else {})}
     save(); print(json.dumps(iss[str(n)]))
 else:
     sys.exit(f"unexpected: {a}")
@@ -90,6 +91,7 @@ check "the hostile title reaches GitHub intact" same title "$evil_t"
 check "the hostile body too, its last line the split's mark" same body "$evil_b"$'\n\n<!-- batch-split of #5 -->'
 check "no title or body is on any command line" bash -c "! grep -qE 'rm -rf|second|three|nïcode' '$tmp/argv.log'"
 check "labels: needs-triage and the issue's own, not its triage ones" sis "[s['issues'][n]['labels'] for n in ('7', '8', '9')]" "[['needs-triage', 'area:ui'], ['needs-triage', 'area:ui'], ['needs-triage', 'area:ui']]"
+check "with no milestone on the issue, none on its parts" sis "['milestone' in s['issues'][n] for n in ('7', '8', '9')]" "[False, False, False]"
 check "each is a sub-issue of the issue" sis "s['subs']" "{'5': [7, 8, 9]}"
 check "dependencies follow after" sis "s['blocked']" "{'8': [9007], '9': [9007, 9008]}"
 check "nothing on the issue changes" sis "s['issues']['5']['labels']" "['area:ui', 'needs-triage', 'ready-for-agent', 'needs-info', 'batch']"
@@ -101,6 +103,11 @@ check "a rerun returns the same numbers" is "d['created']" "[7, 8, 9]"
 check "creates nothing" sis "sorted(s['issues'])" "['5', '6', '7', '8', '9']"
 check "and adds no dependency twice" sis "s['blocked']" "{'8': [9007], '9': [9007, 9008]}"
 check "posting nothing" bash -c "! grep -q POST '$tmp/argv.log'"
+
+fresh
+python3 -c 'import json; s=json.load(open("'"$tmp"'/state.json")); s["issues"]["5"]["milestone"]=3; s["subs"]["5"]=[6]; s["issues"]["6"].update(title="second", milestone=4); json.dump(s, open("'"$tmp"'/state.json","w"))'
+run 5 --parts-file "$tmp/parts.json"
+check "each new part is in the issue's milestone; one reused keeps its own" sis "[s['issues'][n]['milestone'] for n in ('6', '7', '8')]" "[4, 3, 3]"
 
 fresh
 python3 -c 'import json; s=json.load(open("'"$tmp"'/state.json")); s["subs"]["5"]=[6]; s["issues"]["6"]["title"]="second"; json.dump(s, open("'"$tmp"'/state.json","w"))'
