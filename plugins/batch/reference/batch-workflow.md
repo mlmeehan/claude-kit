@@ -459,6 +459,8 @@ The run file is Claude Code's own and undocumented. Without it, or with one of a
 
 **Past rounds.** `batch-tally --import`, run once from the project's checkout, keeps every past round whose files still exist, marked `imported`, those of earlier versions of the workflow included. It sends nothing and changes no record already kept. A run that may still be going is left: run it again later. `--panel <file>` reads the questions in another `panel.json` too, such as the one an earlier copy of the workflow kept in its own state folder.
 
+**The bucket.** With `BATCH_S3_URL` and `BATCH_S3_BUCKET` set, `batch-next` copies both files of each round to the project's S3 bucket (`batch-bucket --push`) when they are new or have changed, under `<prefix>/<project>/<batch>/<run>/`, where `<run>` is the round's first workflow run: two computers can give two rounds one batch id. The transcripts never go. A copy that fails is a warning, and waits for the next round. `batch-bucket --pull` brings down the rounds other computers ran, to `history/bucket/<batch>/<run>/`, apart from this computer's own: `batch-tally` neither updates them nor sends their telemetry. Both are the owner's session's, never a step's.
+
 ## Telemetry
 
 After each round `batch-tally` sends three kinds of `batch` record, and a fourth as each escalation ends, worked out from the [round's record](#round-records), once each. Cost isn't in them: Claude Code's own telemetry has each request's cost under its agent id. Never issue text, a finding, a reason or a decision's words, nor a file's name: only numbers, ids, kinds and outcomes. A round that ended over a week ago, or that was imported, isn't sent.

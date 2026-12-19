@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Copies the round records to an S3 bucket, and brings other computers' down (the runbook, Round records: The bucket).
+
+  batch-bucket --push [--within S]   puts up each record that is new or changed since it last went up, newest first
+  batch-bucket --pull                brings down every record of this project that this computer didn't make
+
+Off until the project's settings name a bucket: BATCH_S3_URL (the service's address), BATCH_S3_BUCKET, and, if need be,
+BATCH_S3_PREFIX and BATCH_S3_REGION (us-east-1). The credentials are never a setting, since that file can be committed:
+BATCH_S3_KEY_CMD names a command that prints the access key id, the secret and, if there is one, the session token, a
+line each; with none, they are AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN in the environment.
+
+A record is two files, history/<batch>.json and history/escalations/<batch>.json: they hold the wording of questions,
+answers, findings and decisions. history/raw/, whole transcripts, never leaves this computer. In the bucket:
+
+  <prefix>/<project>/<batch>/<the round's first run>/round.json and escalations.json
+
+by run, since two computers can give two rounds one batch id. Nothing is ever deleted there. <state>/bucket.json says
+what went up, by hash, so a file that changes (the owner answered) goes up again, and a new address gets everything.
+
+--pull writes <state>/history/bucket/<batch>/<run>/, apart from this computer's own records: batch-tally must neither
+update another computer's nor send their telemetry a second time.
+
+Each prints one JSON object. Exits 0 (--push with no bucket set too), 1 when something didn't go through, after one line
+on stderr (the rest waits for the next call), 2 on usage or settings that can't work. batch-next runs --push each time.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from common import BATCH_ID, PROJECT, ROOT, STATE, setting  # noqa: E402
+import escalations  # noqa: E402
+import rounds  # noqa: E402
+import s3  # noqa: E402
+
+SENT = STATE / "bucket.json"
+PULLED = rounds.HISTORY / "bucket"
+KEY_CMD_S = 10
+RUN = r"wf_[A-Za-z0-9_-]{1,64}"
+URL, BUCKET = setting("BATCH_S3_URL"), setting("BATCH_S3_BUCKET")
+PREFIX = "/".join([*(x for x in setting("BATCH_S3_PREFIX").split("/") if x), PROJECT]) + "/"
+
+
+class Stop(Exception):
+    pass
+
+
+def keys():
+    """(key id, secret, token): never from the settings file, and never in a message."""
+    cmd = setting("BATCH_S3_KEY_CMD")
+    if cmd:
+        try:
+            out = subprocess.run(["bash", "-c", cmd], stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=ROOT, timeout=KEY_CMD_S)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            raise Stop(f"BATCH_S3_KEY_CMD: {type(e).__name__}") from None
+        if out.returncode != 0:
+            raise Stop(f"BATCH_S3_KEY_CMD exited {out.returncode}")
+        got, where = out.stdout.split("\n"), "BATCH_S3_KEY_CMD must print the access key id, then the secret, a line each"
+        got = [x.strip() for x in got if x.strip()]
+    else:
+        got = [os.environ.get(f"AWS_{k}", "").strip() for k in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN")]
+        where = "no credentials: set BATCH_S3_KEY_CMD, or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+        got = got if got[2] else got[:2]
+    # One that couldn't be a header would be quoted in http.client's own error.
+    if len(got) not in (2, 3) or not all(re.fullmatch(r"[\x21-\x7e]+", x) for x in got):
+        raise Stop(where)
+    return (*got, "")[:3]
+
+
+def mine():
+    """{key in the bucket: its file}, this computer's records, the newest round first."""
+    out = {}
+    for p in sorted(rounds.HISTORY.glob("*.json"), key=lambda p: [int(x) for x in re.findall(r"\d+", p.stem)], reverse=True):
+        runs = rounds.read_json(p).get("runs") or []
+        if not re.fullmatch(BATCH_ID, p.stem) or not runs or not re.fullmatch(RUN, str(runs[0])):
+            continue
+        for name, f in (("round", p), ("escalations", escalations.path(p.stem))):
+            if f.is_file():
+                out[f"{PREFIX}{p.stem}/{runs[0]}/{name}.json"] = f
+    return out
+
+
+def push(bucket, within):
+    until = time.monotonic() + within if within else None
+    to = f"{URL.rstrip('/')}/{BUCKET}/{PREFIX}"
+    was = rounds.read_json(SENT)
+    sent = was["sent"] if was.get("to") == to and isinstance(was.get("sent"), dict) else {}
+    todo, pushed, why = [], 0, None
+    for key, f in mine().items():
+        data = f.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        if sent.get(key) != sha:
+            todo.append((key, data, sha))
+    for key, data, sha in todo:
+        if until and time.monotonic() > until:
+            why = why or "out of time"
+            break
+        try:
+            bucket.put(key, data)
+        except (s3.Refused, s3.Unreachable, Stop) as e:
+            why = str(e)
+            # Too large, or the like, is about this one file; anything else would stop the others too.
+            if isinstance(e, s3.Refused) and e.status in (400, 413):
+                continue
+            break
+        sent[key] = sha
+        pushed += 1
+        rounds.write(SENT, (json.dumps({"to": to, "sent": sent}, indent=1, sort_keys=True) + "\n").encode())
+    return {"pushed": pushed, "waiting": len(todo) - pushed}, why
+
+
+def pull(bucket):
+    """Everything from the bucket is checked before it names or becomes a file here."""
+    own = {k.rsplit("/", 1)[0] for k in mine()}
+    shape = re.compile(re.escape(PREFIX) + f"(?P<batch>{BATCH_ID})/(?P<run>{RUN})/(?P<name>round|escalations)\\.json")
+    out, why = {"pulled": 0, "kept": 0}, None
+    try:
+        for key, etag in bucket.list(PREFIX):
+            m = shape.fullmatch(key)
+            if not m or key.rsplit("/", 1)[0] in own:
+                continue
+            p = PULLED / m["batch"] / m["run"] / f"{m['name']}.json"
+            # An S3 etag is the content's MD5, but for some encrypted buckets: those come down again each time.
+            if p.is_file() and hashlib.md5(p.read_bytes(), usedforsecurity=False).hexdigest() == etag:
+                out["kept"] += 1
+                continue
+            data = bucket.get(key)
+            try:
+                ok = json.loads(data)["batch"] == m["batch"]
+            except (ValueError, KeyError, TypeError):
+                ok = False
+            if not ok:
+                why = f"{m['batch']}/{m['run']}/{m['name']}.json isn't that round's record: left there"
+                continue
+            p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            rounds.write(p, data)
+            out["pulled"] += 1
+    except (s3.Refused, s3.Unreachable, Stop) as e:
+        why = str(e)
+    return out, why
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="batch-bucket")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--push", action="store_true")
+    g.add_argument("--pull", action="store_true")
+    ap.add_argument("--within", type=float, default=0)
+    a = ap.parse_args()
+    if not URL and not BUCKET:
+        if a.push:
+            print(json.dumps({"pushed": 0, "waiting": 0}))
+            return 0
+        ap.error("no bucket: BATCH_S3_URL and BATCH_S3_BUCKET aren't set")
+    try:
+        if not URL or not BUCKET:
+            raise ValueError("BATCH_S3_URL and BATCH_S3_BUCKET go together")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,62}", BUCKET):
+            raise ValueError("BATCH_S3_BUCKET isn't a bucket's name")
+        try:
+            bucket = s3.Bucket(URL, BUCKET, setting("BATCH_S3_REGION", "us-east-1"), keys, *([min(s3.TIMEOUT_S, a.within)] if a.within else []))
+        except ValueError as e:
+            raise ValueError(f"BATCH_S3_URL: {e}") from None
+    except ValueError as e:
+        print(f"batch-bucket: {e}", file=sys.stderr)
+        return 2
+    out, why = push(bucket, a.within) if a.push else pull(bucket)
+    print(json.dumps(out))
+    if why:
+        print(f"batch-bucket: {'the records wait for the next round' if a.push else 'not everything came down'}: {why}", file=sys.stderr)
+    return 1 if why else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

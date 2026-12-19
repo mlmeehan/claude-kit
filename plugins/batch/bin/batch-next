@@ -13,8 +13,9 @@ starts from origin/main; when nothing there can build, from the oldest open batc
 BATCH_PASSED_LABEL: it waits on the owner) and that a waiting issue needs. Whether a skipped issue waits or is out
 for the run is its `kind`, never its words; a kind it doesn't know exits 1. Closes a parent whose sub-issues are all
 closed (batch-parents). First it keeps the record of every finished round not kept yet, reads what became of
-the PRs left to the owner, and sends their telemetry (batch-tally --pending --send); a failure there is only a warning. Exits 0, 2 on usage, 1 when GitHub can't be read
-(with --wait, it tries again).
+the PRs left to the owner, and sends their telemetry (batch-tally --pending --send), then copies the records to the
+project's bucket when it has one (batch-bucket --push); a failure in either is only a warning. Exits 0, 2 on usage, 1
+when GitHub can't be read (with --wait, it tries again).
 """
 import argparse
 import json
@@ -110,6 +111,19 @@ def tally():
         sys.stderr.write(f"next: batch-tally didn't run ({e}); its records wait for the next round\n")
 
 
+def copy():
+    """Puts the records that are new or changed in the project's bucket, if it has one (batch-bucket --push). What
+    doesn't go up in 15 seconds, or at all, waits for the next round: the caller may give this script two minutes."""
+    if not setting("BATCH_S3_URL") and not setting("BATCH_S3_BUCKET"):
+        return
+    try:
+        r = subprocess.run([str(HERE / "batch-bucket"), "--push", "--within", "15"], capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            sys.stderr.write(f"next: {(r.stderr.strip() or f'batch-bucket: exit {r.returncode}').splitlines()[-1]}\n")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        sys.stderr.write(f"next: batch-bucket didn't run ({type(e).__name__}); the records wait for the next round\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wait", action="store_true")
@@ -125,6 +139,7 @@ def main():
     # A round picks its own id and base.
     args = {k: v for k, v in args.items() if k not in ("batch", "base")}
     tally()
+    copy()
     while True:
         before = stamp()
         try:
