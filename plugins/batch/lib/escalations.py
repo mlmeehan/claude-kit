@@ -259,11 +259,22 @@ def held(record, its):
     return out if pr else {**out, "outcome": "stopped", "ended_at": record["ended_at"]}
 
 
-def build(record, its, log, marked=None):
+def build(record, its, log, marked=None, before=None):
+    """The round's file. before: the one from before the round went on (resumed, or run again), whose escalations and what
+    was sent of them stay: a stop the owner had it resumed from is still one that came to them."""
     pr = held(record, its)
     f = {"schema": SCHEMA, "batch": record["batch"], "ended_at": record["ended_at"], "project": record["project"], "version": record["version"], "imported": bool(record.get("imported")),
          "decisions": decisions(its), "builds": {str(i["issue"]): i["build_started_at"] for i in record["issues"] if i.get("build_started_at")},
          "escalations": [pr] if pr else []}
+    if before:
+        had = {e["uid"]: e for e in before["escalations"]}
+        if pr and pr["uid"] in had:
+            old = had[pr["uid"]]
+            # A PR merged or closed since it was left stays so, and one already there was left when it first was.
+            f["escalations"] = [{**pr, "asked_at": old["asked_at"], **({k: old[k] for k in ("outcome", "ended_at")} if pr["kind"] == "pr" else {}),
+                                 **({"sent": old["sent"]} if "sent" in old else {})}]
+        f["escalations"] = [e for uid, e in had.items() if not pr or uid != pr["uid"]] + f["escalations"]
+        f.update({k: before[k] for k in ("defects", "differs_sent") if k in before})
     return refresh(f, log, marked)
 
 

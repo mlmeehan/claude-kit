@@ -11,8 +11,9 @@ Code keeps of its workflow runs, so no session has to add them up.
 issue, a `batch_usage` record per role and model, and one `batch_run` record. They carry names, ids, counts, tokens and
 seconds only, never wording; cost isn't there, since Claude Code's own telemetry has each API request's cost under its
 agent_id, and these list their agent ids. A batch is sent once (<state>/tally/<batch>.sent); --again sends it anyway. A
-batch run again in another session, whose runs are more than its record names, is kept again. A round that ended more
-than a week ago is kept, never sent: a collector would file it under today.
+batch that went on after its record was kept, resumed or run again in another session, has steps its record doesn't: once
+it ends it is kept and sent again, whole, in place of the first. A round that ended more than a week ago is kept, never
+sent: a collector would file it under today.
 
 Both also bring up to date what each kept round put to the owner, <state>/history/escalations/<batch>.json
 (lib/escalations.py): the owner answers, and merges the PR a round left them, after it ended. A PR's end is read from
@@ -230,8 +231,24 @@ def send_later(files):
 
 
 def is_kept(batch, its):
+    """Whether the kept record has every step the batch took. One that went on since (resumed, or run again) has more; it
+    waits until that run ends."""
     k = rounds.kept(batch)
-    return bool(k) and set(r.id for r in its) <= set(k.get("runs") or [])
+    if not k:
+        return False
+    has = {s.get("agent") for s in rounds.dicts(k.get("steps"))}
+    more = not {r.id for r in its} <= set(k.get("runs") or []) or any(a not in has for r in its for a in r.agents())
+    return not more or its[-1].live()
+
+
+def keep(rec, its, f):
+    """Keeps the record and its escalations, f, in place of any from before the batch went on. The record goes last: cut
+    short, the next call finds the old one and does it all again."""
+    if rounds.kept(rec["batch"]):
+        mark(rec["batch"]).unlink(missing_ok=True)
+        if escalations.load(rec["batch"]):
+            escalations.save(f)
+    rounds.keep(rec, its)
 
 
 def waiting(batch, its):
@@ -241,7 +258,7 @@ def waiting(batch, its):
     return bool(telemetry.collector_url()) and not mark(batch).exists() and sendable(rounds.kept(batch))
 
 
-def import_all(found, panel):
+def import_all(found, panel, log):
     out = {"imported": [], "kept": [], "running": [], "failed": []}
     for b, its in sorted(found.items()):
         if is_kept(b, its):
@@ -250,11 +267,11 @@ def import_all(found, panel):
             out["running"].append(b)
         else:
             try:
-                rec = rounds.build(b, its, panel.get(b))
+                rec, had = rounds.build(b, its, panel.get(b)), rounds.kept(b) or {}
                 # A round this version of the plugin recorded, not yet tallied, is batch-next's to send as well.
-                if not (b in panel and panel[b].get("plugin")):
+                if had.get("imported") or not (b in panel and panel[b].get("plugin")):
                     rec["imported"] = True
-                rounds.keep(rec, its)
+                keep(rec, its, escalations.build(rec, its, log, before=escalations.load(b)))
                 out["imported"].append(b)
             except Exception as e:  # noqa: BLE001 - one batch that can't be read must not keep the others from being kept
                 out["failed"].append(b)
@@ -280,7 +297,7 @@ def main():
         ap.error("--panel names a panel.json, with --import")
     panel, found = panel_rounds(), rounds.runs(a.batch)
     if a.past:
-        out = import_all(found, panel)
+        out = import_all(found, panel, escalations.asked([a.panel] if a.panel else []))
         escaped(owner_side(found, 10**6, [a.panel] if a.panel else []), 10**6)
         print(json.dumps(out))
         return 1 if out["failed"] else 0
@@ -295,8 +312,11 @@ def main():
     for b in todo:
         try:
             rec = rounds.build(b, found[b], panel[b])
+            if (rounds.kept(b) or {}).get("imported"):
+                rec["imported"] = True
             issues, usage, run = telemetry_of(rec)
-            run.update(escalations.counts(escalations.build(rec, found[b], log)))
+            f = escalations.build(rec, found[b], log, before=escalations.load(b))
+            run.update(escalations.counts(f))
         except Exception as e:  # noqa: BLE001 - one round that can't be read must not hold up the others
             failed = True
             print(f"batch-tally: {b}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -305,7 +325,7 @@ def main():
         if a.send:
             if not is_kept(b, found[b]):
                 try:
-                    rounds.keep(rec, found[b])
+                    keep(rec, found[b], f)
                     saved = True
                 except OSError as e:
                     saved, failed = False, True

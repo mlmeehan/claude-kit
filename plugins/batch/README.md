@@ -165,6 +165,7 @@ To keep the rounds from before, run `batch-tally --import` once from the project
 | Cost per round | Claude Code's own telemetry (its logs, with `OTEL_LOGS_EXPORTER`) in the same Loki, and the plugin's `batch_step` records. If your sessions set `OTEL_SERVICE_NAME`, put that in the box. |
 
 - **A store that caps how far back one query reads.** Loki refuses a list of records over more than 30 days by default. Grafana asks for a longer one a day at a time, and the other panels ask for sums, which that cap doesn't refuse: 60 days worked with a cap of 30 (Grafana 13.3, Loki 3.7). If yours shows an error, pick a shorter range.
+- **A round resumed after it was sent** is sent again when it ends. The charts count it once, at its highest figures; the *Rounds* table has a row for each time.
 - **What it can't show:** rounds the store has dropped, imported rounds and rounds sent over a week late, which never reach it, and over about 125 rounds at once in the panel of tokens by model (Loki's 500 series). The [round records](#round-records) on disk have them all, and `/batch:retro` reads those.
 
 ## Updating
