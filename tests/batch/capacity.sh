@@ -47,6 +47,31 @@ check "--reserve 3 leaves one of four" bash -c 'batch-capacity --reserve 3 | gre
 check "--reserve 4 leaves no room: exits 1" bash -c '! batch-capacity --reserve 4'
 check "--reserve 5 isn't negative" bash -c 'batch-capacity --reserve 5 | grep -qF "\"worktrees_fit\":0"'
 check "--wait --reserve together" bash -c 'BATCH_WAIT_S=1 batch-capacity --wait --reserve 1'
+# --issue: once there is room, the issue is read again, and one that may not build any more is exit 3.
+# shellcheck disable=SC2016 # the fake's text, as written
+printf '#!/bin/sh\n[ "$*" = "issue view $N --json state,labels" ] || exit 1\necho "$VIEW"\n' >"$tmp/gh"
+chmod +x "$tmp/gh"
+export BATCH_GH=$tmp/gh BATCH_SKIP_LABELS=held BATCH_WAIT_S=1 N=7
+export VIEW='{"state":"OPEN","labels":[{"name":"bug"}]}'
+check "--issue: one that may build gets the room's line" bash -c 'batch-capacity --wait --reserve 1 --issue 7 | jq -e ".ok and .worktrees_fit == 3"'
+VIEW='{"state":"OPEN","labels":[{"name":"held"}]}'
+check "--issue: one labeled to stay out since is exit 3" bash -c 'batch-capacity --wait --issue 7; [ $? = 3 ]'
+check "  and its last line says why" bash -c 'batch-capacity --wait --issue 7 | tail -1 | jq -e ".why == \"labeled held\""'
+VIEW='{"state":"CLOSED","labels":[]}'
+check "--issue: so is one closed since" bash -c 'batch-capacity --wait --issue 7; [ $? = 3 ]'
+N=8
+check "--issue: GitHub unreadable for the whole wait is 1" bash -c 'batch-capacity --wait --issue 7; [ $? = 1 ]'
+check "  saying so" bash -c 'batch-capacity --wait --issue 7 | tail -1 | jq -e ".ok == false and (.why | test(\"GitHub\"))"'
+printf '%s\n' '#!/bin/sh' "echo '{\"state\":\"OPEN\",\"labels\":[]}'" >"$tmp/gh2"
+chmod +x "$tmp/gh2"
+(sleep 1; mv "$tmp/gh2" "$tmp/gh") &
+check "  and one that answers again within it goes on" env BATCH_WAIT_S=20 BATCH_POLL_S=1 batch-capacity --wait --issue 7
+wait
+host 40 56 1
+N=7
+check "--issue with no room still gives up with 75" bash -c 'batch-capacity --wait --issue 7; [ $? = 75 ]'
+check "--issue goes with --wait" bash -c 'batch-capacity --issue 7; [ $? = 2 ]'
+check "--issue needs a number" bash -c 'batch-capacity --wait --issue x; [ $? = 2 ]'
 # The default wait and one poll finish well inside the Bash tool's 600 s: 480 s, as batch-ci's and batch-land's, and the
 # README's table says so.
 # shellcheck disable=SC2016 # the script's text, as written

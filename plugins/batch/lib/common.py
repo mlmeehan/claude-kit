@@ -4,7 +4,7 @@ first line for it when non-empty, else its default. The one exception: BATCH_OTL
 turns telemetry off.
 
   sys.path.insert(0, <the plugin's lib/>)
-  from common import ROOT, STATE, GH, LIB, BIN, setting, issues_logged, SKIP_KINDS, payload, BadSum, SUM_EXIT,
+  from common import ROOT, STATE, GH, LIB, BIN, setting, issues_logged, SKIP_KINDS, skip_label, payload, BadSum, SUM_EXIT,
                      gate_problems
 
 Exits 2, after one line on stderr, when the current folder is in no git repository or the project has no settings file.
@@ -220,13 +220,24 @@ def issues_logged(*log_args, at=None):
     return list(dict.fromkeys(int(n) for n in SUBJECT.findall(out.stdout)))
 
 
+# The labels that keep an issue out of every round, named or not: these two, and the project's own (BATCH_SKIP_LABELS,
+# comma-separated), such as one that holds work until the owner releases it. Matched as GitHub does, ignoring case.
+SKIP_LABELS = ("wontfix", "batch", *(x.strip() for x in setting("BATCH_SKIP_LABELS").split(",") if x.strip()))
+
+
+def skip_label(labels, more=()):
+    """The first of SKIP_LABELS, then of `more`, that is among an issue's labels, or None."""
+    has = {x.casefold() for x in labels}
+    return next((x for x in (*SKIP_LABELS, *more) if x.casefold() in has), None)
+
+
 # Why batch-scope skips an issue, as `kind` beside its `why`: kind -> final, whether the issue stays out whatever the
 # owner answers or merges in this run. batch-next and batch-panel switch on kind, never on the words.
 SKIP_KINDS = {
     "finished": True,          # every sub-issue is closed
     "parent": True,            # has open sub-issues
     "blocker-outside": True,   # an open blocker outside the batch (--ranked, --queue)
-    "label": True,             # labeled wontfix or batch, or (--ranked, --queue) needs-info or ready-for-human
+    "label": True,             # labeled wontfix, batch or one of BATCH_SKIP_LABELS, or (--ranked, --queue) needs-info or ready-for-human
     "excluded": True,          # in --exclude
     "other-milestone": True,   # --milestone: a sub-issue in another milestone, which nothing in scope waits on
     "milestone-closed": True,  # --milestone: the run's milestone isn't open any more

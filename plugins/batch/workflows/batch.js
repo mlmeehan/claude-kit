@@ -664,12 +664,18 @@ const buildOne = async (t) => {
     let b = null
     try {
       let cap = null
-      // batch-capacity exits 0 once a build fits; another exit (75: none fit in 8 minutes) is asked again.
+      // batch-capacity exits 0 once a build fits, and 3 when the issue was closed or given a label that keeps it out
+      // (BATCH_SKIP_LABELS) since the round chose it, or 1 when GitHub couldn't say for the whole wait; another exit
+      // (75: none fit in 8 minutes) is asked again.
       for (let i = 0; i < CAP_TRIES && !cap; i++) {
-        cap = await serialCap(() => command(`capacity #${n}`, 'Build', `batch-capacity --wait --reserve ${running}`, { retry: false, wait: true }))
-        if (cap) running++
+        cap = await serialCap(() => command(`capacity #${n}`, 'Build', `batch-capacity --wait --reserve ${running} --issue ${n}`, { exits: [0, 1, 3], retry: false, wait: true }))
+        if (cap && cap.exit === 0) running++
       }
       if (!cap) return { number: n, status: 'stuck', why: 'no capacity' }
+      if (cap.exit !== 0) {
+        const why = (jsonHead(String(cap.out).trim().split('\n').pop()) || {}).why
+        return { number: n, status: 'stuck', why: cap.exit === 3 ? `not built: ${why || 'closed, or labeled to stay out'}, since the round chose it` : `not built: whether it still may be is unknown (${why || "GitHub couldn't be read"})` }
+      }
       try {
         b = await step(`${ctx()}
 Section: Build. Build issue #${n} (${t.title}) in its own worktree, ${conf.worktrees}/batch-${A.batch}-leaf-${n}, on local branch batch-${A.batch}/leaf-${n} from ${setup.branch}'s tip. Test-first; run only new or directly affected tests; review your own diff in this same context against the issue and the project's conventions, fix what you find, and commit. Do not merge.

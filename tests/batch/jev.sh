@@ -44,5 +44,39 @@ check "and sends nothing" test ! -e "$tmp/request"
 jev --set finding --state-b64 "$(printf '%s' "$fix" | base64 | tr -d '\n')"
 check "--state-b64 with no --sum exits 65, sending nothing" bash -c "[[ $rc == 65 ]] && test ! -e '$tmp/request'"
 
+# BATCH_JEV_RUN: the call runs under the project's wrapper, which puts the key in its environment and never prints it.
+cat >"$tmp/bin/with-key" <<'EOF'
+#!/usr/bin/env bash
+echo run >>"$FIX/wrapped"
+[[ -n ${NO_KEY:-} ]] || export TYPESAFE_API_KEY=k
+exec "$@"
+EOF
+chmod +x "$tmp/bin/with-key"
+unset TYPESAFE_API_KEY
+export BATCH_JEV_RUN='with-key env A=1'
+rm -f "$tmp/request"
+jev --set finding --state "$state"
+check "BATCH_JEV_RUN gives the key, the arguments unchanged" bash -c "[[ $rc == 0 ]] && jq -e --arg t \"\$1\" '.state.finding.text == \$t' '$tmp/request' >/dev/null" _ "$text"
+check "  run under it once" test "$(wc -l <"$tmp/wrapped")" -eq 1
+jev <<<'{"state": {"a": 1}, "questions": {}}'
+check "  stdin reaches it, with no argument" bash -c "[[ $rc == 0 ]] && jq -e '.state.a == 1' '$tmp/request' >/dev/null"
+rm -f "$tmp/request" "$tmp/wrapped"
+NO_KEY=1 jev --set finding --state "$state"
+check "  one that gives no key is usage, not a loop, and sends nothing" bash -c "[[ $rc == 2 && \$(wc -l <'$tmp/wrapped') -eq 1 ]] && test ! -e '$tmp/request'"
+BATCH_JEV_KEY_CMD='echo k' NO_KEY=1 jev --set finding --state "$state"
+check "  BATCH_JEV_KEY_CMD still stands in" test "$rc" = 0
+TYPESAFE_API_KEY=k jev --set finding --state "$state"
+check "  a key already there needs neither" bash -c "[[ $rc == 0 && \$(wc -l <'$tmp/wrapped') -eq 2 ]]"
+unset BATCH_JEV_RUN
+export TYPESAFE_API_KEY=k
+
+# BATCH_JEV_SETS: a relative path is the main checkout's.
+jq '{finding: .finding}' "$root/../lib/jev.json" >"$BATCH_ROOT/sets.json"
+mkdir -p "$BATCH_ROOT/sub"
+(cd "$BATCH_ROOT/sub" && BATCH_JEV_SETS=sets.json "$root/batch-jev" --set finding --state "$state") >"$tmp/out" 2>&1
+check "BATCH_JEV_SETS is read from the main checkout" test $? = 0
+(cd "$BATCH_ROOT" && BATCH_JEV_SETS=sets.json "$root/batch-jev" --set triage --state "$state") >"$tmp/out" 2>&1
+check "  and replaces the plugin's sets" test $? = 2
+
 echo "test jev: $checks checks, $failures failures"
 [[ $failures == 0 ]]
