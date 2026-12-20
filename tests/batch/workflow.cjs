@@ -62,6 +62,8 @@ const landJson = (x, prompt, over = {}) => {
 }
 // A land answer given whole: cause x's line, for PR 9 at H(1), with over's changes.
 const L = (x, over = {}) => ({ land: x, over })
+// batch-land --owner's answer for PR 9 touching these of the owner's files: the first 50, and the count of all.
+const owned = (fs) => ({ exit: fs.length ? 5 : 0, out: JSON.stringify({ pr: 9, count: fs.length, paths: fs.slice(0, 50) }) })
 
 // Whether the plugin's guard lets the command role, which runs the command steps, run cmd.
 const guardPasses = (cmd) => spawnSync(path.join(__dirname, '..', '..', 'plugins', 'batch', 'hooks', 'batch-guard.sh'), {
@@ -451,7 +453,7 @@ function fakes(o) {
       return typeof x === 'number' || typeof x === 'string' ? landJson(x, prompt) : x && x.land !== undefined ? landJson(x.land, prompt, x.over) : x
     }
     // The owner check: o.ownerFiles, the PR's files on the owner's list (exit 5), or o.ownerCheck, the answer as it is.
-    if (l === 'owner check') return o.ownerCheck !== undefined ? o.ownerCheck : (o.ownerFiles || []).length ? { exit: 5, out: o.ownerFiles.join('\n') } : { exit: 0, out: '' }
+    if (l === 'owner check') return o.ownerCheck !== undefined ? o.ownerCheck : owned(o.ownerFiles || [])
     if (l === 'parents') return J({ closed: [100], left: [] })
     if (l === 'remove branch') return J({ removed: true, why: '' })
     // batch-branch remove <branch> --merged <pr>, as its contract gives it: exit 0 and its JSON whether it removed or
@@ -618,11 +620,19 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ ownerFiles: ['Cargo.toml', '.github/x.yml'] }, { land: false }))
   check("a PR touching the owner's list passes, a draft labeled for the owner, and doesn't land", r.outcome === 'escalated' && r.reasons.includes("touches the owner's list: Cargo.toml .github/x.yml") && r.passed && !r.draft && !calls.includes('land'))
   check('  the record knows it is the paths', JSON.stringify(r.measured.held) === '["owner-paths"]')
-  ;({ r, calls } = await run({ ownerCheck: { exit: 0, out: '.github/x.yml' } }, { land: false }))
+  ;({ r } = await run({ ownerFiles: Array.from({ length: 53 }, (_, i) => `ci/${i}.sh`) }, { land: false }))
+  check('past 50 paths it names the first 50 and counts the rest', r.outcome === 'escalated' && r.passed && r.reasons.some((x) => x.includes(' ci/49.sh and 3 more')) && !has(r, /ci\/50\.sh/))
+  // A relay cut short (seven paths, the last passed on alone) is no answer: asked again, then unchecked.
+  for (const [what, out] of [['a path alone', 'migrations/2.sql'], ['fewer paths than it counts', '{"pr":9,"count":7,"paths":["migrations/2.sql"]}'], ['another PR', '{"pr":8,"count":1,"paths":["migrations/2.sql"]}'], ['none, at exit 5', '{"pr":9,"count":0,"paths":[]}']]) {
+    ;({ r, calls } = await run({ ownerCheck: { exit: 5, out } }, { land: false }))
+    check(`an owner check that answers ${what} is asked again, then unchecked: a draft, no label`, r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && count2(calls, 'owner check') === 2 && !calls.includes('passed'))
+  }
+  ;({ r, calls } = await run({ ownerCheck: { exit: 0, out: owned(['.github/x.yml']).out } }, { land: false }))
   check("an owner check that exits 0 yet prints files is unchecked: a draft, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land') && !calls.includes('passed'))
-  ;({ r, calls, prompts } = await run({ ownerCheck: { exit: 0, out: '  \n' } }, { land: false }))
+  ;({ r, calls, prompts } = await run({}, { land: false }))
   check("the owner check and the label say they land nothing, so an owner's \"land nothing\" doesn't stop them", ['owner check', 'passed'].every((l) => /\nIt lands and merges nothing: /.test(prompts[l])))
-  check('one that prints only blank space is none', r.outcome === 'clean' && r.passed && /When it prints nothing, out is the empty string/.test(prompts['owner check']))
+  ;({ r } = await run({ ownerCheck: { exit: 0, out: '' } }, { land: false }))
+  check('one that says nothing is unchecked, not none', r.outcome === 'escalated' && r.draft && !r.passed && has(r, /couldn't be checked against the owner's paths/))
   ;({ r, calls } = await run({ ownerCheck: { exit: 9, out: "land: BATCH_OWNER_PATHS isn't a pattern grep -E accepts" } }, { land: false }))
   check("an owner check that can't check (a bad pattern) is tried again, then waits as unchecked: a draft, no label", r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && count2(calls, 'owner check') === 2 && !calls.includes('passed'))
   ;({ r, calls } = await run({ deaths: { 'owner check': 2 } }, { land: false }))
@@ -1539,7 +1549,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   {
     const def = (r) => fs.readFileSync(path.join(plugin, 'agents', `${r}.md`), 'utf8')
     const cmdDef = def('batch-command'), cmdSec = spawnSync(path.join(plugin, 'bin', 'batch-runbook'), ['Command'], { encoding: 'utf8' }).stdout
-    const RULES = ['as a single Bash call|as one Bash call', 'no `; echo \\$\\?`, no `2>&1`, no pipe', 'in the foreground with that timeout', 'character for character', 'exits 65', 'Run it once', 'everything it printed', 'no note, no second line, no code fence', 'How the script reads it', 'a note on a line of its own']
+    const RULES = ['as a single Bash call|as one Bash call', 'no `; echo \\$\\?`, no `2>&1`, no pipe', 'in the foreground with that timeout', 'character for character', 'exits 65', 'Run it once', 'the last line it printed, exactly as printed', 'no note, no second line, no code fence', 'How the script reads it', 'a note on a line of its own']
     const miss = RULES.filter((x) => !new RegExp(x).test(cmdDef) || !new RegExp(x).test(cmdSec))
     const reading = ['batch-reader', 'batch-builder', 'batch-gater', 'batch-runner'].filter((r) => !/batch-runbook '<section>'/.test(def(r)))
     check(`the command role's definition holds the Command section's rules and reads no runbook; the other roles read theirs (missing: ${[...miss, ...reading.map((r) => `${r} reads none`)].join(', ') || 'none'})`, !miss.length && !reading.length && !/batch-runbook|Section:/.test(cmdDef) && /owner's copy/.test(cmdSec))
@@ -1780,9 +1790,8 @@ exit 0
   }
 
   // Through the script: a note after any command step's JSON (or its id) changes nothing, not even
-  // the number of calls, and the lenient read is logged. The owner check alone is strict: exit 0 with any text is
-  // unchecked.
-  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'round', 'slices', 'slices r', 'gate', 'pr check', 'pr hold'])
+  // the number of calls, and the lenient read is logged.
+  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'round', 'slices', 'slices r', 'gate', 'pr check', 'pr hold', 'owner check'])
   const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev').replace(/^hold \d+$/, 'hold')
   {
     const off = [], logged = new Set(), jsonLabels = new Set(), tried = new Set()
@@ -1790,7 +1799,7 @@ exit 0
     for (const [o, args] of [[{}, {}], [{ ...boss, answerSeq: [[2]] }, {}], [{ landSeq: [4, 0], landing: [42], findings: true }, {}], [{ deaths: { land: 1 }, holdSays: 'MERGED' }, {}],
       [{}, { issues: [100] }], [{ parts: { 1: ['a', 'b'] }, conflict: 2 }, {}], [{ order: [1], stuck: 1 }, {}], [{ landAlways: 9 }, {}], [{}, { land: false }], [{ mainSeq: ['conflict'], ciSeq: ['pending', 'pass'] }, {}], [{ prCheckSeq: [{ ok: false, draft: false, why: "it isn't a draft" }] }, {}]]) {
       const base = await run(o, args)
-      const labels = [...new Set(base.seen.filter((x) => x.opts.agentType === 'batch:batch-command').map((x) => x.label))].filter((l) => l !== 'owner check')
+      const labels = [...new Set(base.seen.filter((x) => x.opts.agentType === 'batch:batch-command').map((x) => x.label))]
       for (const l of labels) {
         tried.add(kindOf(l))
         const noted = await run({ ...o, trail: { [l]: NOTE } }, args)
@@ -1806,8 +1815,6 @@ exit 0
     check(`a note after any command step's answer changes nothing, calls included (${tried.size} kinds of step; ${off.slice(0, 3).join(' | ') || 'ok'}; never tried: ${missed.join(', ') || 'none'})`, !off.length && !missed.length)
     check(`and each JSON read that dropped a note says so, and no other step (${[...unlogged, ...stray.map((l) => `${l} (not JSON)`)].join(', ') || 'ok'})`, !unlogged.length && !stray.length)
   }
-  ;({ r, calls } = await run({ trail: { 'owner check': NOTE } }, { land: false }))
-  check('the owner check stays strict: exit 0 with a note is unchecked, a draft, no label', r.outcome === 'escalated' && r.draft && has(r, /couldn't be checked against the owner's paths/) && !calls.includes('land'))
   ;({ r, calls } = await run({ ...boss, answerSeq: [[2]], trail: { 'answers r1': ' Note: see [1]' } }))
   check('a note with a bracket in it is no answer: a dead read, asked again, and nothing joins on it', count2(calls, 'answers r1') === 2 && calls.includes('answers r2') && JSON.stringify(r.merged) === '[1,3]')
   ;({ r, calls } = await run({ raw: { settings: { exit: 0, out: `${JSON.stringify({ jev: true, gate: 'make check', worktrees: '/wt', preflight: '', pr_title: '', land_asks: 12, problems: [], jev_ok: true, landing: [], preflight_ok: null })}\nNote: the settings are fine.` } } }))
