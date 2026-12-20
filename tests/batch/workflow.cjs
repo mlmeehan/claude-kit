@@ -274,6 +274,7 @@ function fakes(o) {
         return { number: n, settled: o.reviewAsks ? [] : put.map((x) => ({ id: x.id, answer: 'keep it', sources: ['doc'] })), escalate: o.reviewAsks ? put.map((x) => ({ id: x.id, question: x.question, recommendation: 'keep it', options: ['keep it', 'change it'], recommended: 0, why: 'policy' })) : [], jev: {} }
       }
       if (o.unanswered) return { number: n, settled: [], escalate: [], jev: {} }
+      if (o.decideSays) return { number: n, settled: [], escalate: [], jev: {}, ...o.decideSays }
       return { number: n, settled: o.escalate ? [] : [{ id: 'd1', answer: 'r', sources: [] }], escalate: o.escalate ? [{ id: 'd1', question: 'q', recommendation: 'r', options: ['q', 'r'], recommended: 1, why: 'policy' }] : [], jev: {} }
     }
     if (l === 'integration branch') return J({ branch: '1-batch-x', worktree: '/w', head: tip() })
@@ -283,7 +284,7 @@ function fakes(o) {
     if (l.startsWith('build')) {
       if (o.slow && o.slow[n]) await new Promise((res) => setTimeout(res, o.slow[n])) // a build that takes a while
       if (o.buildDies === n) return null
-      return { number: n, status: o.stuck === n ? 'stuck' : 'done', leaf_branch: 'leaf', worktree: '/l', tests_run: [], self_review_fixed: 0, open_notes: [], summary: o.stuck === n ? (o.why || 'too hard') : '' }
+      return { number: n, status: o.stuck === n ? 'stuck' : 'done', leaf_branch: 'leaf', worktree: '/l', tests_run: [], self_review_fixed: 0, open_notes: (o.notes || {})[n] || [], summary: o.stuck === n ? (o.why || 'too hard') : '' }
     }
     // batch-merge: exit 3 on a conflict, which a builder's resolve #n takes (o.unresolved: it can't).
     if (l.startsWith('merge #')) {
@@ -540,6 +541,49 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r } = await run({ settings: { milestone: null } }, { milestone: 3 }))
   check('  with no problem given either', r.outcome === 'failed' && r.reasons[0] === 'the settings step died')
 
+  // What a builder says the owner must do or decide, or that the project has wrong, reaches the owner.
+  {
+    let { r, logs, prompts } = await run({ stuck: 2, notes: { 1: ['  the fixture\n is   missing ', '', '   ', ...'bcdef'.split(''), 'one too many'], 2: ['the brief names a file that is gone'] } })
+    const of = (n) => r.builder_notes.filter((x) => x.number === n).map((x) => x.note)
+    check("a builder's notes reach the owner with the result, one line each, blanks dropped, five at most", JSON.stringify(of(1)) === '["the fixture is missing","b","c","d","e"]' && logs.some((x) => /^#1's builder noted: the fixture is missing$/.test(x)) && logs.some((x) => /2 more notes/.test(x)))
+    check('  a stuck one\'s too', JSON.stringify(of(2)) === '["the brief names a file that is gone"]')
+    check('  next says to tell the owner, and the PR is not told', /Tell the owner what the builders noted \(builder_notes\)/.test(r.next) && !b64(prompts.round).includes('fixture'))
+    ;({ r } = await run({ notes: { 1: ['x'.repeat(900)] } }))
+    check('  a long one is cut', r.builder_notes[0].note.length <= 300)
+    ;({ r } = await run({}))
+    check('with none, the result says nothing of them', !('builder_notes' in r) && !/builder_notes/.test(r.next))
+    const sec = (s) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [s], { encoding: 'utf8' }).stdout
+    check('the runbook tells the builder what a note is for, and the owner\'s session what to do with it', /`open_notes`/.test(sec('Build')) && /contradicts the code/.test(sec('Build')) && /`builder_notes`/.test(sec('Rounds')))
+  }
+  // A command that fails says why: its exit and its error reach the reasons and the log, not only "died".
+  {
+    const bad = (error, exit = 1) => ({ exit, out: `log line\n${JSON.stringify({ error })}` })
+    let { r, logs, calls } = await run({ raw: { 'integration branch': bad('the setup command failed: lockfile out of date') } })
+    check('a command that failed gives its exit and error as the reason', r.outcome === 'failed' && JSON.stringify(r.reasons) === '["the integration branch step failed (exit 1): the setup command failed: lockfile out of date"]')
+    check('  and in the log', logs.includes('integration branch failed (exit 1): the setup command failed: lockfile out of date'))
+    ;({ r } = await run({ raw: { select: { exit: 2, out: 'batch-scope: usage: --queue' } } }, {}))
+    check('one that printed no JSON gives its last line', /^the (select|scope) step failed \(exit 2\): batch-scope: usage: --queue$/.test(r.reasons[0]))
+    ;({ r } = await run({ raw: { 'integration branch': bad(`can't read /${'home'}/someone/wt/x: gone`) } }))
+    check("  a home folder in it is written ~, since a reason reaches the PR", r.reasons[0].endsWith("can't read ~/wt/x: gone"))
+    ;({ r, logs, calls } = await run({ raw: { ledger: bad('x'.repeat(900)) } }))
+    check('one tried twice is logged once', count2(calls, 'ledger') === 2 && logs.filter((x) => /^ledger failed /.test(x)).length === 1)
+    check('a long error is cut', has(r, /^the ledger step failed \(exit 1\): x{150,200}…: what merged/))
+    ;({ r, logs } = await run({ deaths: { ledger: 1 } }))
+    check('a step that answered the second time leaves no reason', r.outcome === 'merged' && r.reasons.length === 0)
+  }
+  // When the review gives up, what it found reaches the owner, not only the file's name.
+  {
+    let { r, prompts } = await run({ findings: true, sticky: true })
+    const rep = JSON.parse(b64(prompts.round)).report
+    check('a review that gives up hands over the findings still open', r.outcome === 'escalated' && r.open_findings.length >= 1 && r.open_findings.every((f) => f.file === 'f1' && f.finding === 'bug') && JSON.stringify(rep.open) === JSON.stringify(r.open_findings))
+    check("  in the verdict comment too", /\*\*Findings still open\*\*\n- f1:1: bug/.test(commentOf(prompts.round)))
+    ;({ r, prompts } = await run({ findings: true, many: 8, long: true, fixOmits: 'all' }))
+    const cut = JSON.parse(b64(prompts.round)).report
+    check('  five at most, cut, the rest counted', cut.open.length === 5 && cut.open.every((f) => f.file.length <= 160 && f.finding.length <= 160) && cut.more.open === 3)
+    ;({ r, prompts } = await run({ findings: true }))
+    check('a round whose findings were all fixed has none', r.open_findings.length === 0 && JSON.parse(b64(prompts.round)).report.open.length === 0)
+  }
+
   // Triage and the Decider.
   const boss = { escalate: true }
   ;({ r, calls, prompts } = await run(boss))
@@ -558,6 +602,18 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     const cmd = (prompts[l] || '').split(/unchanged[^\n]*:\n/)[1] || ''
     check(`the guard passes the ${l} command with hostile issue text`, /^batch-panel [^\n]*--b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(cmd) && guardPasses(cmd))
   }
+  // With Jev off or down the Decider settles nothing, whatever it answers: its answer is the question's recommendation.
+  for (const [how, o] of [['off', { noJev: true }], ['down', { jevDown: true }]]) {
+    ;({ r, prompts } = await run({ ...o, decideSays: { settled: [{ id: 'd1', answer: 'the short one', sources: ['docs/x.md: "short"'] }] } }))
+    const put = JSON.parse(b64(prompts['ask #2']))
+    check(`with Jev ${how}, what the Decider settles is asked of the owner, and the issue waits`, put.answers.length === 0 && put.questions.length === 1 && put.questions[0].id === 'd1' && /what's q/.test(put.questions[0].question)
+      && put.questions[0].recommendation === 'the short one' && /docs\/x\.md/.test(put.questions[0].why) && !r.merged.includes(2) && r.waiting.some((w) => w.number === 2))
+    check('  which the record is told', r.measured.jev === false)
+  }
+  ;({ r, prompts } = await run({ decideSays: { settled: [{ id: 'd1', answer: ' ', sources: [] }, { id: 'other', answer: 'x', sources: [] }] } }))
+  check('an empty answer settles nothing, nor does one to a decision nobody asked', JSON.parse(b64(prompts['ask #2'])).answers.length === 0 && JSON.parse(b64(prompts['ask #2'])).questions.map((q) => q.id).join() === 'd1' && !r.merged.includes(2) && r.measured.jev === true)
+  ;({ r, prompts } = await run({ decideSays: { settled: [{ id: 'd1', answer: 'a', sources: [] }], escalate: [{ id: 'd1', question: 'q', recommendation: 'a', options: [], recommended: -1, why: 'policy' }] } }))
+  check('a decision both settled and escalated is escalated', JSON.parse(b64(prompts['ask #2'])).answers.length === 0 && JSON.parse(b64(prompts['ask #2'])).questions.length === 1 && !r.merged.includes(2))
   ;({ prompts } = await run({ decideDies: true }))
   check('so do those of a dead Decider', /Decider died/.test(b64(prompts['ask #2'])))
   ;({ r, calls, prompts } = await run({ tasks: [1], asks: [] }))
@@ -788,7 +844,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // The Jev finding step gets one plain command, built here, with the state as one base64 argument.
   ;({ prompts } = await run({ findings: true, quote: true }))
   const jp = prompts['jev 0 r1'] || ''
-  check('the Jev finding step gets its exact command', /\nbatch-jev --set finding --state-b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}\n/.test(jp) && JSON.parse(b64(jp, '--state-b64')).finding.text.length > 0)
+  check('the Jev finding step gets its exact command', /\nbatch-jev --set finding --state-b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(jp) && JSON.parse(b64(jp, '--state-b64')).finding.text.length > 0)
+  check('  and no text of the finding outside its base64', jp && !jp.includes(JSON.parse(b64(jp, '--state-b64')).finding.text))
   check("a quote in the finding reaches Jev as written, off the command line", JSON.parse(b64(jp, '--state-b64')).finding.text === "it's a bug" && !/\nbatch-jev[^\n]*it's/.test(jp))
   ;({ r } = await run({ findings: true, twoOnLine: true }))
   check('two different findings on one line are both verified', r.review.found === 2)
@@ -837,7 +894,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     check('a decision raised by a fixer goes to a Decider, whose answer goes back to the next fixer', r.outcome === 'merged' && calls.includes('decide #1 r1') && fixes(calls) === 2
       && given(prompts, 'fix r2').length === 1 && given(prompts, 'fix r2')[0].answer === 'keep it' && !('answer' in given(prompts, 'fix r1')[0]) && !calls.some((c) => c.startsWith('refute dispute')))
     const told = JSON.parse(b64(prompts['ask #1 r1']))
-    check("and is saved on the issue under the finding's id, beside the questions there", told.keep === true && told.questions.length === 0 && told.answers[0].id === 'review-0-r1' && told.answers[0].question === 'SECRET keep or change?')
+    check("and is saved on the issue under the finding's id, beside the questions there", told.keep === true && told.questions.length === 0 && told.answers[0].id === `review-${r.batch}-0-r1` && told.answers[0].question === 'SECRET keep or change?')
     check('the pass that raised it counts once as found, and coming back with its answer not at all', r.measured.failures['review f1'] === 1)
 
     ;({ r, calls, prompts } = await run({ ...U, reviewAsks: true, answerSeq: [[], [], [1]] }))
@@ -845,8 +902,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
       && calls.indexOf('answers r1') < calls.indexOf('gate') && calls.indexOf('gate') < calls.indexOf('answers r2') && calls.indexOf('answers r3') < calls.indexOf('fix r3') && calls.indexOf('fix r3') < calls.indexOf('pr'))
     check('the panel is read once before the gate, then waited on', /--issues 1$/.test(prompts['answers r1'].trim()) && /--issues 1 --wait$/.test(prompts['answers r2'].trim()))
     const asked = JSON.parse(b64(prompts['ask #1 r1']))
-    check("the question is put as the Decider's, beside those open", asked.keep === true && asked.questions[0].id === 'review-0-r1' && asked.questions[0].recommended === 0 && asked.answers.length === 0)
-    check("the fixer is told where the owner's answer is", /## Decided section under `review-0-r1`/.test(given(prompts, 'fix r3')[0].answer))
+    check("the question is put as the Decider's, beside those open", asked.keep === true && asked.questions[0].id === `review-${r.batch}-0-r1` && asked.questions[0].recommended === 0 && asked.answers.length === 0)
+    check("the fixer is told where the owner's answer is", given(prompts, 'fix r3')[0].answer.includes(`## Decided section under \`review-${r.batch}-0-r1\``))
     check('and what it changed is reviewed and gated again', calls.lastIndexOf('gate') > calls.indexOf('fix r3') && calls.includes('spec r4'))
     ;({ r, calls } = await run({ ...U, reviewAsks: true, asBuilt: true, answerSeq: [[], [1]] }))
     check('an answer that keeps what is built changes nothing, so nothing is read or gated again', r.outcome === 'merged' && calls.filter((c) => c === 'gate').length === 1 && !calls.includes('spec r4'))
@@ -869,11 +926,14 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     check('no word of the question leaves in the round record', !/SECRET/.test(b64(prompts.round)))
 
     ;({ r, calls } = await run({ ...U, reviewAsks: true, deaths: { 'ask #1 r1': 2 } }))
-    check("a question the panel didn't get is never taken as answered: the round stops and names it unasked", r.outcome === 'escalated' && !calls.some((c) => c.startsWith('answers r')) && r.unasked.length === 1 && r.unasked[0].keep === true && r.unasked[0].questions[0].id === 'review-0-r1')
+    check("a question the panel didn't get is never taken as answered: the round stops and names it unasked", r.outcome === 'escalated' && !calls.some((c) => c.startsWith('answers r')) && r.unasked.length === 1 && r.unasked[0].keep === true && r.unasked[0].questions[0].id === `review-${r.batch}-0-r1`)
     ;({ r, prompts } = await run({ ...U, reviewDecideDies: true, answerSeq: [[1]] }))
     check("a Decider that dies leaves the question to the owner, in the fixer's words", r.outcome === 'merged' && JSON.parse(b64(prompts['ask #1 r1'])).questions[0].question === 'SECRET keep or change?')
     ;({ r, calls } = await run({ ...U, undecides: 'always' }))
     check('one sent back with its answer in hand counts as a failed fix, and stops', r.outcome === 'escalated' && has(r, /f1 still failed after 3 rounds/) && calls.filter((c) => c.startsWith('decide #1')).length === 1)
+    ;({ r, calls, prompts } = await run({ ...U, noJev: true }))
+    check("with Jev off, the review's Decider settles nothing either: the round waits on the owner", r.outcome === 'escalated' && !calls.includes('land') && fixes(calls) === 1
+      && JSON.parse(b64(prompts['ask #1 r1'])).answers.length === 0 && JSON.parse(b64(prompts['ask #1 r1'])).questions[0].recommendation === 'keep it')
     ;({ r, calls, prompts } = await run({ ...U, strangeId: true }))
     check('one under an unknown id is asked of nobody, and goes back to the fixer with the finding it left out', !calls.some((c) => c.startsWith('decide #1')) && given(prompts, 'fix r2').some((f) => f.id === '9 r9' && f.finding === 'SECRET keep or change?')
       && given(prompts, 'fix r2').some((f) => f.id === '0 r1' && /left it out/.test(f.why)))
@@ -1253,7 +1313,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // The command steps' JSON is the script's, parsed here: an exit it doesn't expect, or a last line that isn't JSON of
   // the right shape, is a dead step.
   ;({ r, calls } = await run({ raw: { scope: { exit: 0, out: 'here are the issues: 1, 2' } } }, { issues: [100] }))
-  check('a scope answer that is no JSON fails the round as dead', r.outcome === 'failed' && r.step === 'scope' && JSON.stringify(r.reasons) === '["it died"]')
+  check('a scope answer that is no JSON fails the round as dead', r.outcome === 'failed' && r.step === 'scope' && JSON.stringify(r.reasons) === '["the scope step died"]')
   ;({ r, calls } = await run({ raw: { scope: J({ order: [{ number: '1' }], parents: [], skipped: [], queue_empty: false }) } }, { issues: [100] }))
   check('so does one of the wrong shape', r.outcome === 'failed' && r.step === 'scope')
   ;({ r, calls } = await run({ raw: { leftovers: J({ removed: [], kept: [], left: [] }, 1) } }))
@@ -1372,7 +1432,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ deaths: { ci: 2 } }))
   check('a CI step dead twice is waited on again', r.outcome === 'merged' && count('ci') === 3)
   ;({ r, calls } = await run({ deaths: { scope: 1 } }, { issues: [100] }))
-  check('a dead Scope step fails the round, recorded, and is not retried', r.outcome === 'failed' && r.step === 'scope' && JSON.stringify(r.reasons) === '["it died"]' && count('scope') === 1 && calls.includes('round') && !calls.includes('leftovers'))
+  check('a dead Scope step fails the round, recorded, and is not retried', r.outcome === 'failed' && r.step === 'scope' && JSON.stringify(r.reasons) === '["the scope step died"]' && count('scope') === 1 && calls.includes('round') && !calls.includes('leftovers'))
   ;({ r, calls } = await run({ deaths: { select: 1 } }))
   check('so does a dead Selection step', r.outcome === 'failed' && r.step === 'select' && count('select') === 1)
   ;({ r, calls } = await run({ order: [], queueEmpty: true }))
