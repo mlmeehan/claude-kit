@@ -447,6 +447,14 @@ const short = (x) => {
   const at = end >= SHORT / 2 ? end + 1 : cut.lastIndexOf(' ') >= SHORT / 2 ? cut.lastIndexOf(' ') : cut.length
   return `${t.slice(0, at).trimEnd()} …`
 }
+// noted: what the builders say the owner must do or decide, or that the project has wrong (Build's open_notes). It goes to
+// the owner's session with the result (builder_notes), never to the PR: NOTES_KEPT a build, one line each.
+const noted = [], NOTES_KEPT = 5
+const note = (n, xs) => {
+  const said = xs.map((x) => short(x.replace(/\s+/g, ' ').trim())).filter(Boolean)
+  for (const x of said.slice(0, NOTES_KEPT)) { noted.push({ number: n, note: x }); log(`#${n}'s builder noted: ${x}`) }
+  if (said.length > NOTES_KEPT) log(`#${n}'s builder had ${said.length - NOTES_KEPT} more notes, left out`)
+}
 const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
@@ -472,7 +480,7 @@ const finish = async ({ report = null, ...result }) => {
   const later = onOwner.length ? `Tell the owner that ${waitsWhy()}, and that once it is answered you can finish this round from where it stopped (batch-runbook 'Stopping and resuming'). ` : ''
   const then = result.outcome === 'failed' ? `${ask ? `Run batch-next${ask} (it puts the questions that didn't reach the panel there). ` : ''}Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
     : `Now run batch-next${ask} --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
-  return { ...result, measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${later}${then}` }
+  return { ...result, ...(noted.length ? { builder_notes: noted } : {}), measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${noted.length ? 'Tell the owner what the builders noted (builder_notes). ' : ''}${later}${then}` }
 }
 
 const sel = GIVEN
@@ -716,6 +724,7 @@ Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files
           { agentType: 'batch-builder', label: `build #${n}`, phase: 'Build', schema: BUILD })
       } finally { running-- }
     } finally { release() }
+    if (b) note(n, b.open_notes)
     if (!b || b.status !== 'done') return { number: n, status: 'stuck', why: b ? b.summary : 'the build died' }
     const leaf = `batch-${A.batch}/leaf-${n}`
     const m = await serialMerge(async () => {

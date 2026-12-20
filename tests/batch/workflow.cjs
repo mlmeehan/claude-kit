@@ -284,7 +284,7 @@ function fakes(o) {
     if (l.startsWith('build')) {
       if (o.slow && o.slow[n]) await new Promise((res) => setTimeout(res, o.slow[n])) // a build that takes a while
       if (o.buildDies === n) return null
-      return { number: n, status: o.stuck === n ? 'stuck' : 'done', leaf_branch: 'leaf', worktree: '/l', tests_run: [], self_review_fixed: 0, open_notes: [], summary: o.stuck === n ? (o.why || 'too hard') : '' }
+      return { number: n, status: o.stuck === n ? 'stuck' : 'done', leaf_branch: 'leaf', worktree: '/l', tests_run: [], self_review_fixed: 0, open_notes: (o.notes || {})[n] || [], summary: o.stuck === n ? (o.why || 'too hard') : '' }
     }
     // batch-merge: exit 3 on a conflict, which a builder's resolve #n takes (o.unresolved: it can't).
     if (l.startsWith('merge #')) {
@@ -541,6 +541,20 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r } = await run({ settings: { milestone: null } }, { milestone: 3 }))
   check('  with no problem given either', r.outcome === 'failed' && r.reasons[0] === 'the settings step died')
 
+  // What a builder says the owner must do or decide, or that the project has wrong, reaches the owner.
+  {
+    let { r, logs, prompts } = await run({ stuck: 2, notes: { 1: ['  the fixture\n is   missing ', '', '   ', ...'bcdef'.split(''), 'one too many'], 2: ['the brief names a file that is gone'] } })
+    const of = (n) => r.builder_notes.filter((x) => x.number === n).map((x) => x.note)
+    check("a builder's notes reach the owner with the result, one line each, blanks dropped, five at most", JSON.stringify(of(1)) === '["the fixture is missing","b","c","d","e"]' && logs.some((x) => /^#1's builder noted: the fixture is missing$/.test(x)) && logs.some((x) => /2 more notes/.test(x)))
+    check('  a stuck one\'s too', JSON.stringify(of(2)) === '["the brief names a file that is gone"]')
+    check('  next says to tell the owner, and the PR is not told', /Tell the owner what the builders noted \(builder_notes\)/.test(r.next) && !b64(prompts.round).includes('fixture'))
+    ;({ r } = await run({ notes: { 1: ['x'.repeat(900)] } }))
+    check('  a long one is cut', r.builder_notes[0].note.length <= 300)
+    ;({ r } = await run({}))
+    check('with none, the result says nothing of them', !('builder_notes' in r) && !/builder_notes/.test(r.next))
+    const sec = (s) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [s], { encoding: 'utf8' }).stdout
+    check('the runbook tells the builder what a note is for, and the owner\'s session what to do with it', /`open_notes`/.test(sec('Build')) && /contradicts the code/.test(sec('Build')) && /`builder_notes`/.test(sec('Rounds')))
+  }
   // A command that fails says why: its exit and its error reach the reasons and the log, not only "died".
   {
     const bad = (error, exit = 1) => ({ exit, out: `log line\n${JSON.stringify({ error })}` })
