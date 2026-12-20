@@ -27,6 +27,7 @@ The workflow's rules live in its runbook, [`reference/batch-workflow.md`](refere
 - **Tools on this computer:** `git`, `gh` (signed in), `jq`, `python3`, `curl`, and whatever the project's gate runs.
 - **A settings file,** `.claude/batch.env`, in the project, with at least `BATCH_GATE`: see [Settings](#settings).
 - **Disk** for a few worktrees at once, each the size of a built checkout.
+- **Claude Code 2.1.305 or later.** Before that, a resumed run could run finished steps again. Resuming with `p` in `/workflows` needs 2.1.345.
 - **A long session.** The owner's session runs the rounds and must stay open.
 
 The panel is a page on `127.0.0.1` that only this computer reaches. It takes answers only from its own page. It also lists what the batch settled without you, where you can mark a decision you'd have made differently; you never have to.
@@ -63,8 +64,25 @@ The plugin's own checks are a second line behind that:
 
 - **`batch-land`** merges only a PR it has checked: at the reviewed head, on the default branch, its checks passed, none of the owner's paths. With `BATCH_LAND=gh` it merges at the reviewed head or not at all. `BATCH_LAND=ready` is **not pinned**: the repository's own auto-merge merges whatever head the PR has, and `batch-land` only watches.
 - **The guards** (`batch-guard.sh`, `batch-files.sh`) read a command's text and a file's path. They catch an honest mistake, or a steered step's plain attempt: `gh pr merge`, a push to `main`, an edit of `.claude/batch.env`. They don't stop a determined agent, which can write a script and run it, or build a command they can't read.
+- **What neither stops.** A ruleset stops a merge with no PR or with CI not green; it doesn't stop an agent merging a batch's own PR early, once CI is green and before its review is done. Require a review the agents can't give if that matters to you. With no App set, every agent has your own `gh` login and all it may do. With one, `batch-guard.sh` refuses a command that names the App's cached token, but a search over the state folder that doesn't name it (`grep -r`) prints it. The token lasts an hour at most.
 - **The `batch-landing` label** is on a PR while `batch-land` may have made it ready. A PR still carrying it was left by a land that never finished. A run lists those at its start; look at each before anything else.
 - **Merge queues aren't supported.** On a default branch that requires one, the merge call only queues the PR, and `batch-land` can't take a queued PR back out.
+
+To keep the App's secrets from Claude's file tools, add deny rules of your own to `~/.claude/settings.json`, with your paths in place of these:
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.local/state/batch/**/app-token.json)",
+      "Read(~/<the file BATCH_APP_ENV names>)",
+      "Read(~/<the file BATCH_APP_KEY_FILE names>)"
+    ]
+  }
+}
+```
+
+A path that isn't under your home folder starts with two slashes: `Read(//<path>)`. The rules hold in your own sessions too. They cover Read, Edit and Write, Grep, and the Bash commands Claude Code recognizes, such as `cat`; not `grep -r` from a folder above, or a script that opens the file. `batch-gh` still reads the files itself, unless you run Claude Code's sandbox: it applies `Read` rules to every sandboxed command, `batch-gh` included.
 
 ## Settings
 
@@ -130,6 +148,7 @@ All are off until set.
   - The key comes from `TYPESAFE_API_KEY`, from `BATCH_JEV_RUN`, or from `BATCH_JEV_KEY_CMD`:
     - `BATCH_JEV_RUN` is a command that runs the one after it with the key in its environment, such as `op run --env-file <file> --`. The key is never printed.
     - `BATCH_JEV_KEY_CMD` is a command that prints the key, such as `op read <reference>`. `op run` can't be used here: it masks a key in what it prints.
+    - With 1Password, for one: `BATCH_JEV_RUN=op run --env-file <file> --`, where the file holds `TYPESAFE_API_KEY=op://<vault>/<item>/<field>`. It runs for each question, with nobody there to answer a prompt, so sign `op` in with a service account. `batch-settings --check` says whether Jev answers.
   - `BATCH_JEV_SETS` names a project's own question sets, which replace `lib/jev.json` (a relative path is read from the main checkout); `BATCH_JEV_MODEL` and `BATCH_JEV_URL` name another model or endpoint.
 - **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. A round's come from its record (below). Set and empty in the environment, it turns telemetry off whatever the file says.
   - Records spool under the state folder while the collector is unreachable.
