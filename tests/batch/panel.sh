@@ -197,8 +197,8 @@ check "any other outcome: don't merge" verdict_is "don't merge"
 evil='@someone see #12 --> `x` *b* [l](u) | t https://evil.example/x WWW.evil.example'
 j=$(jq -nc --arg e "$evil" --arg h "$H" '{batch: "B5", outcome: "escalated", pr: 9, reasons: [$e + "\nsecond line"],
     stuck: [{number: 4, why: $e, branch: "batch-B5/unfinished-4"}],
-    report: {reviewed_head: $h, merged_unreviewed: null, draft: true, jev_dropped: [{file: "a.rs", line: 3, finding: $e}],
-             disputed: [range(25) | {file: "b.rs", line: ., finding: "d"}], more: {jev_dropped: 2, disputed: 0}}}')
+    report: {reviewed_head: $h, merged_unreviewed: null, draft: true, open: [{file: "c.rs", line: 7, finding: $e}], jev_dropped: [{file: "a.rs", line: 3, finding: $e}],
+             disputed: [range(25) | {file: "b.rs", line: ., finding: "d"}], more: {open: 1, jev_dropped: 2, disputed: 0}}}')
 rm -f "$tmp/comments.json"
 panel round --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
 # GitHub decodes entities before it links (checked on github.com), so @ and # are broken by a joiner, not encoded.
@@ -208,6 +208,8 @@ check "  its URLs broken by a zero-width non-joiner, not lost" grep -qF "https:$
 check "  and stays one line an item" has '^- .*second line'
 check "  a stuck issue keeps its own number and branch" has '^- #4 (its work: batch-B5/unfinished-4): '
 check "  a long list is cut, saying how many more" has '^- and 5 more$'
+open_kept() { body | grep -A2 'still open' | tr '\n' ' ' | grep -q 'c\.rs:7: .* - and 1 more'; }
+check "  the findings the review left open are there" open_kept
 jev_more() { body | grep -A3 'only Jev' | grep -qx -- '- and 2 more'; }
 check "  and the findings left out before it came here are counted" jev_more
 # Upsert: the comment made before is updated, matched only on its first line.
