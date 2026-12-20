@@ -25,8 +25,8 @@ run's progress and takes the owner's answers.
                                            stuck: [{number, why, branch}], report}; an issue stuck a second time
                                            becomes a question (the same batch recorded again counts nothing twice).
                                            With a PR and report ({reviewed_head, merged_unreviewed, draft,
-                                           jev_dropped, disputed: [{file, line, finding}], more: {jev_dropped,
-                                           disputed}}), it then comments the batch's verdict on the PR, or updates
+                                           open, jev_dropped, disputed: [{file, line, finding}], more: {open,
+                                           jev_dropped, disputed}}), it then comments the batch's verdict on the PR, or updates
                                            the comment it made before, found by its first line, <!-- batch-report
                                            <batch> -->. The verdict is worked out here: "clean" only for a merged or
                                            clean round at a reviewed full sha whose merged_unreviewed is null. Every
@@ -681,6 +681,7 @@ def report_body(r):
         return f"#{n}{branch}: {inert(x.get('why') or '')}" if isinstance(n, int) else inert(x.get("why") or "")
 
     part("Reasons", r.get("reasons"), None)
+    part("Findings still open", rep.get("open"), finding, more.get("open", 0))
     part("Findings only Jev dropped", rep.get("jev_dropped"), finding, more.get("jev_dropped", 0))
     part("Findings dropped after a fixer disputed them", rep.get("disputed"), finding, more.get("disputed", 0))
     part("Not merged this batch", r.get("stuck"), stuck)
