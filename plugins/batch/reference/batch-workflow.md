@@ -9,7 +9,7 @@ Each step runs as one of the plugin's five role agents, which keep its tools to 
 - `batch:batch-reader` is read-only: triage, the Decider, review and refuting.
 - `batch:batch-builder` edits: build, resolve and fix.
 - `batch:batch-gater` resolves a conflict with `main` and repairs a failure: the gate's, CI's, a refused PR's or a held land's.
-- `batch:batch-runner` writes for GitHub: the PR and the report.
+- `batch:batch-runner` writes the PR.
 - `batch:batch-command` runs one command and relays what it printed ([Command](#command)): every step that is only a command, from the settings and the batch id to the review's slices, the gate and the land.
 
 Each step runs through these parts of the plugin:
@@ -131,7 +131,7 @@ A page at `http://127.0.0.1:<BATCH_PANEL_PORT>` (8790 unless the settings name a
 Every step that is only a command runs as `batch:batch-command`. The prompt gives the command whole, after the board's tag, and for some a line on how to read it or what it does; the script built it and reads what it prints. The `batch-land` steps that land nothing (`--owner`, `--passed`, `--hold`) say so there, since the owner's own words in the session can reach the relay, and "land nothing" is no reason to refuse them. The relay reads no runbook: these rules are its agent definition's (`agents/batch-command.md`), and this section is the owner's copy of them, kept the same.
 
 - Run exactly that one command, its arguments unchanged, as one Bash call. Add nothing to it: no `; echo $?`, no `2>&1`, no pipe, redirection or second command. The Bash tool reports the exit code, and the guard refuses anything else.
-- When the prompt names a Bash timeout (a command that waits: `batch-capacity --wait`, `batch-branch setup`, `batch-branch remove --merged`, `batch-gate --into`, `batch-ci --wait`, `batch-land`), run it in the foreground with that timeout.
+- When the prompt names a Bash timeout (a command that waits), run it in the foreground with that timeout.
 - Copy a base64 argument (`--b64`, `--state-b64`) and the `--sum` after it character for character: the script checks one against the other and exits 65, doing nothing, when a character differs. That exit is returned like any other.
 - Copy a long last line (`batch-slices` prints every slice's paths on one) character for character too: the workflow checks the slices against the `crc` printed beside them, and a miscopy is a dead step.
 - Run it once. Never retry it, fix what it reports, or run another command to check it: the script decides what an exit means, and asks again when it should.
@@ -141,7 +141,7 @@ How the script reads it: the JSON a script prints must start the last line; a no
 
 ## Triage
 
-One agent per candidate, read against the batch's base (`git show <base>:<path>`). A round triages down the build order in waves of `max` + 2 issues until it is at least half full, and takes at most two waves: when questions and blockers keep it from filling, the rest of the order is left untriaged (the run log says how many), and a later round triages it then.
+One agent per candidate, read against the batch's base (`git show <base>:<path>`). A round triages down the build order in waves of `max` + 2 issues until it is at least half full, and takes at most two waves, or one when it was given no issue and no milestone, since the queue's order is cut at `max` + 2: when questions and blockers keep it from filling, the rest of the order is left untriaged (the run log says how many), and a later round triages it then.
 
 Triage is saved, so a round that doesn't build an issue loses none of it. Start from the latest comment on the issue that opens `## Agent Brief` and was posted by the repository's owner (`batch-gh repo view --json owner --jq .owner.login`) or by the batch App, `<BATCH_APP_SLUG>[bot]` (`BATCH_APP_SLUG` in the file `BATCH_APP_ENV` names, when it exists): if the claim still holds and the code it names hasn't changed since the commit it gives, return it. Otherwise write the brief afresh and post it with `batch-gh issue comment <n> --body-file -`, opening `## Agent Brief`: the base's sha, the brief, the files, and the decisions still open. An issue with nothing to build, or to be split, needs none: one to be split gets an Agent Split comment instead (below).
 
@@ -448,7 +448,7 @@ Each cause counts its own rounds: one that comes back after three stops the roun
 
 **The merge check:** when the Land step gives no verdict the script takes (it died, or its answer isn't batch-land's line for this PR and sha), or one with `merged` null, the PR is held, `batch-land --hold <pr> <reviewed sha>`, and the hold's last line is GitHub's word on it, read after the hold: `{"pr", "held", "state", "head", "base", "reviewed"}` (a read before the hold could find it open moments before it merges). The script takes it only for this PR and sha, at the exit relayed, and agreeing with itself: held is an open draft at exit 0; `MERGED` or `CLOSED`, nothing to hold, exit 0; anything else exit 1, not held, open or unread (`state` null); a head a full sha. An answer that holds nothing, open or unread, is asked once more. A merge at the reviewed head is reported as merged, with the dead step among the reasons; a merge at any other head as merged but not at the reviewed head, never clean, and one into a base that isn't `main` says so. Open or closed, it did not land; open and not held, don't merge it. With no word the script takes, or `state` null, it is unknown and unheld: look at the PR before merging.
 
-`batch-land --passed <pr>` labels a batch that passed but waits on the owner, and `--hold <pr> [<reviewed sha>]` makes sure one that didn't land is a draft with auto-merge off, and takes the `batch-landing` label off: it runs, given the reviewed sha, once after every land that didn't merge, whatever the land said. A PR that is no longer open has nothing to hold: `--hold` says it is merged or closed and exits 0, and given the reviewed sha, says when it merged at another head. Neither prints JSON: the script takes the PR number in their last line as the one it asked about, or the step is dead. A hold that finds the PR merged goes through the merge check's read, and a merge after a stop counts as one.
+`batch-land --passed <pr>` labels a batch that passed but waits on the owner, and `--hold <pr> [<reviewed sha>]` makes sure one that didn't land is a draft with auto-merge off, and takes the `batch-landing` label off: it runs, given the reviewed sha, once after every land that didn't merge, whatever the land said. A PR that is no longer open has nothing to hold: `--hold` says it is merged or closed and exits 0, and given the reviewed sha, says when it merged at another head. `--hold`'s last line is the merge check's JSON, with or without the sha; of `--passed`, the script takes the PR number in the last line as the one it asked about, or the step is dead. A hold that finds the PR merged goes through the merge check's read, and a merge after a stop counts as one.
 
 ### Parents
 

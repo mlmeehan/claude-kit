@@ -824,7 +824,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // The Jev finding step gets one plain command, built here, with the state as one base64 argument.
   ;({ prompts } = await run({ findings: true, quote: true }))
   const jp = prompts['jev 0 r1'] || ''
-  check('the Jev finding step gets its exact command', /\nbatch-jev --set finding --state-b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}\n/.test(jp) && JSON.parse(b64(jp, '--state-b64')).finding.text.length > 0)
+  check('the Jev finding step gets its exact command', /\nbatch-jev --set finding --state-b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(jp) && JSON.parse(b64(jp, '--state-b64')).finding.text.length > 0)
+  check('  and no text of the finding outside its base64', jp && !jp.includes(JSON.parse(b64(jp, '--state-b64')).finding.text))
   check("a quote in the finding reaches Jev as written, off the command line", JSON.parse(b64(jp, '--state-b64')).finding.text === "it's a bug" && !/\nbatch-jev[^\n]*it's/.test(jp))
   ;({ r } = await run({ findings: true, twoOnLine: true }))
   check('two different findings on one line are both verified', r.review.found === 2)

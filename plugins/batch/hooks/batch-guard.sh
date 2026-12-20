@@ -112,7 +112,7 @@ reader)
     has "${ghpr}(create|merge|edit|close|ready)([[:space:]]|\$)" && refuse "read-only steps open, change or merge no PR"
     ;;
 runner)
-    has '(^|[;&|[:space:]])(cargo|pnpm|npm|npx|yarn|docker|make)[[:space:]]' && refuse "the PR and report steps build and test nothing"
+    has '(^|[;&|[:space:]])(cargo|pnpm|npm|npx|yarn|docker|make)[[:space:]]' && refuse "the PR step builds and tests nothing"
     ;;
 command)
     # One plain command: the Bash tool reports its exit, so nothing is appended to it.
