@@ -108,7 +108,8 @@ check "  split by what it went to" q '.current.each[0].merge_split == {"gate_s":
 check "  tokens for each merged issue: every round's but the one still waiting" q '.current.baseline.figures.output_tokens_per_issue == ((6 * 830 + 600) / 12 | round)'
 check "  escalations for each issue: a PR left to the owner is one" q '.current.baseline.figures | .escalations_per_issue == 0.33 and .owner_held_share == 0.86'
 check "  lead time: first triage to merge" q '.current.baseline.figures.lead_s == 1600'
-check "refuting: what it removed, its cost, what got by it" q '.current.refuting | .findings == 28 and .fates.refuted == 7 and .fates.disputed == 7 and .doubted_then_kept == 7 and .refuting.waited_s == 140 and .refuting.each.output_tokens == 60 and .refuting.each.waited_s == 20 and .fixing.each.output_tokens == 20'
+check "refuting: what it removed, its cost, what got by it" q '.current.refuting | .findings == 28 and .fates.refuted == 7 and .fates.disputed == 7 and .refuting.waited_s == 140 and .refuting.each.output_tokens == 60 and .refuting.each.waited_s == 20 and .fixing.each.output_tokens == 20'
+check "  what the first refuter doubted, by what became of it: a dispute that held is no find saved" q '.current.refuting.doubted == {"all": 14, "refuted": 7, "jev-dropped": 0, "fixed": 0, "disputed": 7, "open": 0}'
 check "time by phase adds up" q '.current.spent | ([.waited_s[]] | add) + .idle_s == .rounds_s'
 check "build waits, issues left out, failures by kind" q '.current.spent | .build_waits_s.wait_shared_files_s == 126 and .left_out == {"owner-answer": 8} and .failures == {"gate": 16}'
 check "what held the PRs" q '.current.owner.topics["owner-paths"] | .asked == 6 and .merged == 4 and .wait_s == 600'
@@ -128,6 +129,32 @@ rounds '{"k": 31, "version": "v2"}'
 retro --offline
 check "another version: the same" q '(.others | length) == 2 and .current.version.workflow == "v2"'
 check "  a plugin commit that changed no part of the workflow is the same version" q '[.others[].all.rounds] | sort == [1, 13]'
+check "  what each earlier group spent by role and model, and its refuting, are kept" q '[.others[] | select(.all.rounds == 13)][0] | .spent.by_role.build.output_tokens == 6500 and .spent.by_model.m.output_tokens > 0 and .refuting.doubted.all == 24'
+
+# Beside the figures: the models each window ran on, what rose from nothing, and the helpers the steps started.
+afresh
+rounds '{"k": 1}' '{"k": 2}' '{"k": 3}' '{"k": 4}' '{"k": 5}' '{"k": 6}'
+for k in 1 2 3 4 5; do escaped "$k" final '[]'; done
+escaped 6 final '[{"kind": "reopened", "issue": 601, "pr": null, "by": null, "at": 1}]'
+python3 - "$state/history" <<'EOF3'
+import json, sys
+from pathlib import Path
+for p in Path(sys.argv[1]).glob("*.json"):
+    r = json.loads(p.read_text())
+    for s in r["steps"]:
+        if s["role"] == "build":
+            s["helpers"] = 2
+        if r["pr"] == 6 and s["role"] == "spec":
+            s["tokens_by_model"] = {"m2": s["tokens_by_model"]["m"]}
+    if r["pr"] == 6:
+        r["steps"] = [s for s in r["steps"] if s["role"] != "fix"]
+    p.write_text(json.dumps(r))
+EOF3
+retro --offline
+check "the models each role ran on, beside both windows" q '.current | .baseline.models.spec == ["m"] and .later.models.spec == ["m2"] and .later.models.build == ["m"] and (.baseline.models | has("gate") | not)'
+check "  and the roles whose models differ, not one that only didn't run" q '.current.models_differ == ["spec"]'
+check "a figure that rose from zero is listed: it has no percentage" q '.current | .rose_from_zero == {"escaped_per_issue": 0.5} and (.change_pct | has("escaped_per_issue") | not)'
+check "helpers are counted by the role that started them" q '.current.spent.by_role | .build.helpers == 12 and .spec.helpers == 0'
 
 # What can't be compared is left out, and counted.
 afresh

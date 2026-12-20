@@ -43,6 +43,7 @@ FIGURES = {
     "differs_share": "the share of decisions settled without the owner that they marked as ones they'd have made differently (marking is optional: at least this many)",
     **{f"{k}_per_issue": f"{k.replace('_', ' ')} for each merged issue, rounds that merged nothing counted, rounds still waiting not" for k in rounds.KINDS},
 }
+JUDGING = ("triage", "decide", "build", "spec", "standards", "refute", "refute2", "fix")  # the roles whose model shapes a round's work
 KINDS = ("setting", "run", "plugin", "settle")  # run: an argument of /batch:batch, which has no setting
 # The workflow's own guardrails, which no retro proposes to change: whose paths are the owner's, and what must pass.
 GUARDRAILS = re.compile(r"\b(BATCH_OWNER_PATHS|BATCH_GATE|BATCH_PR_GATE|BATCH_PREFLIGHT|BATCH_BUILDER_DENY)\b")
@@ -185,7 +186,7 @@ def spent(recs):
         for k, v in rec["waited_on"]["role"].items():
             add(role, k, waited_s=v)
         for s in rec["steps"]:
-            add(role, s["role"], steps=1, died=int(not s["answered"]), **tokens_of([s]))
+            add(role, s["role"], steps=1, died=int(not s["answered"]), helpers=s.get("helpers") or 0, **tokens_of([s]))
             for m, t in s["tokens_by_model"].items():
                 add(models, m, **t)
         for i in rec["issues"]:
@@ -197,7 +198,7 @@ def spent(recs):
             kind = str(name).split(" ")[0]  # the rest can hold a file's name
             failures[kind] = failures.get(kind, 0) + (n if isinstance(n, int) else 0)
     total = sum(rec["seconds"] for rec in recs)
-    by_role = {k: {"waited_s": 0.0, "steps": 0, "died": 0, **dict.fromkeys(rounds.KINDS, 0), **v} for k, v in role.items()}
+    by_role = {k: {"waited_s": 0.0, "steps": 0, "died": 0, "helpers": 0, **dict.fromkeys(rounds.KINDS, 0), **v} for k, v in role.items()}
     return {
         "waited_s": {k: round(v, 1) for k, v in sorted(phase.items(), key=lambda kv: -kv[1])}, "idle_s": round(sum(r["waited_on"]["idle_s"] for r in recs), 1),
         "rounds_s": round(total, 1), "by_role": {k: {**v, "waited_s": round(v["waited_s"], 1)} for k, v in sorted(by_role.items(), key=lambda kv: -kv[1]["waited_s"])},
@@ -220,8 +221,9 @@ def refuting(recs):
         return {"steps": len(mine), "waited_s": round(waited, 1), **t, "each": {"waited_s": ratio(waited, n, 1), **{k: ratio(v, n, 0) for k, v in t.items()}}}
     return {
         "findings": len(found), "fates": fate, "by_lens": lens,
-        # The second refuter's work: findings the first would have removed.
-        "doubted_then_kept": sum(f["doubted"] and f["fate"] != "refuted" for f in found),
+        # What the first refuter would have removed, by what became of it: of those the second kept, only a `fixed` one is
+        # a find it saved. A `disputed` one was no defect after all.
+        "doubted": {"all": sum(f["doubted"] for f in found), **{k: sum(f["doubted"] and f["fate"] == k for f in found) for k in fate}},
         "refuting": cost(("refute", "refute2"), fate["refuted"]),  # each: for each finding removed
         "fixing": cost(("fix",), fate["fixed"]),                   # each: for each finding fixed
     }
@@ -255,6 +257,16 @@ def owner(some):
 
 # --- the report ------------------------------------------------------------------------
 
+def models_of(some):
+    """{role: [model ids]} of the steps that judge or write, their helpers' included: what an alias stood for then."""
+    out = {}
+    for rec, _, _ in some:
+        for s in rec["steps"]:
+            if s["role"] in JUDGING:
+                out.setdefault(s["role"], set()).update(s["tokens_by_model"])
+    return {k: sorted(v) for k, v in sorted(out.items()) if v}
+
+
 def windows(some, lead):
     """The baseline, up to the fifth round that merged, and the rounds after it."""
     n, cut = 0, None
@@ -267,10 +279,15 @@ def windows(some, lead):
         return {"baseline": None, "later": None, "merged_so_far": n, "needed": BASELINE}
     base, later = figures(some[:cut], lead), figures(some[cut:], lead) if some[cut:] else None
     out = {"baseline": base, "later": later, "merged_so_far": n, "needed": BASELINE}
+    base["models"] = models_of(some[:cut])
     if later:
+        later["models"] = models_of(some[cut:])
+        # A model that changed between the two is as good a reason for a difference as anything else that did.
+        out["models_differ"] = [k for k, v in base["models"].items() if later["models"].get(k, v) != v]
         # A change means little over a few rounds: enough is as many as the baseline has.
         out["later_enough"] = later["merged_rounds"] >= BASELINE
         out["change_pct"] = {k: round(100 * (later["figures"][k] - v) / v, 1) for k, v in base["figures"].items() if v and later["figures"][k] is not None}
+        out["rose_from_zero"] = {k: later["figures"][k] for k, v in base["figures"].items() if v == 0 and later["figures"][k]}
     return out
 
 
@@ -302,11 +319,12 @@ def report():
     for g, some in groups.items():
         last = some[-1][0]
         told = {"group": g, "version": last["version"], "settings": last["settings"], **windows(some, lead), "all": figures(some, lead)}
+        recs = [rec for rec, _, _ in some]
+        told.update(spent=spent(recs), refuting=refuting(recs))
         if g != now:
             out["others"].append(told)
             continue
-        recs = [rec for rec, _, _ in some]
-        out["current"] = {**told, "spent": spent(recs), "refuting": refuting(recs), "owner": owner(some), "each": [row(*x) for x in some]}
+        out["current"] = {**told, "owner": owner(some), "each": [row(*x) for x in some]}
         out["may_propose"] = told["baseline"] is not None
         out["why_not"] = None if out["may_propose"] else f"{told['merged_so_far']} of the {BASELINE} merged rounds a baseline takes, on this version and these settings"
     out["past"] = [after(r, groups.get(now, []), lead) for r in retros()]
