@@ -434,8 +434,9 @@ const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
 // the arguments that shape a round, what each issue built after, how often each failure came back, and why the PR is
-// the owner's to merge, by kind (held: owner-paths, stacked, question, problem or land-off).
-const measured = { max: MAX, parallel: PAR, land: A.land !== false, chosen: [], failures: {}, held: [] }
+// the owner's to merge, by kind (held: owner-paths, stacked, question, problem or land-off). jev: whether Jev answers,
+// so whether the Decider could settle anything.
+const measured = { max: MAX, parallel: PAR, land: A.land !== false, jev: JEV, chosen: [], failures: {}, held: [] }
 const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
 const finish = async ({ report = null, ...result }) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
@@ -505,11 +506,25 @@ const tell = async (n, title, open, d, choices, ph, tag = '') => {
   if (answers.length && (!sent || sent.unsaved)) log(`#${n}: the Decider's answers weren't saved on the issue${sent ? `: ${sent.unsaved}` : ''}`)
   return !!sent
 }
-// decide: one Decider for an issue's open choices; null when it died.
-const decide = (n, choices, ph, tag = '') => step(`${ctx()}
+// ruled: the Decider's answer d, as the script takes it. Only a decision it was asked (choices) counts, and it is settled
+// only with an answer, not also escalated, and with Jev answering: the rule that nothing settles without Jev is held
+// here, not left to the prompt. What it settled without Jev becomes a question for the owner, its answer recommended.
+const ruled = (d, choices) => {
+  if (!d) return null
+  const of = Object.fromEntries(choices.map((x) => [x.id, x]))
+  const escalate = d.escalate.filter((x) => of[x.id])
+  const settled = d.settled.filter((x) => of[x.id] && x.answer.trim() && !escalate.some((e) => e.id === x.id))
+  if (JEV) return { ...d, settled, escalate }
+  if (settled.length) log(`Jev is ${conf.jev ? 'unavailable' : 'off'}: ${settled.length} the Decider settled go to the owner`)
+  const put = settled.map((x) => ({ id: x.id, question: of[x.id].question, recommendation: x.answer, options: [], recommended: -1,
+    why: `the Decider would answer as recommended, but settles nothing without Jev${x.sources.length ? `. Its sources: ${x.sources.join('; ')}` : ''}` }))
+  return { ...d, settled: [], escalate: [...escalate, ...put] }
+}
+// decide: one Decider for an issue's open choices, as ruled takes it; null when it died.
+const decide = async (n, choices, ph, tag = '') => ruled(await step(`${ctx()}
 Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${JEV ? ', and ask Jev the decision set for each' : ''}.
 Decisions: ${JSON.stringify(choices)}`,
-  { agentType: 'batch-reader', label: `decide #${n}${tag}`, phase: ph, schema: DECIDE })
+  { agentType: 'batch-reader', label: `decide #${n}${tag}`, phase: ph, schema: DECIDE }), choices)
 
 const triageOne = async (c) => {
   const n = c.number // the issue the script chose, never the number an agent reported
@@ -849,12 +864,13 @@ Section: Review, the ${lens} lens. Review ${setup.branch} at ${at}, the whole of
 
 // decideOpen: the decisions a fixer may not make, each { f: its finding, u: the fixer's word }: one Decider for each
 // issue, as at triage. What it settles is returned, each finding with its answer, for the next fix. What it doesn't goes
-// on the panel, its finding set aside in onOwner. One the panel didn't get waits too, but is never read there: an answer
+// on the panel, its finding set aside in onOwner, under an id with the batch's in it: an issue may hold an answer to an
+// earlier batch's finding of the same number. One the panel didn't get waits too, but is never read there: an answer
 // to the issue's other questions isn't one to it.
 const decideOpen = async (asks) => {
   const back = []
   await parallel([...new Set(asks.map((a) => a.f.issue))].map((n) => async () => {
-    const mine = asks.filter((a) => a.f.issue === n).map((a) => ({ ...a, id: `review-${a.f.id.replace(/[^\w.-]+/g, '-')}` }))
+    const mine = asks.filter((a) => a.f.issue === n).map((a) => ({ ...a, id: `review-${A.batch}-${a.f.id.replace(/[^\w.-]+/g, '-')}` }))
     const choices = mine.map(({ id, u }) => ({ id, kind: 'question', question: u.question, recommendation: u.recommendation, sources: u.sources }))
     const tag = ` r${round}`
     const d = await decide(n, choices, 'Fix', tag)

@@ -274,6 +274,7 @@ function fakes(o) {
         return { number: n, settled: o.reviewAsks ? [] : put.map((x) => ({ id: x.id, answer: 'keep it', sources: ['doc'] })), escalate: o.reviewAsks ? put.map((x) => ({ id: x.id, question: x.question, recommendation: 'keep it', options: ['keep it', 'change it'], recommended: 0, why: 'policy' })) : [], jev: {} }
       }
       if (o.unanswered) return { number: n, settled: [], escalate: [], jev: {} }
+      if (o.decideSays) return { number: n, settled: [], escalate: [], jev: {}, ...o.decideSays }
       return { number: n, settled: o.escalate ? [] : [{ id: 'd1', answer: 'r', sources: [] }], escalate: o.escalate ? [{ id: 'd1', question: 'q', recommendation: 'r', options: ['q', 'r'], recommended: 1, why: 'policy' }] : [], jev: {} }
     }
     if (l === 'integration branch') return J({ branch: '1-batch-x', worktree: '/w', head: tip() })
@@ -558,6 +559,18 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     const cmd = (prompts[l] || '').split(/unchanged[^\n]*:\n/)[1] || ''
     check(`the guard passes the ${l} command with hostile issue text`, /^batch-panel [^\n]*--b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(cmd) && guardPasses(cmd))
   }
+  // With Jev off or down the Decider settles nothing, whatever it answers: its answer is the question's recommendation.
+  for (const [how, o] of [['off', { noJev: true }], ['down', { jevDown: true }]]) {
+    ;({ r, prompts } = await run({ ...o, decideSays: { settled: [{ id: 'd1', answer: 'the short one', sources: ['docs/x.md: "short"'] }] } }))
+    const put = JSON.parse(b64(prompts['ask #2']))
+    check(`with Jev ${how}, what the Decider settles is asked of the owner, and the issue waits`, put.answers.length === 0 && put.questions.length === 1 && put.questions[0].id === 'd1' && /what's q/.test(put.questions[0].question)
+      && put.questions[0].recommendation === 'the short one' && /docs\/x\.md/.test(put.questions[0].why) && !r.merged.includes(2) && r.waiting.some((w) => w.number === 2))
+    check('  which the record is told', r.measured.jev === false)
+  }
+  ;({ r, prompts } = await run({ decideSays: { settled: [{ id: 'd1', answer: ' ', sources: [] }, { id: 'other', answer: 'x', sources: [] }] } }))
+  check('an empty answer settles nothing, nor does one to a decision nobody asked', JSON.parse(b64(prompts['ask #2'])).answers.length === 0 && JSON.parse(b64(prompts['ask #2'])).questions.map((q) => q.id).join() === 'd1' && !r.merged.includes(2) && r.measured.jev === true)
+  ;({ r, prompts } = await run({ decideSays: { settled: [{ id: 'd1', answer: 'a', sources: [] }], escalate: [{ id: 'd1', question: 'q', recommendation: 'a', options: [], recommended: -1, why: 'policy' }] } }))
+  check('a decision both settled and escalated is escalated', JSON.parse(b64(prompts['ask #2'])).answers.length === 0 && JSON.parse(b64(prompts['ask #2'])).questions.length === 1 && !r.merged.includes(2))
   ;({ prompts } = await run({ decideDies: true }))
   check('so do those of a dead Decider', /Decider died/.test(b64(prompts['ask #2'])))
   ;({ r, calls, prompts } = await run({ tasks: [1], asks: [] }))
@@ -837,7 +850,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     check('a decision raised by a fixer goes to a Decider, whose answer goes back to the next fixer', r.outcome === 'merged' && calls.includes('decide #1 r1') && fixes(calls) === 2
       && given(prompts, 'fix r2').length === 1 && given(prompts, 'fix r2')[0].answer === 'keep it' && !('answer' in given(prompts, 'fix r1')[0]) && !calls.some((c) => c.startsWith('refute dispute')))
     const told = JSON.parse(b64(prompts['ask #1 r1']))
-    check("and is saved on the issue under the finding's id, beside the questions there", told.keep === true && told.questions.length === 0 && told.answers[0].id === 'review-0-r1' && told.answers[0].question === 'SECRET keep or change?')
+    check("and is saved on the issue under the finding's id, beside the questions there", told.keep === true && told.questions.length === 0 && told.answers[0].id === `review-${r.batch}-0-r1` && told.answers[0].question === 'SECRET keep or change?')
     check('the pass that raised it counts once as found, and coming back with its answer not at all', r.measured.failures['review f1'] === 1)
 
     ;({ r, calls, prompts } = await run({ ...U, reviewAsks: true, answerSeq: [[], [], [1]] }))
@@ -845,8 +858,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
       && calls.indexOf('answers r1') < calls.indexOf('gate') && calls.indexOf('gate') < calls.indexOf('answers r2') && calls.indexOf('answers r3') < calls.indexOf('fix r3') && calls.indexOf('fix r3') < calls.indexOf('pr'))
     check('the panel is read once before the gate, then waited on', /--issues 1$/.test(prompts['answers r1'].trim()) && /--issues 1 --wait$/.test(prompts['answers r2'].trim()))
     const asked = JSON.parse(b64(prompts['ask #1 r1']))
-    check("the question is put as the Decider's, beside those open", asked.keep === true && asked.questions[0].id === 'review-0-r1' && asked.questions[0].recommended === 0 && asked.answers.length === 0)
-    check("the fixer is told where the owner's answer is", /## Decided section under `review-0-r1`/.test(given(prompts, 'fix r3')[0].answer))
+    check("the question is put as the Decider's, beside those open", asked.keep === true && asked.questions[0].id === `review-${r.batch}-0-r1` && asked.questions[0].recommended === 0 && asked.answers.length === 0)
+    check("the fixer is told where the owner's answer is", given(prompts, 'fix r3')[0].answer.includes(`## Decided section under \`review-${r.batch}-0-r1\``))
     check('and what it changed is reviewed and gated again', calls.lastIndexOf('gate') > calls.indexOf('fix r3') && calls.includes('spec r4'))
     ;({ r, calls } = await run({ ...U, reviewAsks: true, asBuilt: true, answerSeq: [[], [1]] }))
     check('an answer that keeps what is built changes nothing, so nothing is read or gated again', r.outcome === 'merged' && calls.filter((c) => c === 'gate').length === 1 && !calls.includes('spec r4'))
@@ -869,11 +882,14 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     check('no word of the question leaves in the round record', !/SECRET/.test(b64(prompts.round)))
 
     ;({ r, calls } = await run({ ...U, reviewAsks: true, deaths: { 'ask #1 r1': 2 } }))
-    check("a question the panel didn't get is never taken as answered: the round stops and names it unasked", r.outcome === 'escalated' && !calls.some((c) => c.startsWith('answers r')) && r.unasked.length === 1 && r.unasked[0].keep === true && r.unasked[0].questions[0].id === 'review-0-r1')
+    check("a question the panel didn't get is never taken as answered: the round stops and names it unasked", r.outcome === 'escalated' && !calls.some((c) => c.startsWith('answers r')) && r.unasked.length === 1 && r.unasked[0].keep === true && r.unasked[0].questions[0].id === `review-${r.batch}-0-r1`)
     ;({ r, prompts } = await run({ ...U, reviewDecideDies: true, answerSeq: [[1]] }))
     check("a Decider that dies leaves the question to the owner, in the fixer's words", r.outcome === 'merged' && JSON.parse(b64(prompts['ask #1 r1'])).questions[0].question === 'SECRET keep or change?')
     ;({ r, calls } = await run({ ...U, undecides: 'always' }))
     check('one sent back with its answer in hand counts as a failed fix, and stops', r.outcome === 'escalated' && has(r, /f1 still failed after 3 rounds/) && calls.filter((c) => c.startsWith('decide #1')).length === 1)
+    ;({ r, calls, prompts } = await run({ ...U, noJev: true }))
+    check("with Jev off, the review's Decider settles nothing either: the round waits on the owner", r.outcome === 'escalated' && !calls.includes('land') && fixes(calls) === 1
+      && JSON.parse(b64(prompts['ask #1 r1'])).answers.length === 0 && JSON.parse(b64(prompts['ask #1 r1'])).questions[0].recommendation === 'keep it')
     ;({ r, calls, prompts } = await run({ ...U, strangeId: true }))
     check('one under an unknown id is asked of nobody, and goes back to the fixer with the finding it left out', !calls.some((c) => c.startsWith('decide #1')) && given(prompts, 'fix r2').some((f) => f.id === '9 r9' && f.finding === 'SECRET keep or change?')
       && given(prompts, 'fix r2').some((f) => f.id === '0 r1' && /left it out/.test(f.why)))

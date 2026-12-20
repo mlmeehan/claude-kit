@@ -38,8 +38,8 @@ TOPICS = (
     "owner-paths", "stacked", "question", "land-off", "problem",  # a PR's, or a stopped round's
     "unknown",             # its Decider's answer is gone
 )
-# The id workflows/batch.js gives a question the review raises: its finding's.
-REVIEW_ID = re.compile(r"review-(again\.)?\d+-r\d+(-\d+)?")
+# The id workflows/batch.js gives a question the review raises: the batch's (none before it gave one), then its finding's.
+REVIEW_ID = re.compile(r"review-(\d{4}-\d{2}-\d{2}-\d+-)?(again\.)?\d+-r\d+(-\d+)?")
 OF_KIND = {"task": "task", "notready": "nothing-to-build", "stuck": "stuck"}
 PICK = object()  # no pick given: work it out from the text
 
@@ -118,6 +118,11 @@ def differs(batch, n, i, note, on):
 def marks():
     """{(batch, issue, id): the last mark or taking back}."""
     return {(e.get("batch"), e.get("issue"), e.get("id")): e for e in rounds.read_jsonl(LOG) if e.get("event") == "differs"}
+
+
+def short(i):
+    """A question's id without the batch's: what its round knows it by."""
+    return re.sub(r"^review-\d{4}-\d{2}-\d{2}-\d+-", "review-", str(i))
 
 
 def settled(f):
@@ -201,9 +206,12 @@ def scores(route):
 
 def decisions(its):
     """Each open choice the round's triage or its review found, and what the Decider did with it: settled, escalated,
-    unanswered, or died. The last word on each counts: an issue answered in time is triaged again."""
+    unanswered, or died. The last word on each counts: an issue answered in time is triaged again. With Jev off the
+    workflow sends the owner what the Decider settled."""
     out, choices, raised = {}, {}, {}
     for run in its:
+        measured = run.result.get("measured")
+        no_jev = isinstance(measured, dict) and measured.get("jev") is False
         for label, r in answers(run):
             fix = re.fullmatch(r"fix r(\d+)", label)
             if fix:
@@ -218,9 +226,11 @@ def decisions(its):
             if m.group(1) == "triage":
                 choices[n] = {str(d.get("id")): d for d in rounds.dicts((r or {}).get("decisions")) if d.get("kind") != "task"}
                 continue
-            settled = {str(d.get("id")): d for d in rounds.dicts((r or {}).get("settled"))}
-            sent = {str(d.get("id")): d for d in rounds.dicts((r or {}).get("escalate"))}
-            jev = r.get("jev") if r and isinstance(r.get("jev"), dict) else {}
+            settled = {short(d.get("id")): d for d in rounds.dicts((r or {}).get("settled"))}
+            sent = {short(d.get("id")): d for d in rounds.dicts((r or {}).get("escalate"))}
+            if no_jev:
+                settled, sent = {}, {**settled, **sent}
+            jev = {short(i): v for i, v in r["jev"].items()} if not no_jev and r and isinstance(r.get("jev"), dict) else {}
             # A review's Decider is asked only what that pass raised, never triage's choices again.
             put = {i: u for k, i, u in raised.get(m.group(3), []) if k == n} if m.group(3) else choices.get(n, {})
             for i in {**put, **settled, **sent}:
@@ -236,7 +246,7 @@ def decisions(its):
                 else:
                     topics = ["no-jev"] if route is None else [t for t in route["why"] if t in TOPICS] or ["decider"]
                 d = settled.get(i) or {}
-                out[(n, i)] = {"issue": n, "id": i, "outcome": what, "topics": topics, "scores": scores(route),
+                out[(n, i)] = {"issue": n, "id": str((settled.get(i) or sent.get(i) or {}).get("id") or i), "outcome": what, "topics": topics, "scores": scores(route),
                                "sources_settle": (route or {}).get("sources_settle"), "question": str((put.get(i) or sent.get(i) or {}).get("question") or ""),
                                "answer": str(d.get("answer") or ""), "sources": [str(s) for s in d.get("sources") or []] if isinstance(d.get("sources"), list) else []}
     return [out[k] for k in sorted(out)]
@@ -290,13 +300,14 @@ def refresh(f, log, marked=None):
                 d["differs"] = {"at": m.get("at"), "note": str(m.get("note") or "")}
         decided.append(d)
     had = {e["uid"]: e for e in f["escalations"]}
-    known = {(d["issue"], d["id"]): d for d in f["decisions"]}
+    known = {(d["issue"], short(d["id"])): d for d in f["decisions"]}
     out = dict(had)
     for uid, q in log.items():
         if q["batch"] != f["batch"]:
             continue
         # An answered id asked again gets a number after it on the panel (D1-2).
-        d = known.get((q["issue"], q["id"])) or known.get((q["issue"], re.sub(r"-\d+$", "", str(q["id"])))) or {}
+        i = short(q["id"])
+        d = known.get((q["issue"], i)) or known.get((q["issue"], re.sub(r"-\d+$", "", i))) or {}
         built = f["builds"].get(str(q["issue"]))
         e = {**q, "topics": [OF_KIND[q["kind"]]] if q["kind"] in OF_KIND else d.get("topics") or ["unknown"], "scores": d.get("scores") or {},
              "sources_settle": d.get("sources_settle"),
