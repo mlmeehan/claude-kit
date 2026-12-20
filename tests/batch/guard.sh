@@ -42,6 +42,9 @@ check reader 0 'batch-gh issue edit 12 --add-label ready-for-agent'
 check runner 2 'cargo build'
 check command 0 'batch-id --claim 2031-02-03-1'
 check runner 2 'npm ci'
+# The refusal names what the role does: the PR only, the report being a command's.
+said=$(jq -n '{agent_type: "batch:batch-runner", tool_input: {command: "npm ci"}}' | "$guard" 2>&1 >/dev/null)
+if [[ $said == *"the PR step builds and tests nothing"* && $said != *report* ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: the runner's refusal says: $said" >&2; fi
 check command 0 'batch-land 500 0123456789012345678901234567890123456789'
 check command 0 'batch-land --hold 500'
 check runner 2 'batch-land 500 0123456789012345678901234567890123456789'

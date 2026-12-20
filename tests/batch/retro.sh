@@ -248,7 +248,10 @@ was=$(v)
 echo >>"$tmp/plug/README.md"; echo >>"$tmp/plug/lib/retro.py"; echo >>"$tmp/plug/bin/batch-tally"; echo >>"$tmp/plug/skills/retro/SKILL.md"
 python3 - "$tmp/plug/reference/batch-workflow.md" <<'EOF'
 import sys
-p = sys.argv[1]; s = open(p).read(); n = s.replace("## Telemetry\n", "## Telemetry\n\nMore.\n", 1); assert n != s; open(p, "w").write(n)
+p = sys.argv[1]; s = open(p).read()
+for x in ("Telemetry", "Command", "Report"):  # sections no agent reads
+    n = s.replace(f"\n## {x}\n", f"\n## {x}\n\nMore.\n", 1); assert n != s; s = n
+open(p, "w").write(s)
 EOF
 check "what only measures leaves the version as it was" test "${#was}" = 12 -a "$(v)" = "$was"
 for f in workflows/batch.js agents/batch-builder.md hooks/batch-guard.sh bin/batch-land lib/jev.json reference/batch-workflow.md; do

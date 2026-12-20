@@ -58,12 +58,14 @@ def plugin_commit():
     return out.stdout.strip()[:12] or None if out.returncode == 0 else None
 
 
-# What ships with the plugin but shapes no round: what measures one afterwards, and what only shows it. A change to these
+# What ships with the plugin but shapes no round: what measures one afterwards, what only shows it, and the runbook's
+# sections no agent reads that only describe what is elsewhere (Command is the owner's copy of an agent's definition,
+# Report is batch-panel's). A change to these
 # alone leaves the workflow's version as it was. README.md, skills/ and the manifest are outside PARTS already.
 PARTS = ("workflows", "agents", "hooks", "bin", "lib", "reference")
 MEASURING = {"batch-tally", "batch-telemetry", "batch-record", "batch-bucket", "batch-retro", "rounds.py", "escalations.py", "defects.py", "retro.py",
              "s3.py", "telemetry.py", "telemetry.sh", "dashboard.json", "dashboard-trends.json", "panel.html"}
-MEASURING_SECTIONS = ("Contents", "Round records", "Retro", "Telemetry", "Board")
+MEASURING_SECTIONS = ("Contents", "Command", "Report", "Round records", "Retro", "Telemetry", "Board")
 
 
 def workflow_version():
