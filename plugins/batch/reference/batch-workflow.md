@@ -166,7 +166,7 @@ For each open decision, find the answer in the repo's sources: `CLAUDE.md` or `A
 Ask Jev the decision set for each, with `question`, `answer` (your recommendation), `sources` (the quotes) and `issue` (its title). It is **settled** only when all three hold:
 
 - you are confident in it, from the quotes where a source bears on it;
-- Jev's route has `owner` false (with no Jev, nothing settles: every decision escalates). Its `owner` reads only the owner topics: a choice no source settles (`sources_settle` false) is yours, recorded in the PR's DECISIONS as "no source settles it; chosen as recommended";
+- Jev's route has `owner` false (with no Jev, nothing settles: every decision escalates, and one you settle anyway the script puts to the owner, your answer as its recommendation). Its `owner` reads only the owner topics: a choice no source settles (`sources_settle` false) is yours, recorded in the PR's DECISIONS as "no source settles it; chosen as recommended";
 - it is none of the owner's: what the project collects, stores or sends to an AI or another service; a change to data it already stores; an ADR change; spending, an outside account or a provider's terms; what users see or can do that no source settles; the workflow's own guardrails (what `BATCH_OWNER_PATHS` covers, ignoring case: by default a `.claude` folder at any depth, `.github`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at any depth, and `CODEOWNERS`).
 
 A settled answer is saved in the issue's `## Decided` section by the step after this one (`batch-panel ask`, which puts the issue's open questions on the panel in the same call), marked as the Decider's, so a later round doesn't decide it again.
