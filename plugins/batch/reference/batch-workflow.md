@@ -227,7 +227,7 @@ One refuter takes every finding of the round together and answers each by its `i
 
 ## Fix
 
-One fixer per review round, in the integration worktree: fix every confirmed finding of the round, each for the issue it names, rerun the directly affected tests, commit each issue's fixes as `GH #<n>: review fixes` (one commit per issue changed), and push once. A finding you judge wrong goes in `not_fixed` under its `id` with why, untouched: one refuter decides all of them, each dropped or back to be fixed. The next review reads what you pushed.
+One fixer per review round, in the integration worktree: fix every confirmed finding of the round, each for the issue it names, rerun the directly affected tests, commit each issue's fixes as `GH #<n>: review fixes` (one commit per issue changed), and push once. A finding you judge wrong goes in `not_fixed` under its `id` with why, untouched: one refuter decides all of them, each dropped or back to be fixed. The next review reads what you pushed. Answer for every finding, by its `id`: in `fixed`, `not_fixed` or `undecided`. One you leave out, or call fixed with nothing pushed, goes to the next fixer and counts as a failed fix.
 
 A finding with an `answer` has had its decision made: do what the answer says, even when that changes nothing, and count it fixed. The owner's is in the issue's `## Decided` section, under the id the `answer` names: read it there.
 

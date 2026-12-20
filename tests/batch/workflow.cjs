@@ -360,8 +360,10 @@ function fakes(o) {
       // o.undecides: issue 1's findings turn on a decision until they come back with its answer ('always': then too).
       const un = fs_.filter((f) => o.undecides && f.issue === 1 && (o.undecides === 'always' || !f.answer))
       const did = ids.filter((id) => !un.some((f) => f.id === id))
-      if (did.length && !o.asBuilt) push('fix') // o.asBuilt: the answer keeps what is there
-      return { fixed: did, not_fixed: [], undecided: un.map((f) => ({ id: o.strangeId ? '9 r9' : f.id, issue: f.issue, question: 'SECRET keep or change?', recommendation: 'keep it', sources: ['#1: both'] })) }
+      // o.fixOmits: findings the fixer's answer leaves out: 'all', or those of the ids it lists, the first time each.
+      const out = o.fixOmits === 'all' ? did : did.filter((id) => (o.fixOmits || []).includes(id) && !died[`omit ${id}`] && (died[`omit ${id}`] = 1))
+      if (out.length < did.length && !o.asBuilt) push('fix') // o.asBuilt: the answer keeps what is there, or a fixer says fixed and pushes nothing
+      return { fixed: did.filter((id) => !out.includes(id)), not_fixed: [], undecided: un.map((f) => ({ id: o.strangeId ? '9 r9' : f.id, issue: f.issue, question: 'SECRET keep or change?', recommendation: 'keep it', sources: ['#1: both'] })) }
     }
     // batch-gate --into <branch> --at <sha> [--again], as its contract gives it: runs are keyed by sha. The first call
     // for a sha, or --again on its finished run, checks the preconditions, else refuses (origin's tip isn't the sha: the
@@ -789,6 +791,18 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ findings: true, sticky: true }))
   check('one that never clears stops after three rounds of fixing, a draft', r.outcome === 'escalated' && r.draft && has(r, /f1 still failed after 3 rounds/) && calls.filter((c) => /^fix r\d+$/.test(c)).length === 3)
   check('the draft PR still opens, with no gate, CI or merge', calls.includes('pr') && !calls.includes('gate') && !calls.includes('ci') && !calls.includes('ready') && !calls.includes('land'))
+  // A finding the fixer leaves out of its answer, or says it fixed with nothing pushed, is still open.
+  {
+    const given = (prompts, l) => JSON.parse(prompts[l].split('Findings: ')[1])
+    const fixes = (calls) => calls.filter((c) => /^fix r\d+$/.test(c)).length
+    let { r, calls, prompts } = await run({ findings: true, fixOmits: 'all' })
+    check('a fixer that answers for no finding never clears them: the round stops, a draft, and nothing lands', r.outcome === 'escalated' && r.draft && has(r, /f1 still failed after 3 rounds/) && fixes(calls) === 3 && !calls.includes('land'))
+    check('  the next fixer gets the finding again, told it was left out', given(prompts, 'fix r2').length === 1 && given(prompts, 'fix r2')[0].id === '0 r1' && /left it out/.test(given(prompts, 'fix r2')[0].why))
+    ;({ r, calls, prompts } = await run({ findings: true, twoIssues: true, fixOmits: ['1 r1'] }))
+    check('one of two left out goes back alone, and the round lands once it is fixed', r.outcome === 'merged' && fixes(calls) === 2 && JSON.stringify(given(prompts, 'fix r2').map((f) => f.id)) === '["1 r1"]')
+    ;({ r, calls, prompts } = await run({ findings: true, asBuilt: true }))
+    check('one called fixed with nothing pushed goes back, and stops the round like a failed fix', r.outcome === 'escalated' && has(r, /f1 still failed after 3 rounds/) && fixes(calls) === 3 && !calls.includes('land') && /pushed nothing/.test(given(prompts, 'fix r2')[0].why))
+  }
   ;({ r, calls } = await run({ findings: true, disputes: true, fixerRight: true }))
   check('a disputed finding the refuter drops no longer holds the batch, and is reported', r.outcome === 'merged' && r.review.disputed === 1)
   ;({ r, calls } = await run({ findings: true, disputes: true }))
@@ -855,7 +869,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     ;({ r, calls } = await run({ ...U, undecides: 'always' }))
     check('one sent back with its answer in hand counts as a failed fix, and stops', r.outcome === 'escalated' && has(r, /f1 still failed after 3 rounds/) && calls.filter((c) => c.startsWith('decide #1')).length === 1)
     ;({ r, calls, prompts } = await run({ ...U, strangeId: true }))
-    check('one under an unknown id is asked of nobody, and goes back to the fixer', !calls.some((c) => c.startsWith('decide #1')) && given(prompts, 'fix r2')[0].id === '9 r9' && given(prompts, 'fix r2')[0].finding === 'SECRET keep or change?')
+    check('one under an unknown id is asked of nobody, and goes back to the fixer with the finding it left out', !calls.some((c) => c.startsWith('decide #1')) && given(prompts, 'fix r2').some((f) => f.id === '9 r9' && f.finding === 'SECRET keep or change?')
+      && given(prompts, 'fix r2').some((f) => f.id === '0 r1' && /left it out/.test(f.why)))
   }
   // One fixer per round, whatever issues its findings are for; its disputes go to one refuter.
   {

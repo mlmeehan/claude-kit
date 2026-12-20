@@ -887,9 +887,16 @@ const waitsWhy = () => `the review's question${onOwner.length === 1 ? '' : 's'} 
 // tip a round read. Returns { ok }, or { ok: false, why } when it can't get there.
 const reviewClean = async () => {
   let open = []
+  let claimed = [] // what the last fixer called fixed, but for a finding with an answer, which may need no change
   for (;;) {
     const r = await reviewOnce()
     if (!r.confirmed) return { ok: false, why: r.why }
+    // Called fixed, yet the tip is the one the fixer was given: nothing was pushed, so those findings are still open.
+    if (claimed.length && same(r.head, reviewedHead)) {
+      log(`review round ${round}: ${claimed.length} called fixed with nothing pushed, so back to the next fixer: ${claimed.map((f) => f.id).join(', ')}`)
+      open.push(...claimed.map((f) => ({ ...f, fresh: false, why: `${f.why} The last fixer called it fixed, but pushed nothing.` })))
+    }
+    claimed = []
     reviewedHead = r.head
     open = [...open, ...answered.splice(0), ...r.confirmed]
     if (!open.length) {
@@ -911,6 +918,12 @@ Findings: ${JSON.stringify(open.map(({ id, file, line, issue, finding, why, answ
       { agentType: 'batch-builder', label: `fix r${round}`, phase: 'Fix', schema: FIX })
     if (!fix) left.push(...open)
     else {
+      // Every finding needs an answer: one the fixer's leaves out is still open, and counts as a failed fix.
+      const said = new Set([...fix.fixed, ...fix.not_fixed.map((x) => x.id), ...fix.undecided.map((x) => x.id)])
+      const omitted = open.filter((f) => !said.has(f.id))
+      if (omitted.length) log(`fix r${round} left out ${omitted.map((f) => f.id).join(', ')}: back to the next fixer`)
+      left.push(...omitted.map((f) => ({ ...f, why: `${f.why} The last fixer's answer left it out.` })))
+      claimed = open.filter((f) => fix.fixed.includes(f.id) && !f.answer)
       // A decision the fixer may not make goes to the Decider, then the owner; once for a finding, so one the fixer
       // sends back with its answer in hand counts as a failed fix, like one that names no issue of the round.
       const undecided = fix.undecided.map((u) => ({ u, f: open.find((x) => x.id === u.id) }))
