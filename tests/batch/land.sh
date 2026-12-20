@@ -530,18 +530,22 @@ check "--hold with a short sha is usage" test $rc = 2
 (cd "$tmp" && BATCH_SETTINGS=$tmp/none.env "$root/batch-land" 9 $sha >"$tmp/out" 2>&1); rc=$?
 check "no settings to read: 2, and the JSON line" bash -c "[[ $rc == 2 ]] && tail -1 '$tmp/out' | jq -e '.merged == null and .next == \"stop\" and .exit == 2' >/dev/null"
 
-# --owner: read-only, the owner's files a line each.
+# --owner: read-only, the owner's files and how many, as one JSON line.
 scene "$(view OPEN $sha CLEAN false)"
 files src/a.rs .github/workflows/ci.yml CLAUDE.md
 land --owner 9
-check "--owner lists the owner's files, one a line, exit 5" bash -c "[[ $rc == 5 ]] && [[ \$(cat '$tmp/out') == \$'.github/workflows/ci.yml\nCLAUDE.md' ]]"
+check "--owner lists the owner's files on one JSON line, exit 5" bash -c "[[ $rc == 5 ]] && [[ \$(cat '$tmp/out') == '{\"pr\":9,\"count\":2,\"paths\":[\".github/workflows/ci.yml\",\"CLAUDE.md\"]}' ]]"
 check "and changes nothing" nowrite
 files src/a.rs
 land --owner 9
-check "--owner with none: exit 0, nothing printed" bash -c "[[ $rc == 0 && ! -s '$tmp/out' ]]"
+check "--owner with none: exit 0, and says none" bash -c "[[ $rc == 0 && \$(cat '$tmp/out') == '{\"pr\":9,\"count\":0,\"paths\":[]}' ]]"
+# shellcheck disable=SC2046
+files $(seq -f 'docs/f%g/CLAUDE.md' 53)
+land --owner 9
+check "--owner past 50 files: the first 50, and the count of all" bash -c "[[ $rc == 5 ]] && jq -e '.count == 53 and (.paths | length) == 50 and .paths[49] == \"docs/f50/CLAUDE.md\"' '$tmp/out' >/dev/null"
 printf '[{"filename": "ci-old.yml", "previous_filename": ".github/workflows/ci.yml"}]' >"$tmp/files"
 land --owner 9
-check "--owner names a renamed file's old name" bash -c "[[ $rc == 5 ]] && grep -qx '.github/workflows/ci.yml' '$tmp/out'"
+check "--owner names a renamed file's old name" bash -c "[[ $rc == 5 ]] && jq -e '.paths == [\".github/workflows/ci.yml\"]' '$tmp/out' >/dev/null"
 BATCH_OWNER_PATHS='^(\.github' land --owner 9
 check "--owner with a pattern grep refuses: 9" test $rc = 9
 jq -nc '[range(3000) | {filename: "src/f\(.).rs"}]' >"$tmp/files"
@@ -553,7 +557,7 @@ check "--owner that can't read the files: 1" test $rc = 1
 # shellcheck disable=SC2046
 files $(seq -f 'src/f%g.rs' 39) CLAUDE.md src/z.rs
 land --owner 9
-check "--owner finds an owner file on page 2" bash -c "[[ $rc == 5 ]] && grep -qx CLAUDE.md '$tmp/out'"
+check "--owner finds an owner file on page 2" bash -c "[[ $rc == 5 ]] && jq -e '.paths == [\"CLAUDE.md\"]' '$tmp/out' >/dev/null"
 touch "$tmp/noapi"
 land --owner 9
 check "--owner whose gh call fails: 1" test $rc = 1
@@ -570,7 +574,7 @@ for f in .claude .github .claude/settings.json .Claude/settings.json .CLAUDE/bat
     CODEOWNERS docs/CODEOWNERS .github/CODEOWNERS pkg/.claude/skills/x/SKILL.md; do
     files src/a.rs "$f"
     land --owner 9
-    check "--owner: $f is the owner's" bash -c "[[ $rc == 5 ]] && grep -qxF '$f' '$tmp/out'"
+    check "--owner: $f is the owner's" bash -c "[[ $rc == 5 ]] && jq -e --arg f '$f' '.paths == [\$f]' '$tmp/out' >/dev/null"
 done
 for f in src/claude.rs docs/claude-notes.md .githubx/y my.claude/x src/.github/x.yml AGENTS.md.bak src/CODEOWNERS.rs .mcp.json.example; do
     files src/a.rs "$f"

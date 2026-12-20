@@ -36,12 +36,14 @@
 #                                    auto-merge would take it). Prints one line; exits 0, or 1 when it couldn't be made
 #                                    a draft (or isn't open), labeled or, with BATCH_PASSED_READY=1, marked ready
 #   batch-land --owner <pr>          changes nothing: prints the PR's files (a file's name, or a renamed file's old
-#                                    name) that BATCH_OWNER_PATHS matches, one a line. Exits 0 none, 5 some, 1 GitHub
-#                                    couldn't be read, 9 the pattern isn't one grep -E accepts or the PR lists 3,000
-#                                    files or more (the list may be cut short); the reason for 1 and 9 on stderr
-# --passed and --owner print no JSON; all three exit 2 on usage, with no JSON. The owner's paths are matched with grep -Ei, as
+#                                    name) that BATCH_OWNER_PATHS matches, as one JSON line, {"pr": N, "count": N,
+#                                    "paths": [...]}: paths is the first 50, count all of them, so a list cut short on
+#                                    its way shows. Exits 0 none, 5 some, 1 GitHub couldn't be read, 9 the pattern isn't
+#                                    one grep -E accepts or the PR lists 3,000 files or more (the list may be cut
+#                                    short); the reason for 1 and 9 on stderr, and no JSON
+# --passed prints no JSON; all three exit 2 on usage, with no JSON. The owner's paths are matched with grep -Ei, as
 # the README's BATCH_OWNER_PATHS row says: POSIX ERE, ignoring case (a case-folding filesystem checks .Claude/ out as
-# .claude/), one path a line.
+# .claude/).
 #
 # Held means an open draft with auto-merge off, read back from GitHub after turning it so (and auto-merge turned off
 # once more if it was still on). Exit 12 (running) is the one exit that neither holds the PR nor takes its label off:
@@ -323,8 +325,10 @@ case ${1:-} in
     2) echo "land: BATCH_OWNER_PATHS ($BATCH_OWNER_PATHS) isn't a pattern grep -E accepts" >&2; exit 9 ;;
     3) echo "land: #$2 lists $count files, GitHub's limit: the list may be cut short, so its owner's paths can't be checked" >&2; exit 9 ;;
     esac
+    jq -nRc --argjson p "$2" '[inputs | select(. != "")] | {pr: $p, count: length, paths: .[:50]}' <<<"$owner" ||
+        { echo "land: can't list #$2's owner's paths" >&2; exit 1; }
     [[ -z $owner ]] && exit 0
-    echo "$owner"; exit 5 ;;
+    exit 5 ;;
 esac
 [[ -n $pr && -n $sha && $# -eq 2 ]] || usage
 problems=$(batch_land_problems)

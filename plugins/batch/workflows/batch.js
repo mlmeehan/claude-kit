@@ -104,7 +104,7 @@ const step = (prompt, o) => {
 const S = (props, req) => ({ type: 'object', properties: props, required: req || Object.keys(props) })
 const STR = { type: 'string' }, INT = { type: 'integer' }, BOOL = { type: 'boolean' }
 const ARR = (items) => ({ type: 'array', items })
-// A command step's answer: the command's exit and what it printed (its last line, unless the step asks for all of it).
+// A command step's answer: the command's exit and the last line it printed.
 const CMD = S({ exit: INT, out: STR })
 // The JSON a script prints, parsed here: command() checks it has the shape below, or the step counts as dead.
 // batch-settings --start's JSON: the settings, and a result for each other part of the start: jev_ok whether Jev
@@ -179,6 +179,9 @@ const LAND = S({
 // batch-land --hold's last line (its header): GitHub's word on the PR as the hold last read it, state null when it
 // couldn't be read; reviewed echoes the sha given. holdWord holds the rest to what was asked.
 const HOLD = S({ pr: INT, held: BOOL, state: { enum: ['OPEN', 'MERGED', 'CLOSED', null] }, head: ANY, base: ANY, reviewed: ANY })
+// batch-land --owner's line: the PR's files on the owner's list, the first OWNED_SHOWN of them, and how many there are.
+const OWNER = S({ pr: INT, count: INT, paths: ARR(STR) })
+const OWNED_SHOWN = 50
 // batch-pr check's JSON: whether the PR is the one asked for (open, a draft, from the branch, to the default branch,
 // closing exactly the merged issues), and why not.
 const PRCHECK = S({ pr: INT, ok: BOOL, draft: ANY, head: ANY, base: ANY, closes: ARR(INT), missing: ARR(INT), extra: ARR(STR), title: ANY, why: STR })
@@ -257,6 +260,11 @@ const holdWord = (v, pr, sha, exit) => {
   if (v.held) return exit === 0 && v.state === 'OPEN' ? v : null
   return (v.state === 'OPEN' ? exit === 1 : exit === 0) ? v : null
 }
+// ownerWord: batch-land --owner's JSON v, relayed with exit: about PR pr, every path it counts there (the first
+// OWNED_SHOWN of a longer list), and exit 5 with some, 0 with none. Anything else is no answer (null): a relay once
+// passed on only the last of seven paths, and the owner was told of one.
+const ownerWord = (v, pr, exit) =>
+  (v && v.pr === pr && v.count >= 0 && v.paths.length === Math.min(v.count, OWNED_SHOWN) && exit === (v.count ? 5 : 0) ? v : null)
 // passedWord: whether batch-land --passed's last line says PR pr passed.
 const passedWord = (out, pr) => { const m = /^(?:land: )?#(\d+) passed and waits on the owner/.exec(String(out || '').trim().split('\n').pop()); return !!m && Number(m[1]) === pr }
 
@@ -284,7 +292,7 @@ const ctx = () => `You are one agent in the batch workflow${id ? `, batch ${id}`
 // definition (agents/batch-command.md; the runbook's Command section is the owner's copy), so the prompt is the board's
 // tag and the command, with no ctx() and no runbook read: one turn fewer for every relay. The batch id reaches the
 // board and telemetry in the tag, and nothing else ctx() says is a relay's to act on. It answers { exit, out }: the
-// command's exit, and the last line it printed, exactly as printed (all: everything it printed). exits: the exits that
+// command's exit, and the last line it printed, exactly as printed. exits: the exits that
 // are answers (null: any); json: the shape of the JSON that last line holds, which comes back parsed, read by jsonHead:
 // a note the relay put after the JSON on that line is dropped, and logged. Another exit, or a last line that isn't JSON
 // of that shape, counts as a dead step: the agent relays, the script reads. check: a further test of the parsed JSON,
@@ -292,9 +300,9 @@ const ctx = () => `You are one agent in the batch workflow${id ? `, batch ${id}`
 // relayed one). retry: a dead step gets one more try (false: one try, whatever it answers). wait: the command waits, so
 // the prompt names the Bash timeout to pass. once: the prompt says to run it once. The model and effort are the role's
 // (haiku, low), unless the step names a model.
-const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, all = false, wait = false, once = false, note = '', check = null } = {}) => {
+const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, wait = false, once = false, note = '', check = null } = {}) => {
   const one = async () => {
-    const r = await step(`Run exactly this one command, its arguments unchanged${wait ? ', in the foreground with a Bash timeout of 600000 ms' : ''}${once ? ', once' : ''}, and return its exit code as exit and ${all ? 'everything it printed' : 'the last line it printed, exactly as printed,'} as out:
+    const r = await step(`Run exactly this one command, its arguments unchanged${wait ? ', in the foreground with a Bash timeout of 600000 ms' : ''}${once ? ', once' : ''}, and return its exit code as exit and the last line it printed, exactly as printed, as out:
 ${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: ph, schema: CMD, ...(model ? { model } : {}) })
     if (!r || (exits && !exits.includes(r.exit))) return null
     if (!json) return r
@@ -1155,13 +1163,13 @@ const markPassed = async () => {
   if (!passed) reasons.push("the PR passed, but couldn't be labeled as passed: look at it before merging")
 }
 // ownerCheck: the PR's files on GitHub against the owner's paths, by batch-land --owner, before it passes without a land.
-// One it can't check waits on the owner as unchecked: so does exit 0 with files printed, which says none and some.
+// One it can't check, or whose answer isn't whole (ownerWord), waits on the owner as unchecked.
 const OWNED = "touches the owner's list: "
 const ownerCheck = async () => {
   const o = await command('owner check', 'Ship', `batch-land --owner ${ship.pr}`,
-    { exits: [0, 5], all: true, note: 'It lands and merges nothing: it only lists the PR\'s files that need the owner\'s review. When it prints nothing, out is the empty string.' })
-  if (!o || (o.exit === 0 && o.out.trim())) reasons.push(`the PR's files couldn't be checked against the owner's paths (batch-land --owner ${ship.pr}): look at them before merging`)
-  else if (o.exit === 5) { yours.push(OWNED + o.out.trim().split('\n').map((x) => x.trim()).filter(Boolean).join(' ')); measured.held.push('owner-paths') }
+    { json: OWNER, exits: [0, 5], check: (x, r) => !!ownerWord(x, ship.pr, r.exit), note: 'It lands and merges nothing: it only lists the PR\'s files that need the owner\'s review.' })
+  if (!o) reasons.push(`the PR's files couldn't be checked against the owner's paths (batch-land --owner ${ship.pr}): look at them before merging`)
+  else if (o.count) { yours.push(OWNED + o.paths.join(' ') + (o.count > o.paths.length ? ` and ${o.count - o.paths.length} more` : '')); measured.held.push('owner-paths') }
 }
 // What a stop needs from the owner, by batch-land's cause.
 const STOP_HELP = {
