@@ -539,6 +539,35 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r } = await run({ settings: { milestone: null } }, { milestone: 3 }))
   check('  with no problem given either', r.outcome === 'failed' && r.reasons[0] === 'the settings step died')
 
+  // A command that fails says why: its exit and its error reach the reasons and the log, not only "died".
+  {
+    const bad = (error, exit = 1) => ({ exit, out: `log line\n${JSON.stringify({ error })}` })
+    let { r, logs, calls } = await run({ raw: { 'integration branch': bad('the setup command failed: lockfile out of date') } })
+    check('a command that failed gives its exit and error as the reason', r.outcome === 'failed' && JSON.stringify(r.reasons) === '["the integration branch step failed (exit 1): the setup command failed: lockfile out of date"]')
+    check('  and in the log', logs.includes('integration branch failed (exit 1): the setup command failed: lockfile out of date'))
+    ;({ r } = await run({ raw: { select: { exit: 2, out: 'batch-scope: usage: --queue' } } }, {}))
+    check('one that printed no JSON gives its last line', /^the (select|scope) step failed \(exit 2\): batch-scope: usage: --queue$/.test(r.reasons[0]))
+    ;({ r } = await run({ raw: { 'integration branch': bad(`can't read /${'home'}/someone/wt/x: gone`) } }))
+    check("  a home folder in it is written ~, since a reason reaches the PR", r.reasons[0].endsWith("can't read ~/wt/x: gone"))
+    ;({ r, logs, calls } = await run({ raw: { ledger: bad('x'.repeat(900)) } }))
+    check('one tried twice is logged once', count2(calls, 'ledger') === 2 && logs.filter((x) => /^ledger failed /.test(x)).length === 1)
+    check('a long error is cut', has(r, /^the ledger step failed \(exit 1\): x{150,200}…: what merged/))
+    ;({ r, logs } = await run({ deaths: { ledger: 1 } }))
+    check('a step that answered the second time leaves no reason', r.outcome === 'merged' && r.reasons.length === 0)
+  }
+  // When the review gives up, what it found reaches the owner, not only the file's name.
+  {
+    let { r, prompts } = await run({ findings: true, sticky: true })
+    const rep = JSON.parse(b64(prompts.round)).report
+    check('a review that gives up hands over the findings still open', r.outcome === 'escalated' && r.open_findings.length >= 1 && r.open_findings.every((f) => f.file === 'f1' && f.finding === 'bug') && JSON.stringify(rep.open) === JSON.stringify(r.open_findings))
+    check("  in the verdict comment too", /\*\*Findings still open\*\*\n- f1:1: bug/.test(commentOf(prompts.round)))
+    ;({ r, prompts } = await run({ findings: true, many: 8, long: true, fixOmits: 'all' }))
+    const cut = JSON.parse(b64(prompts.round)).report
+    check('  five at most, cut, the rest counted', cut.open.length === 5 && cut.open.every((f) => f.file.length <= 160 && f.finding.length <= 160) && cut.more.open === 3)
+    ;({ r, prompts } = await run({ findings: true }))
+    check('a round whose findings were all fixed has none', r.open_findings.length === 0 && JSON.parse(b64(prompts.round)).report.open.length === 0)
+  }
+
   // Triage and the Decider.
   const boss = { escalate: true }
   ;({ r, calls, prompts } = await run(boss))
@@ -1263,7 +1292,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   // The command steps' JSON is the script's, parsed here: an exit it doesn't expect, or a last line that isn't JSON of
   // the right shape, is a dead step.
   ;({ r, calls } = await run({ raw: { scope: { exit: 0, out: 'here are the issues: 1, 2' } } }, { issues: [100] }))
-  check('a scope answer that is no JSON fails the round as dead', r.outcome === 'failed' && r.step === 'scope' && JSON.stringify(r.reasons) === '["it died"]')
+  check('a scope answer that is no JSON fails the round as dead', r.outcome === 'failed' && r.step === 'scope' && JSON.stringify(r.reasons) === '["the scope step died"]')
   ;({ r, calls } = await run({ raw: { scope: J({ order: [{ number: '1' }], parents: [], skipped: [], queue_empty: false }) } }, { issues: [100] }))
   check('so does one of the wrong shape', r.outcome === 'failed' && r.step === 'scope')
   ;({ r, calls } = await run({ raw: { leftovers: J({ removed: [], kept: [], left: [] }, 1) } }))
@@ -1382,7 +1411,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   ;({ r, calls } = await run({ deaths: { ci: 2 } }))
   check('a CI step dead twice is waited on again', r.outcome === 'merged' && count('ci') === 3)
   ;({ r, calls } = await run({ deaths: { scope: 1 } }, { issues: [100] }))
-  check('a dead Scope step fails the round, recorded, and is not retried', r.outcome === 'failed' && r.step === 'scope' && JSON.stringify(r.reasons) === '["it died"]' && count('scope') === 1 && calls.includes('round') && !calls.includes('leftovers'))
+  check('a dead Scope step fails the round, recorded, and is not retried', r.outcome === 'failed' && r.step === 'scope' && JSON.stringify(r.reasons) === '["the scope step died"]' && count('scope') === 1 && calls.includes('round') && !calls.includes('leftovers'))
   ;({ r, calls } = await run({ deaths: { select: 1 } }))
   check('so does a dead Selection step', r.outcome === 'failed' && r.step === 'select' && count('select') === 1)
   ;({ r, calls } = await run({ order: [], queueEmpty: true }))
