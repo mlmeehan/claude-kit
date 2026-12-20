@@ -28,7 +28,8 @@ cat >"$tmp/graph.json" <<'EOF'
  "2030": {"ms": 3, "state": "closed"}, "2040": {"ms": 3, "labels": ["needs-info", "P1"]}, "2050": {"ms": 3, "labels": ["wontfix"]},
  "2100": {"ms": 6, "children": [2101]}, "2101": {"ms": 4}, "2110": {"ms": 6, "blockers": [2100]},
  "2200": {"ms": 7}, "2201": {"ms": 7, "state": "closed"}, "2300": {"ms": 9, "state": "closed"},
- "60": {"children": [104]}, "61": {"blockers": [60]}, "62": {"labels": ["needs-info"]}, "63": {"labels": ["ready-for-human"]}}
+ "60": {"children": [104]}, "61": {"blockers": [60]}, "62": {"labels": ["needs-info"]}, "63": {"labels": ["ready-for-human"]},
+ "67": {"labels": ["Held", "ready-for-human"]}, "68": {"blockers": [67]}, "69": {"labels": ["on ice", "needs-triage"]}}
 EOF
 perl -pi -e "s/CHILDREN/[$(seq 1001 1045 | paste -sd, -)]/" "$tmp/graph.json"
 echo '[{"number": 42, "closingIssuesReferences": [{"number": 800}]}]' >"$tmp/prs.json"
@@ -40,6 +41,9 @@ def issue(n):
     d = g.get(str(n), {})
     return {"number": n, "title": f"t{n}", "state": d.get("state", "open"), "labels": [{"name": l} for l in d.get("labels", [])]}
 a = " ".join(sys.argv[1:])
+if a.startswith("issue view"):
+    if os.environ.get("VIEW_FAIL"): sys.exit("gh: HTTP 502")
+    i = issue(int(sys.argv[3])); print(json.dumps({"state": i["state"].upper(), "labels": i["labels"]})); sys.exit()
 if a.startswith("pr list --state all"):
     print('[{"number": 9}]' if "200-batch-2026-01-02-1" in a else "[]"); sys.exit()
 if a.startswith("pr list --state open --label batch-landing"):
@@ -243,6 +247,34 @@ LANDING_FAIL=1 scope --landing
 check "--landing: GitHub unreadable exits 1" test $? = 1
 scope --landing --named 100
 check "--landing takes no other mode" test $? = 2
+
+# BATCH_SKIP_LABELS: the project's own labels keep an issue out, named in the run or not, and what waits on it.
+scope --named 67 68 69 901
+check "no label of the project's: taken in" is "sorted(o['number'] for o in d['order'])" "[67, 68, 69, 901]"
+export BATCH_SKIP_LABELS=' held, on ice,'
+scope --named 67 68 69 901
+check "BATCH_SKIP_LABELS: skipped though named, ignoring case" is "{s['number']: (s['kind'], s['final'], s['why']) for s in d['skipped'] if s['number'] != 68}" "{67: ('label', True, 'labeled held'), 69: ('label', True, 'labeled on ice')}"
+check "  what waits on one is skipped" is "{s['number']: s['why'] for s in d['skipped']}[68]" "waits on #67 (skipped)"
+check "  the rest still builds" is "[o['number'] for o in d['order']]" "[901]"
+scope --named 68
+check "  a blocker the run reaches by itself isn't taken in" is "d['order']" "[]"
+scope --ranked 69
+check "  nor one given with --ranked" is "d['skipped'][0]['why']" "labeled on ice"
+scope --named 302
+check "  wontfix still skips" is "d['skipped'][0]['why']" "labeled wontfix"
+scope --check 67
+check "--check: a label put on since stops the build, exit 3" test $? = 3
+check "  and says which" is "d" "{'number': 67, 'ok': False, 'why': 'labeled held'}"
+scope --check 104
+check "--check: so does closing it" test $? = 3
+scope --check 500
+check "--check: any other may build" test $? = 0
+check "  needs-info among them: its triage asked" bash -c "cd '$tmp' && python3 -I '$root/batch-scope' --check 62 >/dev/null"
+VIEW_FAIL=1 scope --check 500
+check "--check: GitHub unreadable exits 1" test $? = 1
+scope --check 0
+check "--check takes an issue's number" test $? = 2
+unset BATCH_SKIP_LABELS
 
 scope --bogus
 check "usage exits 2" test $? = 2

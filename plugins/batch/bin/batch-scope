@@ -8,6 +8,7 @@
   any with [--on BRANCH] [--status]
   batch-scope --milestone M --probe
   batch-scope --landing
+  batch-scope --check N
 
 --named: the scope is the named issues and everything they reach, transitively: each issue's sub-issues (children,
 grandchildren and on down) and its blockers (`blocked_by`), and theirs. Nothing outside that graph is in scope.
@@ -26,8 +27,8 @@ Only an open leaf (an issue with no open sub-issue) is built; a parent never is,
 are all closed is listed in `finished` with one of them, for batch-parents. A leaf waits on each open blocker of
 itself or of any ancestor in scope, and on every leaf under a blocker that is a parent. The leaves come out in build
 order (each after what it waits on, ties by the given order, then by number), and each carries `blocked_by`: the
-leaves in scope it waits on. Skipped, with why: an issue labeled wontfix or batch, or with --ranked needs-info or
-ready-for-human (a named one's triage asks the owner instead); one with a question open on the panel, or that the owner
+leaves in scope it waits on. Skipped, with why: an issue labeled wontfix, batch or one of
+BATCH_SKIP_LABELS, or with --ranked needs-info or ready-for-human (a named one's triage asks the owner instead); one with a question open on the panel, or that the owner
 skipped there (panel.json, batch-panel); one in --exclude; one with an open PR closing it, or a <n>-<slug>
 branch on origin (the issue's work branch; but not a batch's branch whose PR doesn't close it); one in a dependency cycle; and one that waits on
 a skipped issue.
@@ -47,6 +48,9 @@ the owner answers or merges in this run, beside `why`, the words for people: a r
 on every exit but one it couldn't hold (or one whose land command still runs): one still labeled was left by a land that never finished (a killed session) and
 may be ready, auto-merge on. The workflow holds each (batch-land --hold) before it starts. Prints {"landing": [n]}.
 
+--check: whether issue N may still build, asked just before its build starts (batch-capacity --issue), since a label can
+go on after the round chose it: {"number", "ok", "why"}, exit 0, or 3 when it is closed or has a label that skips it.
+
 Otherwise prints one JSON object (with --milestone, plus `milestone`): {"order": [{"number", "title", "blocked_by"}], "parents": [n], "skipped": [{"number", "kind", "final", "why"}],
 "finished": [{"number", "child"}], "queue_empty": bool}. Exits 0, 2 on usage, 1 when GitHub can't be read. Reads GitHub
 through batch-gh (BATCH_GH overrides it, for tests) and branches through `git ls-remote origin`. The issues come through
@@ -61,9 +65,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, GH, ISSUE_BRANCH, SKIP_KINDS, STATE, issues_logged  # noqa: E402
+from common import BATCH_BRANCH, GH, ISSUE_BRANCH, SKIP_KINDS, STATE, issues_logged, skip_label  # noqa: E402
 
-SKIP_LABELS = ("wontfix", "batch")
 LANDING = "batch-landing"  # batch-land's marker
 ASK_LABELS = ("needs-info", "ready-for-human")
 PANEL = STATE / "panel.json"
@@ -212,6 +215,7 @@ def main():
     mode.add_argument("--queue", action="store_true")
     mode.add_argument("--milestone", type=int)
     mode.add_argument("--landing", action="store_true")
+    mode.add_argument("--check", type=int)
     ap.add_argument("--exclude", nargs="*", type=int, default=[])
     ap.add_argument("--max", type=int, default=10)
     ap.add_argument("--on")
@@ -221,6 +225,8 @@ def main():
         a = ap.parse_args()
         if a.milestone is not None and a.milestone < 1:
             ap.error(f"{a.milestone} isn't a milestone's number")
+        if a.check is not None and a.check < 1:
+            ap.error(f"{a.check} isn't an issue's number")
         if a.probe and a.milestone is None:
             ap.error("--probe goes with --milestone")
     except SystemExit as e:
@@ -230,6 +236,12 @@ def main():
         prs = gh("pr", "list", "--state", "open", "--label", LANDING, "--limit", "500", "--json", "number")
         print(json.dumps({"landing": sorted(p["number"] for p in prs)}))
         return
+    if a.check:
+        it = gh("issue", "view", str(a.check), "--json", "state,labels")[0]
+        hit = skip_label(x["name"] for x in it["labels"])
+        why = "closed" if it["state"].lower() != "open" else f"labeled {hit}" if hit else ""
+        print(json.dumps({"number": a.check, "ok": not why, "why": why}))
+        sys.exit(3 if why else 0)
     stone, held = milestone(a.milestone, a.status, a.probe) if a.milestone else (None, [])
     if a.probe:
         print(json.dumps({"milestone": stone}))
@@ -350,8 +362,7 @@ def main():
             if not (b and gh("pr", "list", "--state", "all", "--head", name, "--limit", "1", "--json", "number")):
                 branched.add(n)
     for n in leaves:
-        labels = {(l.get("name") if isinstance(l, dict) else l) for l in g.issue[n].get("labels", [])}
-        hit = next((l for l in SKIP_LABELS + (ASK_LABELS if a.ranked else ()) if l in labels), None)
+        hit = skip_label((x["name"] for x in g.issue[n].get("labels", [])), ASK_LABELS if a.ranked else ())
         if n in skipped:
             continue
         if hit:

@@ -45,7 +45,7 @@ FIGURES = {
 }
 KINDS = ("setting", "run", "plugin", "settle")  # run: an argument of /batch:batch, which has no setting
 # The workflow's own guardrails, which no retro proposes to change: whose paths are the owner's, and what must pass.
-GUARDRAILS = re.compile(r"\b(BATCH_OWNER_PATHS|BATCH_GATE|BATCH_PR_GATE|BATCH_PREFLIGHT|BATCH_BUILDER_DENY)\b")
+GUARDRAILS = re.compile(r"\b(BATCH_OWNER_PATHS|BATCH_GATE|BATCH_PR_GATE|BATCH_PREFLIGHT|BATCH_BUILDER_DENY|BATCH_SKIP_LABELS)\b")
 
 
 def mid(xs, places=1):

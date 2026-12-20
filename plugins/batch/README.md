@@ -104,6 +104,7 @@ BATCH_PANEL_PORT=8790
 | `BATCH_MIN_FREE_GB`, `BATCH_MIN_MEM_GB`, `BATCH_MAX_LOAD` | `20`, `4`, ¾ of the CPUs | Disk kept free past every worktree, memory a build needs, and the load a new build starts under. |
 | `BATCH_BUILDER_DENY` | none | An extended regex over Bash commands the builder may not run, such as the whole test suite (`cargo test --workspace`). The full suite is the Gate step's. |
 | `BATCH_PROJECT` | the main checkout's folder name | The state folder's name, `~/.local/state/batch/<project>/`, and the telemetry's project tag. |
+| `BATCH_SKIP_LABELS` | none | More labels that keep an issue out of every run, comma-separated, beside `wontfix` and `batch`: for one, a label that holds work until the owner releases it. An issue that has one is never built, named in the run or not, and what waits on it waits. Read when a round chooses its issues, and again just before each build. Case is ignored. |
 | `BATCH_PASSED_LABEL` | `batch-passed` | The label on a PR that passed but waits on the owner. |
 | `BATCH_PASSED_READY` | `0` | `1`: a PR that passed but waits on the owner is marked ready too, with auto-merge off, for a project whose owner reviews ready PRs; it still carries `BATCH_PASSED_LABEL`, and nothing merges it but the owner. Not with `BATCH_LAND=ready`, whose auto-merge would take it: that stops a round at its settings. |
 | `BATCH_CI_WAIT_S`, `BATCH_LAND_WAIT_S`, `BATCH_WAIT_S` | `480`, `480`, `480` | How long one `batch-ci --wait`, `batch-land` and `batch-capacity --wait` wait, in seconds, before the workflow asks again. Each runs inside one Bash call, which the workflow ends at 600 s: the wait plus one poll must stay well under that. The defaults leave at least 30 s. `batch-land`'s wait counts from its start, and `BATCH_LAND_WAIT_S` plus `BATCH_LAND_SETTLE_S` may be at most 540, leaving 60 s for the hold: more stops a round at its settings. |
@@ -126,8 +127,10 @@ All are off until set.
   `batch-gh` then runs `gh` as the App, so a run spends the App's API quota and not the owner's. Without it, `batch-gh` runs `gh` as the owner. `batch-gh` runs only `gh`'s repository commands (`api`, `issue`, `pr`, `repo`, `run`, `label`, `workflow`, `release`, `search` and `status`), never one that could show the App's token or run a shell with it, such as `auth`, `alias` or `extension`. See the runbook's *The batch App*.
 - **Jev.** TypeSafe's Jev is an outside service that answers typed questions with probabilities. Each step has a rule for running without it.
   - `BATCH_JEV=1` turns it on, to add a second opinion to triage, the Decider and review findings.
-  - The key comes from `TYPESAFE_API_KEY`, or from what `BATCH_JEV_KEY_CMD` prints, such as a secret manager's read command.
-  - `BATCH_JEV_SETS` names a project's own question sets, which replace `lib/jev.json`; `BATCH_JEV_MODEL` and `BATCH_JEV_URL` name another model or endpoint.
+  - The key comes from `TYPESAFE_API_KEY`, from `BATCH_JEV_RUN`, or from `BATCH_JEV_KEY_CMD`:
+    - `BATCH_JEV_RUN` is a command that runs the one after it with the key in its environment, such as `op run --env-file <file> --`. The key is never printed.
+    - `BATCH_JEV_KEY_CMD` is a command that prints the key, such as `op read <reference>`. `op run` can't be used here: it masks a key in what it prints.
+  - `BATCH_JEV_SETS` names a project's own question sets, which replace `lib/jev.json` (a relative path is read from the main checkout); `BATCH_JEV_MODEL` and `BATCH_JEV_URL` name another model or endpoint.
 - **Telemetry.** `BATCH_OTLP_URL`, an OTLP/HTTP logs endpoint, turns on one record per step, issue and round: names, ids, counts and timings only. A round's come from its record (below). Set and empty in the environment, it turns telemetry off whatever the file says.
   - Records spool under the state folder while the collector is unreachable.
   - `lib/dashboard.json` is a Grafana board for a running batch, which reads a Loki data source with the uid `loki`.

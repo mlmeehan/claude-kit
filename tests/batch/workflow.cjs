@@ -277,7 +277,9 @@ function fakes(o) {
       return { number: n, settled: o.escalate ? [] : [{ id: 'd1', answer: 'r', sources: [] }], escalate: o.escalate ? [{ id: 'd1', question: 'q', recommendation: 'r', options: ['q', 'r'], recommended: 1, why: 'policy' }] : [], jev: {} }
     }
     if (l === 'integration branch') return J({ branch: '1-batch-x', worktree: '/w', head: tip() })
-    if (l.startsWith('capacity')) return { exit: o.noCap === n ? 75 : 0, out: '{}' }
+    // o.heldNow: the issue was labeled to stay out after the round chose it.
+    if (l.startsWith('capacity') && o.unread === n) return J({ number: n, ok: false, why: "GitHub couldn't be read for 480s" }, 1)
+    if (l.startsWith('capacity')) return o.heldNow === n ? J({ number: n, ok: false, why: 'labeled held' }, 3) : { exit: o.noCap === n ? 75 : 0, out: '{}' }
     if (l.startsWith('build')) {
       if (o.slow && o.slow[n]) await new Promise((res) => setTimeout(res, o.slow[n])) // a build that takes a while
       if (o.buildDies === n) return null
@@ -723,6 +725,10 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('a stuck build is reported and the rest merge, what shares its files too', r.stuck.some((s) => s.number === 1) && JSON.stringify(r.merged) === '[2,3]' && !/Shares files/.test(prompts['build #3']))
   ;({ r } = await run({ buildDies: 1 }))
   check('a dead build is stuck, not lost', r.stuck.some((s) => s.number === 1 && /died/.test(s.why)))
+  ;({ r, calls } = await run({ heldNow: 1 }))
+  check('an issue labeled to stay out after the round chose it is asked once and never built; the rest is', count2(calls, 'capacity #1') === 1 && !calls.includes('build #1') && r.stuck.some((s) => s.number === 1 && s.why === 'not built: labeled held, since the round chose it') && JSON.stringify(r.merged) === '[2,3]')
+  ;({ r, calls } = await run({ unread: 1 }))
+  check('nor is one GitHub could not be asked about: stuck with that why, the rest merged', count2(calls, 'capacity #1') === 1 && !calls.includes('build #1') && r.stuck.some((s) => s.number === 1 && /unknown \(GitHub couldn't be read for 480s\)/.test(s.why)) && JSON.stringify(r.merged) === '[2,3]')
   ;({ r, calls } = await run({ noCap: 1 }))
   check('no capacity after every try is stuck', r.stuck.some((s) => s.number === 1 && /capacity/.test(s.why)) && calls.filter((c) => c === 'capacity #1').length === 7)
   ;({ r, calls } = await run({ conflict: 1 }))
@@ -1376,7 +1382,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     { label: 'scope', cmd: 'batch-scope --named 100 --max 98', model: 'sonnet', args: { issues: [100] }, n: 1, died: 1 },
     { label: 'scope', cmd: 'batch-scope --milestone 3 --max 98', model: 'sonnet', args: { milestone: 3 }, n: 1, died: 1 },
     { label: 'leftovers', cmd: 'batch-leaf leftovers 2026-12-05-1', model: 'haiku', n: 1, died: 2 },
-    { label: 'capacity #1', cmd: /^batch-capacity --wait --reserve [01]$/, model: 'haiku', n: 1, died: 2, dies: 7, diedAll: 7, no: 7, noOpt: { noCap: 1 } },
+    { label: 'capacity #1', cmd: /^batch-capacity --wait --reserve [01] --issue 1$/, model: 'haiku', n: 1, died: 2, dies: 7, diedAll: 7, no: 7, noOpt: { noCap: 1 } },
     { label: 'owner check', cmd: 'batch-land --owner 9', model: 'haiku', args: { land: false }, n: 1, died: 2 },
     { label: 'land', cmd: `batch-land 9 '${H(1)}'`, model: 'sonnet', n: 1, died: 1 },
     { label: 'parents', cmd: 'batch-parents 1 2 3', model: 'haiku', n: 1, died: 1 },

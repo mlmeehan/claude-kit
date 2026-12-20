@@ -27,9 +27,10 @@
 #   decision  {"owner": bool, "why": [<owner topics that sent it to the owner>], "sources_settle": bool,
 #              "scores": {<question>: <probability>}}
 #   finding   {"keep": yes|no|unsettled, "kind": defect|missed|prose|other}
-# The key comes from TYPESAFE_API_KEY, or else from what BATCH_JEV_KEY_CMD (.claude/batch.env: a command such as a
-# secret manager's read) prints, and never reaches argv, a
-# file or the output. Never send a user's data or a secret. Exits 0 on an answer, 1 when TypeSafe refused or failed, 2
+# The key comes from TYPESAFE_API_KEY, or else through BATCH_JEV_RUN (.claude/batch.env: a command that runs the one
+# after it with the key in its environment, such as `op run --env-file <file> --`; this script runs itself under it
+# once), or else from what BATCH_JEV_KEY_CMD (a command such as a secret manager's read) prints. It never reaches argv,
+# a file or the output. Never send a user's data or a secret. Exits 0 on an answer, 1 when TypeSafe refused or failed, 2
 # on usage, 65 when --state-b64 doesn't match its --sum or has none (nothing is sent).
 set -euo pipefail
 here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
@@ -38,6 +39,7 @@ here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
 set_name=""
 probe=0
 usage() { echo "usage: batch-jev [--set triage|decision|finding [--state '<json>' | --state-b64 '<base64>' --sum <bytes>:<crc32>] | --probe] < json" >&2; exit 2; }
+args=("$@")
 state_arg="" has_state=0 state_b64="" has_b64=0 sum=""
 while (($#)); do
     case $1 in
@@ -56,12 +58,19 @@ if ((has_b64)); then
     # Checked before the key is read or anything sent: a mistyped character would change what Jev judges.
     state_arg=$(batch_payload "$state_b64" "$sum") || exit $?
 fi
+if [[ -z ${TYPESAFE_API_KEY:-} && -n ${BATCH_JEV_RUN:-} && -z ${_BATCH_JEV_UNDER:-} ]]; then
+    # The same arguments and stdin, once: a wrapper that gives no key ends below.
+    export _BATCH_JEV_UNDER=1
+    exec bash -c "$BATCH_JEV_RUN \"\$@\"" _ "${BASH_SOURCE[0]}" ${args[@]+"${args[@]}"}
+fi
 if [[ -z ${TYPESAFE_API_KEY:-} && -n ${BATCH_JEV_KEY_CMD:-} ]]; then
     TYPESAFE_API_KEY=$(bash -c "$BATCH_JEV_KEY_CMD" 2>/dev/null) || TYPESAFE_API_KEY=
 fi
-[[ -n ${TYPESAFE_API_KEY:-} ]] || { echo "batch-jev: no key: set TYPESAFE_API_KEY, or BATCH_JEV_KEY_CMD in .claude/batch.env" >&2; exit 2; }
+[[ -n ${TYPESAFE_API_KEY:-} ]] || { echo "batch-jev: no key: set TYPESAFE_API_KEY, or BATCH_JEV_RUN or BATCH_JEV_KEY_CMD in .claude/batch.env" >&2; exit 2; }
 model=${BATCH_JEV_MODEL:-jev-1.14.0}
 sets=${BATCH_JEV_SETS:-$here/../lib/jev.json}
+# A relative path is the main checkout's, as the settings are: never a build branch's copy.
+[[ $sets == /* ]] || sets=$BATCH_ROOT/$sets
 if ((probe)); then
     req=$(jq -nc --arg m "$model" '{model: $m, state: {text: "The sky is blue."}, questions: {ok: {type: "noul",
         instructions: "Does `text` name a color?", criteria: {true: "It names a color.", false: "It names none."}}}}')

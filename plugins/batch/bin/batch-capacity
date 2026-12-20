@@ -8,9 +8,13 @@
 #   batch-capacity --wait   the same line once there is room; checks every BATCH_POLL_S (30) seconds and exits
 #                                 75 when BATCH_WAIT_S (480) pass with none, inside a tool call's 10 minutes: the
 #                                 workflow calls it again for a longer wait
+#   --wait --issue N              once there is room, also asks GitHub whether issue N may still build (batch-scope
+#                                 --check): one closed, or given a label that skips it, since the round chose it exits
+#                                 3 with that line, {"number", "ok": false, "why"}, in place of the room's. GitHub unreadable is asked again until the
+#                                 wait is over, then exits 1 with such a line
 #   --reserve N                   counts N worktrees already started, whose build output may not have grown yet, as taken
 #
-# Exits 0 when there is room, 1 when there isn't (no --wait), 75 on a wait that ran out, 2 on usage. Settings:
+# Exits 0 when there is room, 1 when there isn't (no --wait), 75 on a wait that ran out, 2 on usage; with --issue, 3 and 1 as above. Settings:
 # BATCH_MIN_FREE_GB, BATCH_WORKTREE_GB, BATCH_MIN_MEM_GB, BATCH_WORKTREES (.claude/batch.env), BATCH_MAX_LOAD (three
 # quarters of the CPUs). Tests set BATCH_DF_KB, BATCH_MEM_KB and BATCH_LOAD in place of the host's figures.
 set -euo pipefail
@@ -28,15 +32,18 @@ max_load=${BATCH_MAX_LOAD:-$((cpus * 3 / 4))}
 poll=${BATCH_POLL_S:-30}
 wait_s=${BATCH_WAIT_S:-480}
 
-wait=0 reserve=0
+usage() { echo "usage: batch-capacity [--wait [--issue N]] [--reserve N]" >&2; exit 2; }
+wait=0 reserve=0 issue=''
 while (($#)); do
     case $1 in
     --wait) wait=1 ;;
-    --reserve) [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "usage: batch-capacity [--wait] [--reserve N]" >&2; exit 2; }; reserve=$2; shift ;;
-    *) echo "usage: batch-capacity [--wait] [--reserve N]" >&2; exit 2 ;;
+    --reserve) [[ ${2:-} =~ ^[0-9]+$ ]] || usage; reserve=$2; shift ;;
+    --issue) [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || usage; issue=$2; shift ;;
+    *) usage ;;
     esac
     shift
 done
+[[ -z $issue ]] || ((wait)) || usage
 
 # mem_kb: memory a build could have now. Linux: MemAvailable. macOS: free, inactive and purgeable pages.
 mem_kb() {
@@ -85,8 +92,21 @@ if ((wait == 0)); then
 fi
 start=$SECONDS
 while true; do
-    line=$(check) && { echo "$line"; exit 0; }
+    unread=0
+    if line=$(check); then
+        rc=0
+        if [[ -n $issue ]]; then may=$("$here/batch-scope" --check "$issue") || rc=$?; fi
+        case $rc in
+        0) echo "$line"; exit 0 ;;
+        3) echo "$may"; exit 3 ;;
+        *) unread=1 ;; # GitHub may answer before the wait is over
+        esac
+    fi
     if ((SECONDS - start >= wait_s)); then
+        if ((unread)); then
+            echo "{\"number\":$issue,\"ok\":false,\"why\":\"GitHub couldn't be read for ${wait_s}s\"}"
+            exit 1
+        fi
         echo "$line"
         echo "capacity: no room after ${wait_s}s" >&2
         exit 75
