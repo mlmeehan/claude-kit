@@ -7,7 +7,7 @@ export const meta = {
     { title: 'Triage', detail: 'brief, Jev triage set, Decider plus Jev decision set; questions go to the panel, and an issue too large is split' },
     { title: 'Build', detail: 'blockers first, capacity-gated; implement, test, self-review, merge to integration, clean up; issues answered meanwhile join' },
     { title: 'Review', detail: 'the whole branch once all its issues merged, by two lenses that each read all of it: spec and standards; refute plus Jev finding set' },
-    { title: 'Fix', detail: 'confirmed findings, one issue at a time, reviewed again until none is left' },
+    { title: 'Fix', detail: 'every confirmed finding of a round by one fixer, reviewed again until none is left' },
     { title: 'Gate', detail: 'batch-gate runs the full gate and suite at the reviewed head; a failure is repaired, reviewed and gated again until it passes' },
     { title: 'Ship', detail: 'draft PR, CI fixed until green, then the merge (land on) or the verdict for the owner' },
   ],
@@ -776,7 +776,7 @@ const verifyAll = async (fs, rtag, sha) => {
   const [v1, js] = await Promise.all([
     refuteAll(fs, `refute ${rtag}`, sha, ''),
     Promise.all(fs.map((f) => JEV ? command(`jev ${f.id}`, 'Review', `batch-jev --set finding --state-b64 ${b64({ finding: { text: f.finding, file: f.file, line: f.line }, issue: { title: issuesById[f.issue] ? issuesById[f.issue].title : '' } })}`,
-      { json: JEVF, retry: false, note: `Finding: ${JSON.stringify(f)}` }).then((v) => v && { keep: v.route.keep, kind: v.route.kind, raw: v.answers }) : null)),
+      { json: JEVF, retry: false }).then((v) => v && { keep: v.route.keep, kind: v.route.kind, raw: v.answers }) : null)),
   ])
   // A finding stands when either refuter fails to refute it; the second runs only over what the first refuted.
   const once = refutedIds(v1, fs)
