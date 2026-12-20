@@ -195,5 +195,27 @@ check "  what the review's Decider settled is kept, with the fixer's question" f
 check "  and triage's settled choice on the same issue stays settled" f '.decisions[] | select(.id == "SECRET-one") | .outcome == "settled"'
 check "  no words are sent" test "$(grep -c SECRET "$spool")" = 0
 
+# The ids carry the batch's, and a round with Jev off: what its Decider settled went to the owner.
+rm -rf "$state/history" "$state/tally" "$spool" "$log"
+python3 - "$d/journal.jsonl" "$B" <<'EOF'
+import sys
+p, batch = sys.argv[1:]
+s = open(p).read()
+for k in ("0", "1"):
+    s = s.replace(f'"review-{k}-r1"', f'"review-{batch}-{k}-r1"')
+open(p, "w").write(s)
+EOF
+asked 1.8 1 "review-$B-0-r1" question
+done_ 1.8 $((start + 450)) recommended
+jq -n --arg b "$B" '{rounds: [{batch: $b, outcome: "escalated", pr: 40, merged: [1], stuck: [], reasons: ["x"], plugin: "abcdef012345"}]}' >"$state/panel.json"
+tally --pending --send
+check "an id with its batch's in it is the same question" f '(.escalations[] | select(.uid == "1.8") | .topics == ["product_direction"] and .joined) and (.decisions[] | select(.id == "review-'"$B"'-1-r1") | .outcome == "settled" and .question == "SECRET drop?")'
+check "  found once" f '[.decisions[] | select(.issue == 1)] | length == 3'
+rm -rf "$state/history" "$state/tally" "$spool"
+mkdir -p "$BATCH_JOURNALS_DIR/-proj/s1/workflows"
+jq -n --arg b "$B" '{result: {batch: $b, outcome: "escalated", measured: {jev: false}}}' >"$BATCH_JOURNALS_DIR/-proj/s1/workflows/wf_1.json"
+tally --pending --send
+check "with Jev off, what the Decider settled went to the owner" f '[.decisions[] | select(.outcome == "settled")] == [] and ([.decisions[] | select(.id == "SECRET-one")][0] | .outcome == "escalated" and .topics == ["no-jev"] and .answer == "")'
+
 echo "test escalations: $checks checks, $failures failures"
 [[ $failures == 0 ]]
