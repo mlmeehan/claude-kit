@@ -218,7 +218,7 @@ jq -n --arg b "$B" '{result: {batch: $b, outcome: "escalated", measured: {jev: f
 tally --pending --send
 check "with Jev off, what the Decider settled went to the owner" f '[.decisions[] | select(.outcome == "settled")] == [] and ([.decisions[] | select(.id == "SECRET-one")][0] | .outcome == "escalated" and .topics == ["no-jev"] and .answer == "")'
 
-# With BATCH_SETTLE_TOPICS on, the workflow's result says what became of each decision its Decider settled: one the
+# With BATCH_SETTLE_TOPICS on, the workflow's result says what it ruled on each decision its Decider settled: one the
 # setting settled is told apart from the others, and one Jev's route didn't let settle went to the owner.
 rm -rf "$state/history" "$state/tally" "$spool"
 python3 - "$d/journal.jsonl" <<'EOF'
@@ -232,15 +232,15 @@ for e in rows:
         jev["plain"] = {"owner": False, "why": [], "sources_settle": True, "scores": {"policy": 0.1, "product_direction": 0.2}}
 open(sys.argv[1], "w").write("".join(json.dumps(e) + "\n" for e in rows))
 EOF
-jq -n --arg b "$B" '{result: {batch: $b, outcome: "escalated", measured: {jev: true, settle_topics: [{number: 1, id: "SECRET-one", by: "setting"}, {number: 1, id: "plain", by: "decider"},
+jq -n --arg b "$B" '{result: {batch: $b, outcome: "escalated", measured: {jev: true, rulings: [{number: 1, id: "SECRET-one", by: "setting", setting: "BATCH_SETTLE_TOPICS=product_direction"}, {number: 1, id: "plain", by: "decider"},
   {number: 1, id: "review-\($b)-1-r1", by: "owner"}]}}}' >"$BATCH_JOURNALS_DIR/-proj/s1/workflows/wf_1.json"
 tally --pending --send
-check "a decision BATCH_SETTLE_TOPICS settled says so, with its topic" f '.decisions[] | select(.id == "SECRET-one") | .outcome == "settled" and .setting == "BATCH_SETTLE_TOPICS" and .topics == ["product_direction"] and .answer == "SECRET yes" and .scores.product_direction == 0.9'
+check "a decision BATCH_SETTLE_TOPICS settled says so, with its topic" f '.decisions[] | select(.id == "SECRET-one") | .outcome == "settled" and .setting == "BATCH_SETTLE_TOPICS=product_direction" and .topics == ["product_direction"] and .answer == "SECRET yes" and .scores.product_direction == 0.9'
 check "  one settled as without it doesn't" f '.decisions[] | select(.id == "plain") | .outcome == "settled" and (has("setting") | not) and .topics == []'
 check "  one the workflow sent to the owner all the same was escalated" f '.decisions[] | select(.id == "review-'"$B"'-1-r1") | .outcome == "escalated" and .answer == "" and .topics == ["no-jev"] and (has("setting") | not)'
 jq -nc --arg b "$B" '{event: "differs", uid: null, batch: $b, issue: 1, id: "SECRET-one", note: "SECRET other", on: true, at: 9}' >>"$log"
 tally --pending --send
-check "  the owner's mark on it is kept beside that" f '.decisions[] | select(.id == "SECRET-one") | .setting == "BATCH_SETTLE_TOPICS" and .differs.note == "SECRET other"'
+check "  the owner's mark on it is kept beside that" f '.decisions[] | select(.id == "SECRET-one") | .setting == "BATCH_SETTLE_TOPICS=product_direction" and .differs.note == "SECRET other"'
 check "  no words are sent" test "$(grep -c SECRET "$spool")" = 0
 
 echo "test escalations: $checks checks, $failures failures"

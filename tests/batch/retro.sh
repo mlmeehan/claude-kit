@@ -55,7 +55,7 @@ for arg in sys.argv[2:]:
         escs.append({"uid": f"pr{k}", "kind": "pr", "topics": ["owner-paths"], "asked_at": end, "ended_at": None if o["pr"] == "open" else end + 600, "outcome": {"owner": "merged"}.get(o["pr"], o["pr"]), "choice": None})
     d = state / "history"
     paths = (d / "bucket" / batch / f"wf_{k}" / "round.json", d / "bucket" / batch / f"wf_{k}" / "escalations.json") if o["bucket"] else (d / f"{batch}.json", d / "escalations" / f"{batch}.json")
-    for p, v in zip(paths, (rec, {"schema": 1, "batch": batch, "imported": False, "decisions": [{"issue": issues[0], "id": "S", "topics": [], "outcome": "settled", "answer": "SECRET"}, *({"issue": issues[0], "id": f"S{i}", "topics": ["product_direction"], "outcome": "settled", "answer": "SECRET", "setting": "BATCH_SETTLE_TOPICS", **x} for i, x in enumerate(o["by_setting"]))], "escalations": escs})):
+    for p, v in zip(paths, (rec, {"schema": 1, "batch": batch, "imported": False, "decisions": [{"issue": issues[0], "id": "S", "topics": [], "outcome": "settled", "answer": "SECRET"}, *({"issue": issues[0], "id": f"S{i}", "topics": ["product_direction"], "outcome": "settled", "answer": "SECRET", "setting": "BATCH_SETTLE_TOPICS=product_direction", **x} for i, x in enumerate(o["by_setting"]))], "escalations": escs})):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(v))
 EOF

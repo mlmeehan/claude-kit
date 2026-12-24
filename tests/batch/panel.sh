@@ -408,7 +408,7 @@ mv "$tmp/state/escalations.jsonl" "$tmp/log.kept" && mkdir "$tmp/state/escalatio
 check "  one that can't be saved is refused, not lost" test "$(post differs '{"batch":"2031-02-03-2","issue":50,"id":"D1","on":true}')" = 409
 rmdir "$tmp/state/escalations.jsonl" && mv "$tmp/log.kept" "$tmp/state/escalations.jsonl"
 # One BATCH_SETTLE_TOPICS settled names the setting, on the page too, and can be marked like any other.
-jq -c '.decisions[0] += {setting: "BATCH_SETTLE_TOPICS", topics: ["product_direction"]}' "$hist/2031-02-03-10.json" >"$tmp/h" && mv "$tmp/h" "$hist/2031-02-03-10.json"
+jq -c '.decisions[0] += {setting: "BATCH_SETTLE_TOPICS=product_direction", topics: ["product_direction"]}' "$hist/2031-02-03-10.json" >"$tmp/h" && mv "$tmp/h" "$hist/2031-02-03-10.json"
 check "one a setting settled names it, and the others none" test "$(alone '[.settled[].setting]')" = '["BATCH_SETTLE_TOPICS=product_direction",null]'
 check "  it can be marked" test "$(post differs '{"batch":"2031-02-03-10","issue":51,"id":"D1","note":"","on":true}')/$(jq -c '[.settled[] | [.setting, .differs != null]]' "$tmp/out")" = '200/[["BATCH_SETTLE_TOPICS=product_direction",true],[null,false]]'
 # row SETTING: the words of a settled decision's row, by the page's own script on an element that only keeps its text.
