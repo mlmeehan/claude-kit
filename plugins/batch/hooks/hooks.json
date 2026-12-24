@@ -1,8 +1,8 @@
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash|Agent|Task", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/batch-guard.sh", "timeout": 5 }] },
-      { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/batch-files.sh", "timeout": 5 }] },
+      { "matcher": "Bash|Agent|Task", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/batch-guard.sh", "timeout": 30 }] },
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/batch-files.sh", "timeout": 30 }] },
       { "matcher": "*", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/batch-step.sh tick", "timeout": 5 }] }
     ],
     "SubagentStop": [
