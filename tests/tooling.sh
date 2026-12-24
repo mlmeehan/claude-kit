@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # the fixtures and bash -c bodies are meant literally
-# Offline tests for the repo's own Claude Code tooling: the hooks in .claude/hooks/, tests/privacy.sh and
-# tests/manifests.sh, each run against a scratch repository. Run: tests/tooling.sh
+# Offline tests for the repo's own tooling: Claude Code's hooks in .claude/hooks/, git's in .githooks/, tests/privacy.sh
+# and tests/manifests.sh, each run against a scratch repository. Run: tests/tooling.sh
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -108,32 +108,115 @@ if ! PATH=/usr/bin:/bin command -v gitleaks >/dev/null; then
 fi
 rm "$repo/kinds.txt"
 
-# --- commit-guard.sh: deny a commit that would publish personal data
-guard="$root/.claude/hooks/commit-guard.sh"
-commit="git com""mit"
-bash_call() { out=$(jq -n --arg c "$1" --arg d "$repo" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | CI=1 "$guard"); }
+# --- .githooks/pre-commit: git scans each commit in the folder it is made in. kit is a clone with the hook on, and the
+# session's folder; old is a worktree of it, on a branch from before there was a hook.
+kit=$tmp/kit old=$tmp/old commit="git com""mit"
+git init -q "$kit" && git -C "$kit" config user.email t@example.com && git -C "$kit" config user.name t
+git -C "$kit" config commit.gpgsign false
+git -C "$kit" commit -q --allow-empty -m init && git -C "$kit" worktree add -q -b old "$old"
+mkdir -p "$kit/.githooks" "$kit/.claude/hooks" "$kit/tests"
+cp "$root/.githooks/pre-commit" "$kit/.githooks/"; cp "$root/.claude/hooks/commit-guard.sh" "$kit/.claude/hooks/"
+cp "$root/tests/privacy.sh" "$kit/tests/"; cp "$root/.gitleaks.toml" "$kit/"
+git -C "$kit" add . && git -C "$kit" commit -q -m kit && git -C "$kit" worktree add -q -b new "$tmp/new"
+git -C "$kit" config core.hooksPath "$kit/.githooks"
+echo clean >"$old/clean.txt"; echo clean >"$old/kept.txt"
+printf 'see %s/x\n' "$home_path" | tee "$old/leak.txt" >"$kit/draft.txt"
+# from_kit COMMAND: run it in kit, as a session there does. made: old got a commit from it.
+from_kit() { at=$(git -C "$old" rev-parse HEAD); out=$(cd "$kit" && CI=1 bash -c "$1" 2>&1); status=$?; }
+made() { test $status = 0 && test "$(git -C "$old" rev-parse HEAD)" != "$at"; }
+stopped() { test $status != 0 && test "$(git -C "$old" rev-parse HEAD)" = "$at"; }
+from_kit "cd '$old' && git add clean.txt kept.txt && $commit -q -m x"
+check "a clean commit in another worktree passes, a leak lying in the session's folder ($out)" made
+from_kit "cd '$old' && git add leak.txt && $commit -q -m x"
+check "cd to another worktree, then a commit with a leak: refused" stopped
+check "  naming the file and line" grep -q '^leak.txt:1: home directory path' <<<"$out"
+check "  never the text itself" bash -c '! grep -q jdoe <<<"$1"' _ "$out"
+from_kit "git -C '$old' com""mit -q -m x"
+check "git -C another worktree, with a staged leak: refused" stopped
+check "  naming the file and line" grep -q '^leak.txt:1: home directory path' <<<"$out"
+git -C "$old" rm -q --cached leak.txt; cp "$old/leak.txt" "$old/kept.txt"
+from_kit "cd '$old' && $commit -q -a -m x"
+check "a leak that commit -a stages: refused" stopped
+from_kit "cd '$old' && $commit -q -m x kept.txt"
+check "a leak in the file a commit names: refused" stopped
+echo more >>"$old/clean.txt"
+from_kit "cd '$old' && $commit -q -m x clean.txt"
+check "  a clean file named beside it passes ($out)" made
+git -C "$old" checkout -q kept.txt; echo more >>"$old/clean.txt"
+if command -v gitleaks >/dev/null; then
+  # A made-up GitHub token, built at run time so this file holds none.
+  printf 'token = "%s"\n' "ghp""_x7Kq2mVb9TzR4wLpN8sYc3HdJ6fGa1UeX5oQ" >"$old/kept.txt"
+  from_kit "cd '$old' && git add kept.txt && $commit -q -m x"
+  check "a staged secret in another worktree: refused" stopped
+  check "  named by gitleaks' rule" grep -q '^kept.txt:1: gitleaks github-pat' <<<"$out"
+  git -C "$old" reset -q kept.txt
+  from_kit "cd '$old' && $commit -q -m x kept.txt"
+  check "  one in a file a commit names: refused" stopped
+  git -C "$old" checkout -q kept.txt
+fi
+from_kit "gitleaks() { return 1; }; export -f gitleaks; cd '$old' && $commit -q -a -m x"
+check "a scan that failed refuses the commit" stopped
+check "  and says so" grep -q "the scan failed" <<<"$out"
+
+# --- commit-guard.sh: keep that scan on
+guard="$kit/.claude/hooks/commit-guard.sh"
+bash_call() { out=$(jq -n --arg c "$1" --arg d "$kit" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | "$guard"); }
+# says WORDS: it is denied, and the reason holds them.
+says() { denied && jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | grep -qF -- "$1"; }
 bash_call "$commit -m x"
-check "a clean commit passes" test -z "$out"
+check "a commit passes, the hook on" test -z "$out"
+bash_call "cd '$old' && git add -A && $commit -m x"
+check "  so does one in another worktree, a leak lying in the session's folder" test -z "$out"
 bash_call "ls -la"
 check "an ordinary command passes" test -z "$out"
 bash_call "$commit --no-verify -m x"
 check "--no-verify is denied" denied
 bash_call "$commit -n -m x"
 check "-n is denied" denied
+for n in "-nm x" "-anm x" "-q '--no-verify' -m x"; do bash_call "$commit $n"; check "$n is denied" denied; done
+for ok in "--amend --no-edit" "-mnew" "-s -m nice" "-m x -- notes.txt"; do bash_call "$commit $ok"; check "$ok passes" test -z "$out"; done
 bash_call "$commit -m x"$'\n'"git log --oneline -n 5"
 check "a later line's -n doesn't count" test -z "$out"
 bash_call "$commit -m \"\$(cat <<'EOF'"$'\n'"Refuse a commit with --no-verify, and don't allow -n"$'\n'"EOF"$'\n'")\""
 check "a message that mentions --no-verify passes" test -z "$out"
-bash_call "git add -A && $commit -m x"
-check "add -A && commit, with an untracked leak: denied" denied
-check "  naming the file" grep -q 'leak.txt:1' <<<"$out"
-bash_call "git add clean.txt && $commit -m x"
-check "add of a clean file && commit: passes" test -z "$out"
-git -C "$repo" add leak.txt
-bash_call "cd . && $commit -m x"
-check "a staged leak inside a compound command: denied" denied
+bash_call "cat >notes.md <<'EOF'"$'\n'"Never run $commit --no-verify."$'\n'"EOF"
+check "  so does a file written about it" test -z "$out"
+for over in "-c core.hooksPath=/dev/null" "-c 'core.hooksPath=/dev/null'" "-c CORE.HOOKSPATH=" "-C '$old' -c core.hookspath=x" "--config-env=core.hooksPath=X"; do
+  bash_call "git $over com""mit -m x"
+  check "git ${over//"$tmp"/}: denied, naming core.hooksPath" says core.hooksPath
+done
+for change in "git config core.hooksPath x" "git config core.hooksPath ''" "git config --local set core.hooksPath '$old/.githooks'" "git config --unset core.hooksPath" "git -C '$old' config unset core.hooksPath"; do
+  bash_call "$change && $commit -m x"
+  check "${change//"$tmp"/}, then a commit: denied, naming core.hooksPath" says core.hooksPath
+done
+bash_call "git config --get core.hooksPath && git config core.hooksPath 2>/dev/null; $commit -m x"
+check "reading core.hooksPath passes" test -z "$out"
+bash_call "$commit -m 'say why git -c core.hooksPath=x is refused'"
+check "a message that mentions it passes" test -z "$out"
+bash_call "$commit -F - <<'EOF'"$'\n'"git -c core.hooksPath=x com""mit isn't allowed"$'\n'"nor is git config --unset core.hooksPath"$'\n'"EOF"
+check "  a heredoc's too" test -z "$out"
+turn_on="git config core.hooksPath $(git -C "$kit" rev-parse --show-toplevel)/.githooks"
+for off in "" .githooks "$tmp/new/.githooks" "$old/.githooks" "$tmp/none"; do
+  if [[ -n $off ]]; then git -C "$kit" config core.hooksPath "$off"; else git -C "$kit" config --unset core.hooksPath; fi
+  bash_call "$commit -m x"
+  check "core.hooksPath '${off#"$tmp"/}': denied, with the command that turns the scan on" says "$turn_on"
+done
+bash_call "git -C '$tmp/a folder' com""mit -m x"
+check "  in a folder with a space in its name too" says "$turn_on"
+bash_call "ls -la"
+check "  an ordinary command passes still" test -z "$out"
+git -C "$kit" config core.hooksPath "$kit/.githooks"
+guard="$tmp/new/.claude/hooks/commit-guard.sh"; bash_call "$commit -m x"
+check "a session in a worktree of the clone: passes" test -z "$out"
+guard="$kit/.claude/hooks/commit-guard.sh"
+mv "$kit/.githooks" "$tmp/away"; bash_call "$commit -m x"
+check "a main checkout without the hook: denied, saying so" says "has no .githooks/pre-commit"
+mv "$tmp/away" "$kit/.githooks"
 out=$(echo 'not json' | "$guard"); status=$?
 check "bad input: exit 0, silent" test $status = 0 -a -z "$out"
+mkdir -p "$tmp/norepo/.claude/hooks" && cp "$guard" "$tmp/norepo/.claude/hooks/"
+guard="$tmp/norepo/.claude/hooks/commit-guard.sh"; bash_call "$commit -m x"; status=$?
+check "a guard in no repository: exit 0, silent" test $status = 0 -a -z "$out"
 
 # --- manifests.sh: the marketplace, the README and each plugin's manifest agree
 mk="$tmp/market" pj=plugins/one/.claude-plugin/plugin.json mj=.claude-plugin/marketplace.json

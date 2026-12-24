@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# git's pre-commit hook: refuse a commit that would publish personal data (tests/privacy.sh). Git runs it in the folder
+# being committed, a linked worktree included, once everything is staged, so it scans what the commit holds. A scan that
+# failed refuses the commit too: nothing says that commit is clean.
+# Turn it on once in each clone, by the absolute path of the main checkout's folder (a relative one is looked up in each
+# worktree, and git silently runs no hook in one that lacks it); .claude/hooks/commit-guard.sh checks that it is on:
+#   git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"
+"$(dirname "$0")/../tests/privacy.sh" -C "$PWD" --staged >&2
+case $? in
+  0) exit 0 ;;
+  1) echo "pre-commit: not committed. Remove or rewrite each of these (use a placeholder such as /Users/you/ or a repo-relative path), stage the fix and commit again." >&2 ;;
+  *) echo "pre-commit: not committed: the scan failed, so nothing says this commit is clean. Run tests/privacy.sh --staged to see why." >&2 ;;
+esac
+exit 1
