@@ -651,7 +651,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     }
     const apart = Object.entries(copies).filter(([, xs]) => [...xs].sort().join() !== topics).map(([f, xs]) => `${f}: ${xs.join()}`)
     check(`every copy of the owner's topics is lib/jev.json's (${topics}; apart: ${apart.join(' | ') || 'none'})`, topics.split(',').length === 5 && !apart.length)
-    // Empty, the default: every prompt, payload and record as it was before there was a setting, whatever Jev's route.
+    // Empty, the default: the Decider's prompt, every route, payload and record as before there was a setting, whatever
+    // Jev's route. The PR step's prompt alone names it, for what an earlier round settled (below).
     for (const jev of [{}, { d1: product }]) {
       const { r, calls, prompts } = await run({ decideSays: { ...answer, jev } })
       check('with the setting empty, the Decider is told nothing of it', prompts['decide #2'].endsWith(`Section: Decider. Answer issue #2's open decisions from the repo's sources, with quotes, and ask Jev the decision set for each.
