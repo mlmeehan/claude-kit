@@ -124,6 +124,7 @@ A page at `http://127.0.0.1:<BATCH_PANEL_PORT>` (8790 unless the settings name a
 - **Skip** leaves an issue out of the run, and **Pause** lets the round finish and starts no other.
 - **Settled without you** lists the latest decisions the Decider [settled](#decider) itself, with each answer, its sources, and the setting that let it settle where one did (`BATCH_SETTLE_TOPICS`), once their round has ended. The owner can mark one as one they'd have made differently, with a note. Nothing asks for a mark, no round waits on one, and it changes neither the issue nor what was built: it goes in the round's [record](#round-records), for the next [retro](#retro).
 - **Only the owner answers.** The role agents' guard refuses them the server and its state file, and the server takes changes only from its own page.
+- **An open batch PR's card** goes by the PR's labels on GitHub, read every five minutes, and says whether to merge it: one labeled `batch-passed` (`BATCH_PASSED_LABEL`) passed and waits on the owner; any other draft isn't to be merged; a ready one labeled `batch-landing` is being landed, or was left so by a land that didn't finish; and a ready one with neither label, which a hold couldn't turn back into a draft or someone marked ready, isn't to be merged before its verdict is read. With `BATCH_LAND=ready` that last card also says to turn the PR back into a draft, since the repository may merge it by itself.
 - A PR is merged on GitHub, not here. The session has to stay open: it runs the rounds.
 
 ## Command

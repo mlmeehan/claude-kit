@@ -98,6 +98,9 @@ BATCH_HEAD = BATCH_BRANCH
 VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
 TOKEN = secrets.token_urlsafe(24)
 PASSED = setting("BATCH_PASSED_LABEL", "batch-passed")
+LANDING = "batch-landing"  # batch-land's marker
+# Whether the repository's own auto-merge takes a ready PR: with BATCH_LAND=ready only, as batch-land reads it.
+AUTO = setting("BATCH_LAND", "gh") == "ready"
 
 
 def repo_url():
@@ -439,7 +442,8 @@ class Github(threading.Thread):
         else:
             self.scope = None
         prs = json.loads(gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,url,isDraft,headRefName,labels"))
-        self.prs = [dict(p, passed=PASSED in {x["name"] for x in p["labels"]}) for p in prs if BATCH_HEAD.match(p["headRefName"])]
+        self.prs = [dict(p, passed=PASSED in names, landing=LANDING in names, auto=AUTO)
+                    for p in prs if BATCH_HEAD.match(p["headRefName"]) for names in [{x["name"] for x in p["labels"]}]]
         v = leaf("list")
         found = [dict(x, kind="kept") for x in v["kept"]] + [dict(x, kind="stray") for x in v["stray"]]
         states = {n: json.loads(gh("issue", "view", str(n), "--json", "state"))["state"] for n in {x["issue"] for x in found}}

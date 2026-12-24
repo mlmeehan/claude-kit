@@ -63,8 +63,10 @@ const question=(n,q)=>{
   body.append(el('p',{textContent:(q.kind==='task'?'To do: ':'')+q.question}),...opts,box,el('div',{className:'row'},send),...(q.why?[el('p',{className:'mu',textContent:q.why,style:'margin:8px 0 0;font-size:14px'})]:[]))
   cards.set(key,body);return body
 }
-// What an open batch PR's card says. One that passed is a draft, or ready with BATCH_PASSED_READY=1.
-const prSays=(p)=>p.passed?`Passed everything, and waits on you: ${p.isDraft?'mark it ready on GitHub to merge it':'it is ready, so merge it on GitHub'}.`:p.isDraft?'A draft: either still being worked on, or it stopped short. Don’t merge it.':'Ready: the repository merges it once CI passes.'
+// What an open batch PR's card says. One that passed is a draft, or ready with BATCH_PASSED_READY=1. A ready one that
+// didn't is being landed (landing: labeled batch-landing), or was left so by a land; with neither label, a hold failed
+// or someone marked it ready, and with BATCH_LAND=ready (auto) the repository may merge it.
+const prSays=(p)=>p.passed?`Passed everything, and waits on you: ${p.isDraft?'mark it ready on GitHub to merge it':'it is ready, so merge it on GitHub'}.`:p.isDraft?'A draft: either still being worked on, or it stopped short. Don’t merge it.':p.landing?'Ready: being landed now, or left so by a land that didn’t finish. Read the batch’s verdict on it before you merge it yourself.':`Ready, but the batch didn’t say it passed${p.auto?', and the repository may merge it by itself. Turn it back into a draft, and don’t':'. Don’t'} merge it before you read the batch’s verdict on it.`
 // A settled decision's row, kept likewise while its note is written.
 const decisions=new Map()
 const decision=(d)=>{
