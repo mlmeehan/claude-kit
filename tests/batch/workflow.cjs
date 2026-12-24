@@ -77,47 +77,47 @@ const b64 = (p, flag = '--b64') => {
   const m = PAY(flag).exec(p || '')
   return m ? Buffer.from(m[1], 'base64').toString('utf8') : ''
 }
+// runbook(x): the real batch-runbook run for section x. section(x): the words it prints.
+const runbook = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' })
+const section = (x) => runbook(x).stdout
+// sandbox(name, tools): a folder of its own for a real script to run in, gone when the tests end: a git repository with
+// empty settings and the fake commands in tools ({ file: text }). env: this process's without its BATCH_* variables,
+// with the folder as the project.
+const sandbox = (name, tools) => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), `batch-${name}-`))
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }))
+  spawnSync('git', ['init', '-q', dir])
+  fs.writeFileSync(path.join(dir, 'batch.env'), '')
+  for (const [file, text] of Object.entries(tools)) fs.writeFileSync(path.join(dir, file), text, { mode: 0o755 })
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BATCH_')))
+  return { dir, env: { ...env, BATCH_ROOT: dir, BATCH_SETTINGS: path.join(dir, 'batch.env'), BATCH_STATE: path.join(dir, 'state') } }
+}
 // commentOf(prompt): the verdict comment the real batch-panel round posts for a round step's payload, run against a
-// fake gh in a folder of its own (one, made the first time), so the words the owner reads are the script's own.
-let panelDir = null
+// fake gh, so the words the owner reads are the script's own.
+let panelBox = null
 const commentOf = (prompt) => {
-  const os = require('os')
-  if (!panelDir) {
-    panelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-panel-'))
-    process.on('exit', () => fs.rmSync(panelDir, { recursive: true, force: true }))
-    spawnSync('git', ['init', '-q', panelDir])
-    fs.writeFileSync(path.join(panelDir, 'batch.env'), '')
-    fs.writeFileSync(path.join(panelDir, 'gh'), `#!/usr/bin/env python3
+  panelBox = panelBox || sandbox('panel', { gh: `#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 if "-X" in a: open(os.environ["FIX"] + "/posted", "w").write(json.load(sys.stdin)["body"])
 elif a[1] == "repos/{owner}/{repo}": print(json.dumps({"owner": {"login": "own"}}))
 else: print("[]")
-`, { mode: 0o755 })
-  }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BATCH_')))
-  Object.assign(env, { FIX: panelDir, BATCH_GH: path.join(panelDir, 'gh'), BATCH_ROOT: panelDir, BATCH_SETTINGS: path.join(panelDir, 'batch.env'), BATCH_STATE: path.join(panelDir, 'state') })
-  fs.rmSync(path.join(panelDir, 'posted'), { force: true })
-  const r = spawnSync('python3', [path.join(plugin, 'bin', 'batch-panel'), 'round'], { cwd: panelDir, env, input: b64(prompt), encoding: 'utf8', timeout: 30000 })
-  return r.status === 0 && fs.existsSync(path.join(panelDir, 'posted')) ? fs.readFileSync(path.join(panelDir, 'posted'), 'utf8') : `(no comment: exit ${r.status}, ${r.stderr})`
+` })
+  const { dir, env } = panelBox, posted = path.join(dir, 'posted')
+  fs.rmSync(posted, { force: true })
+  const r = spawnSync('python3', [path.join(plugin, 'bin', 'batch-panel'), 'round'], { cwd: dir, env: { ...env, FIX: dir, BATCH_GH: path.join(dir, 'gh') }, input: b64(prompt), encoding: 'utf8', timeout: 30000 })
+  return r.status === 0 && fs.existsSync(posted) ? fs.readFileSync(posted, 'utf8') : `(no comment: exit ${r.status}, ${r.stderr})`
 }
 // routeOf(scores): the route the real batch-jev works out for a decision whose answers are these probabilities, against a
 // fake curl, so what the script takes for Jev's word is what batch-jev prints. A null score: no answer to that question.
-let jevDir = null
+let jevBox = null
 const routeOf = (scores) => {
-  const os = require('os')
-  if (!jevDir) {
-    jevDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-jev-'))
-    process.on('exit', () => fs.rmSync(jevDir, { recursive: true, force: true }))
-    spawnSync('git', ['init', '-q', jevDir])
-    fs.writeFileSync(path.join(jevDir, 'batch.env'), '')
-    fs.writeFileSync(path.join(jevDir, 'curl'), '#!/usr/bin/env bash\ncat >/dev/null\nprintf \'%s\\n200\' "$ANSWERS"\n', { mode: 0o755 })
-  }
+  jevBox = jevBox || sandbox('jev', { curl: '#!/usr/bin/env bash\ncat >/dev/null\nprintf \'%s\\n200\' "$ANSWERS"\n' })
+  const { dir, env } = jevBox
   const all = { is_decision: 0.9, policy: 0.1, data_migration: 0, adr_change: 0.2, spending_or_terms: 0.05, product_direction: 0.9, sources_settle: 0.1, ...scores }
   const ANSWERS = JSON.stringify({ answers: Object.fromEntries(Object.entries(all).filter(([, p]) => p !== null).map(([k, noul]) => [k, { noul }])) })
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BATCH_')))
-  Object.assign(env, { ANSWERS, TYPESAFE_API_KEY: 'k', PATH: `${jevDir}:${env.PATH}`, BATCH_ROOT: jevDir, BATCH_SETTINGS: path.join(jevDir, 'batch.env') })
-  const r = spawnSync(path.join(plugin, 'bin', 'batch-jev'), ['--set', 'decision', '--state', '{}'], { cwd: jevDir, env, encoding: 'utf8', timeout: 30000 })
+  const r = spawnSync(path.join(plugin, 'bin', 'batch-jev'), ['--set', 'decision', '--state', '{}'],
+    { cwd: dir, env: { ...env, ANSWERS, TYPESAFE_API_KEY: 'k', PATH: `${dir}:${env.PATH}` }, encoding: 'utf8', timeout: 30000 })
   return JSON.parse(r.stdout).route
 }
 // Every payload a fake was handed: [label, base64, sum]. The scripts' own check (lib/common.py, payload) reads them all
@@ -574,8 +574,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     check('  a long one is cut', r.builder_notes[0].note.length <= 300)
     ;({ r } = await run({}))
     check('with none, the result says nothing of them', !('builder_notes' in r) && !/builder_notes/.test(r.next))
-    const sec = (s) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [s], { encoding: 'utf8' }).stdout
-    check('the runbook tells the builder what a note is for, and the owner\'s session what to do with it', /`open_notes`/.test(sec('Build')) && /contradicts the code/.test(sec('Build')) && /`builder_notes`/.test(sec('Rounds')))
+    check('the runbook tells the builder what a note is for, and the owner\'s session what to do with it', /`open_notes`/.test(section('Build')) && /contradicts the code/.test(section('Build')) && /`builder_notes`/.test(section('Rounds')))
   }
   // A command that fails says why: its exit and its error reach the reasons and the log, not only "died".
   {
@@ -714,8 +713,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     }
     ;({ r } = await run({ settles: 'policy', decideSays: { ...answer, jev: { d1: routeOf({ product_direction: 0.1, policy: 0.9 }) } } }))
     check('a value the script does not know turns nothing on', !('settle_topics' in r.measured))
-    const sec = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' }).stdout
-    check("the Decider's section has the rule its prompt points to, and the retro's says where the topic goes", /`BATCH_SETTLE_TOPICS`/.test(sec('Decider')) && /`\["product_direction"\]`/.test(sec('Decider')) && /BATCH_SETTLE_TOPICS=product_direction/.test(sec('Retro')))
+    check("the Decider's section has the rule its prompt points to, and the retro's says where the topic goes", /`BATCH_SETTLE_TOPICS`/.test(section('Decider')) && /`\["product_direction"\]`/.test(section('Decider')) && /BATCH_SETTLE_TOPICS=product_direction/.test(section('Retro')))
     check("  and the README's Settings lists it", /^\| `BATCH_SETTLE_TOPICS` \| none \| .*`product_direction`.*`BATCH_JEV=1`/m.test(fs.readFileSync(path.join(plugin, 'README.md'), 'utf8')))
   }
   ;({ prompts } = await run({ decideDies: true }))
@@ -1492,9 +1490,8 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, calls, prompts } = await run({ prSeq: ['refused', 'refused y'], gateSeq: [{}], gateAlways: { failed: ['a'] } }))
     check('a refusal repaired before the round stopped does not use up the one repair after it', r.pr === 9 && count2(calls, 'pr repair') === 2 && count2(calls, 'pr') === 3 && r.reasons[1] === UNREAD
       && /The last try was refused: check_y fails at f2:3/.test(prompts.pr))
-    const sec = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' }).stdout
     check("the runbook says it where the owner, the gater and the PR step read: one repair, one more try, and no review or gate of what it pushed",
-      /stopped before its PR step[^\n]*one repair and one more try[^\n]*no review and no gate/.test(sec('Until green')) && /round has already stopped[^\n]*nothing reviews or gates what you push/.test(sec('Repair')) && /first line of the body[^\n]*no review and no gate/.test(sec('PR')))
+      /stopped before its PR step[^\n]*one repair and one more try[^\n]*no review and no gate/.test(section('Until green')) && /round has already stopped[^\n]*nothing reviews or gates what you push/.test(section('Repair')) && /first line of the body[^\n]*no review and no gate/.test(section('PR')))
   }
 
   // The command steps' JSON is the script's, parsed here: an exit it doesn't expect, or a last line that isn't JSON of
@@ -1797,10 +1794,9 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   const orphans = [...heads].filter((x) => !named.has(x) && !owner.has(x))
   check(`every runbook section is named by a prompt or read only by the owner (orphans: ${orphans.join(', ') || 'none'})`, !orphans.length)
   // batch-runbook prints a "## " section up to the next, and a "### " one inside it (the owner's reference) up to its next.
-  const rb = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' })
-  const cmdSec = rb('Command').stdout, landSec = rb('Land').stdout, ciSec = rb('ci').stdout
+  const cmdSec = section('Command'), landSec = section('Land'), ciSec = section('ci')
   check('batch-runbook gives the Command section alone, and a reference subsection up to the next',
-    /^## Command\n/.test(cmdSec) && !/\n## /.test(cmdSec) && /^### Land\n/.test(landSec) && !/\n##/.test(landSec) && /^### CI\n/.test(ciSec) && rb('No such').status === 1)
+    /^## Command\n/.test(cmdSec) && !/\n## /.test(cmdSec) && /^### Land\n/.test(landSec) && !/\n##/.test(landSec) && /^### CI\n/.test(ciSec) && runbook('No such').status === 1)
   const stale = OWNER_ONLY.filter((x) => !heads.has(x.toLowerCase()))
   check(`every owner-only section is in the runbook (stale: ${stale.join(', ') || 'none'})`, !stale.length)
 
@@ -1816,7 +1812,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   // owner's copy), and asks for no runbook read. The other four roles still read their section.
   {
     const def = (r) => fs.readFileSync(path.join(plugin, 'agents', `${r}.md`), 'utf8')
-    const cmdDef = def('batch-command'), cmdSec = spawnSync(path.join(plugin, 'bin', 'batch-runbook'), ['Command'], { encoding: 'utf8' }).stdout
+    const cmdDef = def('batch-command'), cmdSec = section('Command')
     const RULES = ['as a single Bash call|as one Bash call', 'no `; echo \\$\\?`, no `2>&1`, no pipe', 'in the foreground with that timeout', 'character for character', 'exits 65', 'Run it once', 'the last line it printed, exactly as printed', 'no note, no second line, no code fence', 'How the script reads it', 'a note on a line of its own']
     const miss = RULES.filter((x) => !new RegExp(x).test(cmdDef) || !new RegExp(x).test(cmdSec))
     const reading = ['batch-reader', 'batch-builder', 'batch-gater', 'batch-runner'].filter((r) => !/batch-runbook '<section>'/.test(def(r)))
@@ -1831,6 +1827,16 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     const bins = fs.readdirSync(path.join(plugin, 'bin')).filter((f) => f.startsWith('batch-'))
     const odd = [...bins.filter((b) => !listed.has(b)), ...[...listed].filter((b) => !bins.includes(b)).map((b) => `${b} (no such script)`)]
     check(`the README lists every command in bin/, and no other (${odd.join(', ') || 'ok'})`, bins.length > 20 && !odd.length)
+  }
+
+  // The plugin's scripts this file runs, as its own text names them: a change to one has to run this file, and the rule
+  // for workflow scripts lists them.
+  {
+    const runs = [...new Set([...fs.readFileSync(__filename, 'utf8').matchAll(/'(bin|hooks)', '(batch-[\w.-]+)'/g)].map((m) => `${m[1]}/${m[2]}`))]
+    const rule = fs.readFileSync(path.join(__dirname, '..', '..', '.claude', 'rules', 'workflow-scripts.md'), 'utf8')
+    const odd = runs.filter((f) => !rule.includes(`\`${f.split('/')[1]}\``)
+      || !spawnSync(path.join(__dirname, 'affected.sh'), ['--list', `plugins/batch/${f}`], { encoding: 'utf8' }).stdout.split('\n').some((t) => ['workflow.cjs', 'tests/batch/run.sh'].includes(t)))
+    check(`affected.sh and .claude/rules/workflow-scripts.md know each real script this file runs (${runs.length} run; missing: ${odd.join(', ') || 'none'})`, runs.length >= 5 && !odd.length)
   }
 
   // The payloads every run above sent: the scripts' own check (lib/common.py, payload) takes each, so the workflow's
