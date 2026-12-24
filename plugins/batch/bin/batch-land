@@ -22,8 +22,15 @@
 #                                    (480) of its start. With BATCH_LAND=command, a call that finds a run recorded for
 #                                    the PR at the reviewed head skips the gate (the project's merge may push to the
 #                                    PR, a merge of main say) and only watches the run.
-#   batch-land --hold <pr> [<sha>]   holds it: the PR back into a draft, auto-merge off, the batch-landing label off.
-#                                    Prints a line or two, then, as its last line, one JSON object:
+#   batch-land --hold <pr> [<sha> | --keep-passed]
+#                                    holds it: the PR back into a draft, auto-merge off, the batch-landing label off,
+#                                    and BATCH_PASSED_LABEL too, which a --passed that failed or died may have left on:
+#                                    a PR its round holds didn't pass. --keep-passed leaves that one on, for a PR left
+#                                    labeled batch-landing, which may have passed in the round that left it. A PR
+#                                    it couldn't hold loses BATCH_PASSED_LABEL the same way, but not batch-landing: the
+#                                    next round finds a PR still labeled so, and holds it. A label it can't take off,
+#                                    or that wasn't on, is said and changes nothing else.
+#                                    Prints a line or more, then, as its last line, one JSON object:
 #                                      {"pr": N, "held": bool, "state": "OPEN"|"MERGED"|"CLOSED"|null,
 #                                       "head": "<sha>"|null, "base": "<branch>"|null, "reviewed": "<sha>"|null}
 #                                    GitHub's word on the PR read after the hold (state null: it couldn't be read),
@@ -163,8 +170,8 @@ out() {
     exit "$1"
 }
 usage() {
-    ((lands)) && out 2 usage null false "usage: batch-land <pr> <sha> | --hold <pr> [<sha>] | --passed <pr> | --owner <pr>"
-    echo "usage: batch-land <pr> <sha> | --hold <pr> [<sha>] | --passed <pr> | --owner <pr>" >&2
+    ((lands)) && out 2 usage null false "usage: batch-land <pr> <sha> | --hold <pr> [<sha> | --keep-passed] | --passed <pr> | --owner <pr>"
+    echo "usage: batch-land <pr> <sha> | --hold <pr> [<sha> | --keep-passed] | --passed <pr> | --owner <pr>" >&2
     exit 2
 }
 # Stopped before the gate's first read: nothing changed, and whether it merged isn't known.
@@ -175,6 +182,7 @@ usage() {
     exit 2
 }
 gh=$BATCH_GH
+PASSED=${BATCH_PASSED_LABEL:-batch-passed}
 call_s=$BATCH_LAND_CALL_S
 # Land mode refuses a bad one below; the others, which take no settings to heart, use the default.
 [[ $call_s =~ ^[1-9][0-9]?$ ]] || call_s=30
@@ -272,7 +280,10 @@ owned() {
 
 case ${1:-} in
 --hold)
-    [[ ${2:-} =~ ^[1-9][0-9]{0,9}$ && (-z ${3:-} || ${3:-} =~ ^[0-9a-f]{40}$) && $# -le 3 ]] || usage
+    [[ ${2:-} =~ ^[1-9][0-9]{0,9}$ && (-z ${3:-} || ${3:-} == --keep-passed || ${3:-} =~ ^[0-9a-f]{40}$) && $# -le 3 ]] || usage
+    keep_passed=0
+    # The flag is dropped once read: from here $3 is the reviewed sha or nothing.
+    [[ ${3:-} == --keep-passed ]] && { keep_passed=1; set -- "$1" "$2"; }
     # held EXIT HELD: the JSON line, GitHub's word on the PR as the hold last read it, and the exit.
     held() {
         jq -nc --argjson p "$2" --argjson h "$1" --arg s "$hstate" --arg d "$hhead" --arg b "$hbase" --arg r "${3:-}" \
@@ -281,11 +292,18 @@ case ${1:-} in
              base: (if $s == "" then null else ($b | opt) end), reviewed: ($r | opt)}'
     }
     hold "$2"
-    case $? in
-    0)
-        ghc "$call_s" pr edit "$2" --remove-label "$LANDING" ||
-            say "#$2: the $LANDING label couldn't be taken off (or it wasn't on)"
-        say "#$2 is a draft, auto-merge off"; held true "$2" "${3:-}"; exit 0 ;;
+    hold_rc=$?
+    labels_off=()
+    # batch-landing stays on a PR it couldn't hold: the next round finds one still labeled so, and holds it.
+    ((hold_rc == 0)) && labels_off+=("$LANDING")
+    ((hold_rc != 2 && !keep_passed)) && labels_off+=("$PASSED")
+    # One call each: gh takes neither off when the repository hasn't one of them. (bash 3.2 calls an empty array unset.)
+    for label in ${labels_off[@]+"${labels_off[@]}"}; do
+        ghc "$call_s" pr edit "$2" --remove-label "$label" ||
+            say "#$2: the $label label couldn't be taken off (or it wasn't on)"
+    done
+    case $hold_rc in
+    0) say "#$2 is a draft, auto-merge off"; held true "$2" "${3:-}"; exit 0 ;;
     2)
         if [[ $hstate == MERGED && -n ${3:-} && $hhead != "$3" ]]; then
             say "#$2 is MERGED, at $hhead, not the reviewed $3: nothing to hold; look at what merged"
@@ -308,15 +326,14 @@ case ${1:-} in
     2) say "#$2 is $hstate: it can't wait on the owner"; exit 1 ;;
     esac
     ghc "$call_s" pr edit "$2" --remove-label "$LANDING" || true
-    label=${BATCH_PASSED_LABEL:-batch-passed}
-    ghc "$call_s" label create "$label" --color 0E8A16 --description "A batch PR that passed and waits on the owner: only the owner merges it" || true
-    ghc "$call_s" pr edit "$2" --add-label "$label" || { say "#$2 couldn't be labeled $label"; exit 1; }
+    ghc "$call_s" label create "$PASSED" --color 0E8A16 --description "A batch PR that passed and waits on the owner: only the owner merges it" || true
+    ghc "$call_s" pr edit "$2" --add-label "$PASSED" || { say "#$2 couldn't be labeled $PASSED"; exit 1; }
     if ((ready_too)); then
         # Held first, so auto-merge is off: ready, it waits on the owner's merge, never GitHub's.
         ghc "$call_s" pr ready "$2" || { say "#$2 couldn't be marked ready: ${gerr:-no reason given}"; exit 1; }
-        say "#$2 passed and waits on the owner (ready, auto-merge off, labeled $label)"; exit 0
+        say "#$2 passed and waits on the owner (ready, auto-merge off, labeled $PASSED)"; exit 0
     fi
-    say "#$2 passed and waits on the owner (a draft, labeled $label)"; exit 0 ;;
+    say "#$2 passed and waits on the owner (a draft, labeled $PASSED)"; exit 0 ;;
 --owner)
     [[ ${2:-} =~ ^[0-9]+$ && $# -le 2 ]] || usage
     owned "$2"

@@ -47,6 +47,7 @@ said=$(jq -n '{agent_type: "batch:batch-runner", tool_input: {command: "npm ci"}
 if [[ $said == *"the PR step builds and tests nothing"* && $said != *report* ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: the runner's refusal says: $said" >&2; fi
 check command 0 'batch-land 500 0123456789012345678901234567890123456789'
 check command 0 'batch-land --hold 500'
+check command 0 'batch-land --hold 500 --keep-passed'
 check runner 2 'batch-land 500 0123456789012345678901234567890123456789'
 check runner 2 'batch-land --passed 500'
 check runner 0 'git merge --no-ff batch-7/leaf-12'
