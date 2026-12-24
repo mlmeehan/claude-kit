@@ -651,7 +651,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     }
     const apart = Object.entries(copies).filter(([, xs]) => [...xs].sort().join() !== topics).map(([f, xs]) => `${f}: ${xs.join()}`)
     check(`every copy of the owner's topics is lib/jev.json's (${topics}; apart: ${apart.join(' | ') || 'none'})`, topics.split(',').length === 5 && !apart.length)
-    // Empty, the default: every prompt, payload and record as it was before there was a setting, whatever Jev's route.
+    // Empty, the default: the Decider's prompt, every route, payload and record as before there was a setting, whatever
+    // Jev's route. The PR step's prompt alone names it, for what an earlier round settled (below).
     for (const jev of [{}, { d1: product }]) {
       const { r, calls, prompts } = await run({ decideSays: { ...answer, jev } })
       check('with the setting empty, the Decider is told nothing of it', prompts['decide #2'].endsWith(`Section: Decider. Answer issue #2's open decisions from the repo's sources, with quotes, and ask Jev the decision set for each.
@@ -1898,7 +1899,13 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-sum-'))
     fs.writeFileSync(path.join(dir, 'batch.env'), 'BATCH_GATE=true\n')
     const py = 'import json, sys\nsys.path.insert(0, sys.argv[1])\nfrom common import payload\nbad = []\nfor l, b, s in json.load(sys.stdin):\n    try:\n        payload(b, s)\n    except Exception as e:\n        bad.append(f"{l}: {e}")\nprint(json.dumps(bad))'
-    const v = spawnSync('python3', ['-I', '-c', py, path.join(plugin, 'lib')], { input: JSON.stringify(payloads), encoding: 'utf8', env: { ...process.env, BATCH_ROOT: dir, BATCH_SETTINGS: path.join(dir, 'batch.env') } })
+    // From a file, not `input`: past the socket's 8 KB buffer, macOS sometimes loses the end of a socket's input, and
+    // the script then waits on it for ever.
+    const sent = path.join(dir, 'payloads.json')
+    fs.writeFileSync(sent, JSON.stringify(payloads))
+    const stdin = fs.openSync(sent)
+    const v = spawnSync('python3', ['-I', '-c', py, path.join(plugin, 'lib')], { stdio: [stdin, 'pipe', 'pipe'], encoding: 'utf8', env: { ...process.env, BATCH_ROOT: dir, BATCH_SETTINGS: path.join(dir, 'batch.env') } })
+    fs.closeSync(stdin)
     let bad = ['the check did not run: ' + (v.stderr || '').trim()]
     try { bad = JSON.parse(v.stdout) } catch {}
     const texts = payloads.map(([, b]) => Buffer.from(b, 'base64').toString('utf8'))
