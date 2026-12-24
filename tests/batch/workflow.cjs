@@ -183,7 +183,8 @@ function fakes(o) {
   // there triages again with no question, unless o.askAgain holds it.
   const answerSeq = [...(o.answerSeq || [])], answeredOn = new Set()
   const mainSeq = [...(o.mainSeq || [])], ciSeq = [...(o.ciSeq || [])], gateSeq = [...(o.gateSeq || [])], landSeq = [...(o.landSeq || [])], repairSeq = [...(o.repairSeq || [])], deaths = { ...(o.deaths || {}) }, throws = { ...(o.throws || {}) }
-  // The PR step: each call takes the next of o.prSeq ('refused' or 'open'), then o.prAlways, else it opens.
+  // The PR step: each call takes the next of o.prSeq ('refused', 'refused y', by another check, 'dies' or 'open'),
+  // then o.prAlways, else it opens.
   const prSeq = [...(o.prSeq || [])]
   const prCheckSeq = [...(o.prCheckSeq || [])]
   // The gate's runs by sha, each run started (its sha, " again" for --again), the gate's calls, the pushes it found, and
@@ -438,7 +439,8 @@ function fakes(o) {
     if (l === 'pr') {
       if (o.noPr) return null
       const x = prSeq.shift() || o.prAlways || 'open'
-      return x === 'refused' ? { pr: 0, url: '', why: 'check_x fails at f1:2' } : { pr: 9, url: 'u', why: '' }
+      if (x === 'dies') return null
+      return x.startsWith('refused') ? { pr: 0, url: '', why: x === 'refused y' ? 'check_y fails at f2:3' : 'check_x fails at f1:2' } : { pr: 9, url: 'u', why: '' }
     }
     // batch-pr check: the PR its command names, as asked (a draft from the branch to main, closing what it was given),
     // changed by the next of o.prCheckSeq.
@@ -1420,6 +1422,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('a refused PR is repaired, reviewed, gated and opened', r.outcome === 'merged' && count2(calls, 'pr') === 2 && count2(calls, 'pr repair') === 1 && count2(calls, 'gate') === 2 && calls.includes('slices r2') && calls.indexOf('slices r2') > calls.indexOf('pr repair'))
   check('the next PR prompt carries the refusal and what was done since', /The last try was refused: check_x fails at f1:2\nSince then: because/.test(prompts.pr))
   check('CI is asked for only after the PR opened', calls.indexOf('ci') > calls.lastIndexOf('pr') && r.pr === 9)
+  check('  that round goes on, so its repair is not told it has stopped', !/already stopped/.test(prompts['pr repair']))
   check('the repair is told what refused it', /the PR did not open: check_x fails at f1:2\. Fix what refused it\./.test(prompts['pr repair']) && /Section: Repair\./.test(prompts['pr repair']))
   ;({ r, calls } = await run({ prSeq: ['refused'], repairSeq: ['rerun'] }))
   check('a repair that only needs another try (rerun) opens it again with no new review or gate', r.outcome === 'merged' && count2(calls, 'pr') === 2 && count2(calls, 'gate') === 1 && !calls.includes('slices r2'))
@@ -1431,6 +1434,68 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('a PR step dead twice fails the round at once: no repair, and no second try after the loop', r.outcome === 'failed' && r.reasons[0] === 'the PR did not open: the step died' && count2(calls, 'pr') === 2 && !calls.includes('pr repair'))
   ;({ r, calls, prompts } = await run({ prSeq: ['refused'], gateSeq: [{}], gateAlways: { failed: ['a'] } }))
   check('a round that stops past a repaired refusal still opens its draft after the loop, told of the refusal', r.outcome === 'escalated' && r.draft && r.pr === 9 && count2(calls, 'pr') === 2 && /The last try was refused/.test(prompts.pr) && !calls.includes('ci'))
+
+  // A round that stopped before its PR step: its draft PR refused gets one repair and one more try, no loop. That repair
+  // is pushed with no review and no gate.
+  {
+    const STOP = { findings: true, sticky: true } // the review gives up, so nothing was gated
+    const last = (calls, re) => calls.reduce((at, c, i) => (re.test(c) ? i : at), -1)
+    let { r, calls, prompts } = await run({ ...STOP, prSeq: ['refused'] })
+    check('a stopped round whose PR is refused is repaired once and opens its draft, closing exactly the merged issues', r.outcome === 'escalated' && r.pr === 9 && r.draft
+      && count2(calls, 'pr repair') === 1 && count2(calls, 'pr') === 2 && calls.lastIndexOf('pr') > calls.indexOf('pr repair')
+      && /`batch-pr closes 1 2 3`/.test(prompts.pr) && /\nbatch-pr check 9 --head 1-batch-x --closes 1 2 3$/.test(prompts['pr check']))
+    check('  it still says first why the round stopped', /^review: f1 still failed after 3 rounds of fixing$/.test(r.reasons[0]))
+    check('  its repair counts as no review and no gate, and it is never passed, marked ready or landed', last(calls, /^(slices|spec|standards|gate|merge main)/) < calls.indexOf('pr repair')
+      && !r.passed && !calls.some((c) => ['ci', 'owner check', 'passed', 'land', 'draft'].includes(c)))
+    check('  the repair is told the refusal, and the next PR step the refusal and what was done since', /the PR did not open: check_x fails at f1:2\. Fix what refused it\./.test(prompts['pr repair'])
+      && /The last try was refused: check_x fails at f1:2\nSince then: because/.test(prompts.pr))
+    check('  and the repair, that the round has stopped, so nothing reviews or gates what it pushes', /The round has already stopped: nothing reviews or gates what you push, so change only what the refusal names\./.test(prompts['pr repair']))
+
+    ;({ r, calls } = await run({ ...STOP, prSeq: ['refused', 'refused y'] }))
+    check('refused twice, it ends with no PR and both refusals among its reasons, after why it stopped: no loop', r.outcome === 'failed' && r.pr === null && !r.commented
+      && count2(calls, 'pr repair') === 1 && count2(calls, 'pr') === 2 && !calls.includes('pr check')
+      && /^review: f1 still failed/.test(r.reasons[0]) && r.reasons.includes('the PR did not open: check_x fails at f1:2') && r.reasons.includes('it still did not open after its repair: check_y fails at f2:3'))
+    ;({ r, calls } = await run({ ...STOP, prAlways: 'refused', repairSeq: ['blocked'] }))
+    check('a repair that comes back blocked ends it there: no second try, no PR, and both reasons', r.outcome === 'failed' && r.pr === null && count2(calls, 'pr repair') === 1 && count2(calls, 'pr') === 1
+      && r.reasons.length === 3 && /^review: f1 still failed/.test(r.reasons[0]) && r.reasons[1] === 'the PR did not open: check_x fails at f1:2' && r.reasons[2] === 'its repair was blocked: because')
+    ;({ r, calls } = await run({ ...STOP, noPr: true }))
+    check('a PR step that died is no refusal: no repair, and no third try', r.outcome === 'failed' && !calls.includes('pr repair') && count2(calls, 'pr') === 2)
+    ;({ r, calls, prompts } = await run({ ...STOP, prCheckSeq: [{ ok: false, head: '2-batch-y', why: 'its branch is 2-batch-y, not 1-batch-x' }] }))
+    check("nor is a PR that isn't the batch's: no repair, nothing done to it, and the round has none", r.outcome === 'failed' && r.pr === null && !calls.includes('pr repair') && count2(calls, 'pr') === 1
+      && !calls.includes('pr hold') && has(r, /the PR did not open: the PR step returned #9, which isn't the batch's: its branch is 2-batch-y/) && JSON.parse(b64(prompts.round)).pr === null)
+    ;({ r, calls } = await run({ ...STOP, prSeq: ['refused'], deaths: { 'pr repair': 1 } }))
+    check('a repair that died still gets the one more try', r.pr === 9 && count2(calls, 'pr repair') === 1 && count2(calls, 'pr') === 2)
+    ;({ r, calls } = await run({ ...STOP, prSeq: ['refused', 'dies', 'dies'] }))
+    check('a second try that died says so beside the refusal', r.outcome === 'failed' && count2(calls, 'pr repair') === 1 && r.reasons.includes('the PR did not open: check_x fails at f1:2') && r.reasons.includes('it still did not open after its repair: the step died'))
+
+    // What the repair pushed was read and gated by nothing, whatever passed at the head before it: the PR's body and its
+    // comment say so, and so do the result and the round's record.
+    const UNREAD = "the branch's last push, a repair of what refused the PR, had no review and no gate"
+    ;({ r, calls, prompts } = await run({ findings: true, undecides: true, order: [1, 2, 3], reviewAsks: true, prSeq: ['refused'] }))
+    const rec = JSON.parse(b64(prompts.round))
+    check('stopped past its gate (the owner has not answered), it says what its repair pushed had no review and no gate', r.pr === 9 && r.draft && !r.passed && r.gate.passed && r.gate.head === r.reviewed_head
+      && count2(calls, 'gate') === 1 && r.reasons.length === 2 && /waits on your answer/.test(r.reasons[0]) && r.reasons[1] === UNREAD && rec.reasons[1] === UNREAD && r.measured.held.includes('problem'))
+    check("  the PR's comment says it, calls nothing clean or passed, and says not to merge", commentOf(prompts.round).includes(`- ${UNREAD}`) && /don't merge: something is wrong or unchecked/.test(commentOf(prompts.round)) && !/clean|passed/.test(commentOf(prompts.round)))
+    const SAY = `Say in the body's first line that ${UNREAD}, and nowhere that this head was reviewed, gated or passed.`
+    check("  and the PR step is told to say it in the PR's body", prompts.pr.includes(SAY))
+    let seen
+    ;({ r, calls, prompts, seen } = await run({ ...STOP, prSeq: ['refused'], prCheckSeq: [wrong] }))
+    check('  as is an edit of the PR after it, so the body keeps it', r.pr === 9 && count2(calls, 'pr') === 3 && /PR #9 is open, but it closes #7/.test(prompts.pr) && prompts.pr.includes(SAY))
+    check('  but not the first try, before any repair', !seen.find((x) => x.label === 'pr').prompt.includes(UNREAD))
+    ;({ r, prompts } = await run({ ...STOP, prSeq: ['refused'], repairSeq: ['rerun'] }))
+    check('a repair that pushed nothing (rerun: only the body was wrong) leaves the head as it was: nothing said of it', r.pr === 9 && r.reasons.length === 1 && !prompts.pr.includes('no review and no gate'))
+    ;({ r, prompts } = await run({ ...STOP, prSeq: ['refused'], deaths: { 'pr repair': 1 } }))
+    const DEAD = 'the repair of what refused the PR died, and anything it pushed had no review and no gate'
+    check('one that died may have pushed: said as that, in the reasons and the body', r.reasons[1] === DEAD && prompts.pr.includes(DEAD))
+    ;({ r } = await run({ ...STOP, prSeq: ['refused', 'refused y'] }))
+    check('with no PR after it, the branch still holds the push: the reasons say so', r.reasons.length === 4 && r.reasons[3] === UNREAD)
+    ;({ r, calls, prompts } = await run({ prSeq: ['refused', 'refused y'], gateSeq: [{}], gateAlways: { failed: ['a'] } }))
+    check('a refusal repaired before the round stopped does not use up the one repair after it', r.pr === 9 && count2(calls, 'pr repair') === 2 && count2(calls, 'pr') === 3 && r.reasons[1] === UNREAD
+      && /The last try was refused: check_y fails at f2:3/.test(prompts.pr))
+    const sec = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' }).stdout
+    check("the runbook says it where the owner, the gater and the PR step read: one repair, one more try, and no review or gate of what it pushed",
+      /stopped before its PR step[^\n]*one repair and one more try[^\n]*no review and no gate/.test(sec('Until green')) && /round has already stopped[^\n]*nothing reviews or gates what you push/.test(sec('Repair')) && /first line of the body[^\n]*no review and no gate/.test(sec('PR')))
+  }
 
   // The command steps' JSON is the script's, parsed here: an exit it doesn't expect, or a last line that isn't JSON of
   // the right shape, is a dead step.
