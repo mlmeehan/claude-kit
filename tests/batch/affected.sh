@@ -12,7 +12,7 @@
 #   plugins/<p>/.claude-plugin/*, .claude-plugin/*, README.md,
 #     tests/manifests.sh                                               tests/manifests.sh
 #   the other plugins, tests/hooks.sh                                  tests/hooks.sh
-#   .claude/hooks/*, tests/privacy.sh, .gitleaks.toml                  tests/tooling.sh
+#   .claude/hooks/*, .githooks/*, tests/privacy.sh, .gitleaks.toml     tests/tooling.sh
 # A batch script with no test of its own runs them all, since other tests call it. Finish a round with tests/run.sh.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -45,7 +45,7 @@ for f in "$@"; do
     tests/batch/env.sh | tests/batch/run.sh | plugins/batch/*) add ALL ;;
     tests/batch/*.sh) [[ -f $here/${f##*/} ]] && add "${f##*/}" ;;
     plugins/* | tests/hooks.sh | tests/safe-cleanup.sh) add hooks.sh ;;
-    .claude/hooks/* | tests/privacy.sh | tests/tooling.sh | .gitleaks.toml) add tooling.sh ;;
+    .claude/hooks/* | .githooks/* | tests/privacy.sh | tests/tooling.sh | .gitleaks.toml) add tooling.sh ;;
   esac
 done
 if ((${#picks[@]} == 0)); then echo "affected: no test covers: ${*:-nothing changed}"; exit 0; fi

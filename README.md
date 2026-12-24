@@ -41,6 +41,14 @@ A plugin holds only the folders it uses. See [CLAUDE.md](CLAUDE.md) for adding o
 
 `tests/run.sh` checks the marketplace and every plugin's manifest (`tests/manifests.sh`: `claude plugin validate`, and that the marketplace and this README agree with each plugin), ShellCheck on the scripts, a Python syntax check, a scan for personal data in what git would publish (`tests/privacy.sh`), and the offline tests. CI runs the same on every pull request and every push to `main`.
 
+CI sees a commit only once it is pushed, and this repo is public. So `.githooks/pre-commit` runs the personal-data scan on each commit before it is made. Turn it on once in each clone, from the main checkout:
+
+```
+git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"
+```
+
+It then covers every worktree of that clone. In a Claude Code session, `.claude/hooks/commit-guard.sh` refuses a commit while the hook is off, and one that would skip it.
+
 ## License
 
 [MIT](LICENSE)

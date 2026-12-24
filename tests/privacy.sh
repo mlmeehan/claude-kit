@@ -8,7 +8,7 @@
 #     so this file names nobody;
 #   - secrets, by gitleaks with the repo's .gitleaks.toml, when gitleaks is installed; on GitHub Actions it must be.
 # By default it checks the tracked files (working tree and index), so untracked files are skipped until staged.
-# --staged checks only the index (the commit guard); --untracked adds untracked files that aren't ignored. -C DIR scans
+# --staged checks only the index (.githooks/pre-commit); --untracked adds untracked files that aren't ignored. -C DIR scans
 # the repository at DIR (default: this one), PATHSPECs relative to DIR; with none, all but the docs mirror,
 # docs/claude-code/. Exit 0 clean, 1 hits, 2 usage, not a repo, or no hits but a failed scan.
 set -uo pipefail
