@@ -1509,6 +1509,19 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, calls, prompts } = await run({ prSeq: ['refused', 'refused y'], gateSeq: [{}], gateAlways: { failed: ['a'] } }))
     check('a refusal repaired before the round stopped does not use up the one repair after it', r.pr === 9 && count2(calls, 'pr repair') === 2 && count2(calls, 'pr') === 3 && r.reasons[1] === UNREAD
       && /The last try was refused: check_y fails at f2:3/.test(prompts.pr))
+    // With BATCH_SETTLE_TOPICS on: the PR the round ends with names the setting for what it settled, however many tries it took.
+    const SETTLED = { ...STOP, settles: 'product_direction', decideSays: { settled: [{ id: 'd1', answer: 'the short one', sources: [] }], jev: { d1: routeOf({}) } } }
+    const byIt = (p) => JSON.parse(/\nSettled decisions: (.*)/.exec(p)[1]).find((x) => x.n === 2).settled.map((x) => x.setting).join()
+    const ruling = '[{"number":2,"id":"d1","by":"setting","setting":"BATCH_SETTLE_TOPICS=product_direction"}]'
+    let trace
+    ;({ r, calls, prompts, trace } = await run({ ...SETTLED, prSeq: ['refused'] }))
+    check('with BATCH_SETTLE_TOPICS on, refused then opened: both tries are given what it settled, and nothing is left to tell the PR', r.outcome === 'escalated' && r.pr === 9 && r.draft && count2(calls, 'pr repair') === 1
+      && JSON.stringify(trace.filter((t) => t.startsWith('pr\n')).map(byIt)) === '["BATCH_SETTLE_TOPICS=product_direction","BATCH_SETTLE_TOPICS=product_direction"]'
+      && prompts.pr.includes(SAY) && r.reasons.length === 2 && r.reasons[1] === UNREAD && JSON.stringify(r.measured.rulings) === ruling)
+    ;({ r, calls } = await run({ ...SETTLED, prSeq: ['refused', 'refused y'] }))
+    check('  refused twice: no PR and no third try to tell one, both refusals its reasons, and the record still says what it settled', r.outcome === 'failed' && r.pr === null && count2(calls, 'pr repair') === 1 && count2(calls, 'pr') === 2
+      && r.reasons.length === 4 && !has(r, /DECISIONS/) && r.reasons.includes('the PR did not open: check_x fails at f1:2') && r.reasons.includes('it still did not open after its repair: check_y fails at f2:3') && JSON.stringify(r.measured.rulings) === ruling)
+
     // The gate had not finished: its run goes on in the worktree the repair works in.
     const GOING = { gateSeq: [{ pending: 99 }], prSeq: ['refused'] }, STILL = /^the gate had not finished: its run goes on, logging to /
     ;({ r, calls, prompts } = await run(GOING))
