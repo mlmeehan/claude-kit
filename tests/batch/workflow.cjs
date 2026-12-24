@@ -460,10 +460,10 @@ function fakes(o) {
       return { action: x, why: o.repairWhy || 'because', names: (o.repairNames || [])[gates.repairs++] || o.repairNamesAlways || [] }
     }
     // batch-land --passed: the line it prints, for the PR its command names (o.passedPr: another): a draft, or ready
-    // with o.passedReady (BATCH_PASSED_READY=1). o.passedAs: what it says in the brackets instead.
+    // with o.passedReady (BATCH_PASSED_READY=1). o.passedBrackets: the text it prints there instead.
     if (l === 'passed') {
       if (o.passedFails) return { exit: 1, out: `land: #9 couldn't be turned back into a draft with auto-merge off` }
-      return { exit: 0, out: `land: #${o.passedPr || +/\nbatch-land --passed (\d+)/.exec(prompt)[1]} passed and waits on the owner${o.passedAs !== undefined ? o.passedAs : ` (${o.passedReady ? 'ready, auto-merge off' : 'a draft'}, labeled batch-passed)`}` }
+      return { exit: 0, out: `land: #${o.passedPr || +/\nbatch-land --passed (\d+)/.exec(prompt)[1]} passed and waits on the owner${o.passedBrackets !== undefined ? o.passedBrackets : ` (${o.passedReady ? 'ready, auto-merge off' : 'a draft'}, labeled batch-passed)`}` }
     }
     // batch-land --hold after a land (holdJson): o.holdSays what the hold finds, o.draftFails that it can't hold the PR,
     // o.holdAnswer the step's answer as it is.
@@ -1204,20 +1204,42 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   ;({ r, calls } = await run({ landAlways: 5 }))
   check("batch-land finding the owner's paths (next owner) escalates, passed, with no hold after the label, which would undo its ready", r.outcome === 'escalated' && has(r, /owner's paths: why 5/) && r.passed && !r.draft && !calls.includes('draft') && !calls.includes('landed check'))
   // How batch-land --passed left the PR reaches the verdict, whether a land stopped on the owner's paths or none ran.
+  const reportOf = (p) => JSON.parse(b64(p.round)).report
   for (const [how, passedReady, words] of [['ready', true, 'it is ready, with auto-merge off, so merge it yourself'], ['a draft', false, 'it is a draft, so mark it ready to merge it']]) {
     ;({ r, calls, prompts } = await run({ landAlways: 5, passedReady }))
-    check(`a PR that passed to the owner and was left ${how}: its verdict says so, and nothing holds it after`, r.passed && !calls.includes('draft') && calls.lastIndexOf('passed') > calls.lastIndexOf('land') && commentOf(prompts.round).includes(`passed, and only the owner may merge it: ${words}\n`))
+    check(`a PR that passed to the owner and was left ${how}: its verdict says so, and nothing holds it after`, r.passed && !calls.includes('draft') && calls.lastIndexOf('passed') > calls.lastIndexOf('land') && reportOf(prompts).passed_as === (passedReady ? 'ready' : 'draft') && commentOf(prompts.round).includes(`passed, and only the owner may merge it: ${words}\n`))
     ;({ r, prompts } = await run({ passedReady }, { land: false }))
     check(`  and with land off, a clean one left ${how}`, r.outcome === 'clean' && commentOf(prompts.round).includes(`clean at ${H(1)}: ${words}\n`))
   }
-  for (const [what, passedAs] of [['cut short', ''], ['that says neither', ' (labeled batch-passed)']]) {
-    ;({ r, calls, prompts } = await run({ landAlways: 5, passedAs }))
-    check(`a label line ${what} doesn't say how it left the PR: no word that it passed, so it is held`, !r.passed && r.draft && has(r, /labeled as passed/) && count2(calls, 'draft') === 1 && /don't merge/.test(commentOf(prompts.round)))
+  for (const [what, passedBrackets] of [['cut short', ''], ['that says neither', ' (labeled batch-passed)']]) {
+    ;({ r, calls, prompts } = await run({ landAlways: 5, passedBrackets }))
+    check(`a label line ${what} doesn't say how it left the PR: no word that it passed, so it is held`, !r.passed && r.draft && reportOf(prompts).passed_as === null && has(r, /labeled as passed/) && count2(calls, 'draft') === 1 && /don't merge/.test(commentOf(prompts.round)))
   }
   for (const [why, o] of [['fails', { passedFails: true }], ['dies', { deaths: { passed: 2 } }]]) {
     ;({ r, calls, prompts } = await run({ landAlways: 5, ...o }))
     check(`one whose label step ${why} is held after it, and waits unchecked`, r.outcome === 'escalated' && !r.passed && r.draft && has(r, /labeled as passed/) && count2(calls, 'draft') === 1 && calls.indexOf('draft') > calls.lastIndexOf('passed') && /don't merge: something is wrong or unchecked/.test(commentOf(prompts.round)))
   }
+  // With no land the label step may have marked the PR ready before it failed or died, so the hold runs after it too.
+  const unlabeled = "the PR passed, but couldn't be labeled as passed: look at it before merging"
+  for (const [why, o] of [['fails', { passedFails: true }], ['dies', { deaths: { passed: 2 } }], ['answers for another PR', { passedPr: 12 }]]) {
+    ;({ r, calls, prompts } = await run(o, { land: false }))
+    check(`with land off, one whose label step ${why} is held after it, once, at the reviewed head, and waits unchecked`, r.outcome === 'escalated' && !r.passed && r.draft && JSON.stringify(r.reasons) === JSON.stringify([unlabeled])
+      && count2(calls, 'draft') === 1 && calls.indexOf('draft') > calls.lastIndexOf('passed') && prompts.draft.includes(`\nbatch-land --hold 9 ${H(1)}\n`) && /don't merge: something is wrong or unchecked/.test(commentOf(prompts.round)))
+  }
+  ;({ r, prompts } = await run({ passedFails: true, holdSays: 'MERGED' }, { land: false }))
+  check('  a merge that hold finds counts as one, and no Land step is said to have spoken', r.outcome === 'merged' && r.reasons.length === 0 && r.cleanup === `the PR merged, but no Land step ran; before it merged: ${unlabeled}` && commentOf(prompts.round).includes(`merged, clean at ${H(1)}\n`))
+  ;({ r, prompts } = await run({ passedFails: true, holdSays: 'MERGED other' }, { land: false }))
+  check('  one at another head too, never clean', r.outcome === 'merged' && r.merged_unreviewed === OTHER && r.cleanup === `it merged at ${OTHER}, not the reviewed ${H(1)}, and no Land step ran: review what merged; before it merged: ${unlabeled}` && !/clean/.test(commentOf(prompts.round)))
+  ;({ r } = await run({ passedFails: true, holdSays: 'MERGED' }, { base: '7-batch-2026-12-05-0' }))
+  check('  what waited on the owner is said as it was before the merge, no reason to wait now', r.outcome === 'merged' && r.reasons.length === 0 && r.cleanup.startsWith(`the PR merged, but no Land step ran; before it merged: ${unlabeled}; stacked on 7-batch-2026-12-05-0, which isn't in origin/main: `))
+  ;({ r, calls } = await run({ passedFails: true, holdSays: 'CLOSED' }, { land: false }))
+  check('  one it finds closed adds nothing', r.outcome === 'escalated' && count2(calls, 'draft') === 1 && JSON.stringify(r.reasons) === JSON.stringify([unlabeled]))
+  for (const [why, o] of [["finds open and can't hold", { draftFails: true }], ["can't read", { draftFails: 'unread' }], ['dies on, twice', { deaths: { draft: 2 } }]]) {
+    ;({ r, calls } = await run({ passedFails: true, ...o }, { land: false }))
+    check(`  one it ${why} says don't merge it, after the label's reason, and nothing of a land`, r.outcome === 'escalated' && r.draft && count2(calls, 'draft') === 2 && JSON.stringify(r.reasons) === JSON.stringify([unlabeled, "the PR couldn't be turned back into a draft with auto-merge off: don't merge it"]))
+  }
+  ;({ r, calls } = await run({ ownerCheck: { exit: 1, out: 'land: no' } }, { land: false }))
+  check("with land off and the owner check failed, --passed is never tried, so nothing holds it", r.outcome === 'escalated' && !calls.includes('passed') && !calls.includes('draft'))
   {
     const off = []
     for (const [cause, [, next]] of Object.entries(LANDS)) {

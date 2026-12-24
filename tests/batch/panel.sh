@@ -193,21 +193,21 @@ rnd escalated "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\
 check "an escalated draft: don't merge" verdict_is "don't merge: something is wrong or unchecked"
 rnd escalated "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
 check "an escalated round that passed: only the owner merges it" verdict_is "passed, and only the owner may merge it"
-# A PR that passed: the verdict says whether it is ready or a draft (ready, from batch-land --passed). A report that
-# doesn't say, or says it as anything but true or false, gets words that hold either way.
+# A PR that passed: the verdict says whether it is ready or a draft (passed_as, from batch-land --passed). A report that
+# doesn't say, or says anything but ready or draft, gets words that hold either way.
 for o in clean escalated; do
     said="clean at $H"; [[ $o == clean ]] || said="passed, and only the owner may merge it"
-    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false, \"ready\": true}"
+    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false, \"passed_as\": \"ready\"}"
     check "$o, its PR ready: the owner merges it, with nothing to mark" verdict_is "$said: it is ready, with auto-merge off, so merge it yourself"
-    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false, \"ready\": false}"
+    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false, \"passed_as\": \"draft\"}"
     check "$o, its PR a draft: the owner marks it ready" verdict_is "$said: it is a draft, so mark it ready to merge it"
-    for x in '' ', "ready": null' ', "ready": "yes"'; do
+    for x in '' ', "passed_as": null' ', "passed_as": "yes"' ', "passed_as": true' ', "passed_as": ["ready"]'; do
         rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false$x}"
         check "$o, its report not saying which (${x:-no field}): neither is claimed" verdict_is "$said: if it is still a draft, mark it ready to merge it"
     done
-    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": true, \"ready\": true}"
+    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": true, \"passed_as\": \"ready\"}"
     check "$o, ready but stopped with reasons: don't merge" verdict_is "don't merge: something is wrong or unchecked"
-    rnd $o "{\"reviewed_head\": \"abc\", \"merged_unreviewed\": null, \"draft\": false, \"ready\": true}"
+    rnd $o "{\"reviewed_head\": \"abc\", \"merged_unreviewed\": null, \"draft\": false, \"passed_as\": \"ready\"}"
     check "$o, ready at no reviewed sha: don't merge" verdict_is "don't merge: something is wrong or unchecked"
 done
 rnd failed "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"

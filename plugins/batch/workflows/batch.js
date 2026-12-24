@@ -62,9 +62,9 @@ const NAMED = Array.isArray(A.issues) && A.issues.length > 0
 const GIVEN = NAMED ? `--named ${A.issues.join(' ')}` : A.milestone ? `--milestone ${A.milestone}` : ''
 // Each judging step's agent reads its section of the plugin's runbook first; a command step reads none (command()).
 const RB = "your section of the batch runbook (run batch-runbook '<section>', with the section named below)"
-// The owner's paths (BATCH_OWNER_PATHS: a batch touching one passes, stays a draft and waits on the owner) are
-// batch-land's alone to match, against the PR's files on GitHub: batch-land --owner before the PR passes without a
-// land, and batch-land itself, first of all it checks, when it lands.
+// The owner's paths (BATCH_OWNER_PATHS: a batch touching one passes and waits on the owner, a draft, or ready with
+// BATCH_PASSED_READY=1) are batch-land's alone to match, against the PR's files on GitHub: batch-land --owner before the
+// PR passes without a land, and batch-land itself, first of all it checks, when it lands.
 const MAX_FINDINGS = 20 // per lens and round; a lens at it reads the branch again next round
 const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait)
 const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
@@ -1302,13 +1302,14 @@ const waits = () => [...reasons, ...yours]
 // as passed (batch-land --passed); the owner marks it ready to merge it. With BATCH_PASSED_READY=1 batch-land marks it
 // ready itself, auto-merge off, for a project whose owner merges ready PRs.
 // passedAs: how it left the PR, 'ready' or 'draft', for the verdict; null when it didn't pass, or no word came of it.
-let passed = false, passedAs = null, landTried = false
+// passedTried: batch-land --passed was asked, whatever came of it.
+let passedAs = null, passedTried = false, landTried = false
 const markPassed = async () => {
+  passedTried = true
   const r = await command('passed', 'Ship', `batch-land --passed ${ship.pr}`,
     { note: 'It lands and merges nothing: it labels the PR as waiting on the owner, with auto-merge off.' })
   passedAs = r ? passedWord(r.out, ship.pr) : null
-  passed = !!passedAs
-  if (!passed) reasons.push("the PR passed, but couldn't be labeled as passed: look at it before merging")
+  if (!passedAs) reasons.push("the PR passed, but couldn't be labeled as passed: look at it before merging")
 }
 // ownerCheck: the PR's files on GitHub against the owner's paths, by batch-land --owner, before it passes without a land.
 // One it can't check, or whose answer isn't whole (ownerWord), waits on the owner as unchecked.
@@ -1343,14 +1344,15 @@ const hold = async () => {
 // afterHold: what the hold h found, GitHub's word on the PR read once the hold has run, so a merge in between isn't
 // missed: a merge counts as one, and one at a head that isn't the reviewed one is said loudly (cleanup). Otherwise a
 // PR it couldn't hold goes in reasons, and, when why, why: it did not land, or, with no word on its state, it is
-// unknown, never "it did not land".
+// unknown, never "it did not land". how: what the Land step said, where one ran.
 const afterHold = (h, how, why) => {
   const m = h && h.state === 'MERGED' ? h : null
   if (m) {
     landed = true
     if (!same(m.head, reviewedHead)) unreviewed = m.head
-    cleanup = unreviewed ? `it merged at ${unreviewed}, not the reviewed ${reviewedHead}, and the Land step said ${how}: review what merged`
-      : `the PR merged, but the Land step said ${how}`
+    const step = landTried ? `the Land step said ${how}` : 'no Land step ran'
+    cleanup = unreviewed ? `it merged at ${unreviewed}, not the reviewed ${reviewedHead}, and ${step}: review what merged`
+      : `the PR merged, but ${step}`
     if (m.base && m.base !== 'main') cleanup += `; it merged into ${m.base}, not main`
     return
   }
@@ -1450,14 +1452,17 @@ if (!ship && !prFailed) {
 // A round that stopped with its PR open still says there what the setting settled since.
 if (ship && !landed && !prUntold && await tellPr()) reasons.push(prUntold)
 // batch-land holds what it doesn't merge; the hold runs again after every land that didn't merge, whatever it said,
-// pinned to the reviewed head. One it couldn't hold, or that it found merged, goes by what it read: a merge after all
-// takes the place of the land's reasons. Not after a PR that passed: batch-land --passed held it itself, and read that
-// back, before it labeled it, and a hold now would undo the ready of BATCH_PASSED_READY=1.
-if (ship && landTried && !landed && !holdDone && !passed) {
+// pinned to the reviewed head. With no land it runs only after a batch-land --passed that gave no word that the PR
+// passed: with BATCH_PASSED_READY=1 it may have marked the PR ready before it failed or died. One it couldn't hold, or
+// that it found merged, goes by what it read: a merge after all takes the place of the land's reasons, or, with no
+// land, of all the round waited on. Not after a PR that passed: batch-land --passed held it itself, and read that back,
+// before it labeled it, and a hold now would undo the ready of BATCH_PASSED_READY=1.
+if (ship && (landTried || passedTried) && !landed && !holdDone && !passedAs) {
   const h = await hold()
   if (!h || h.state === 'MERGED' || (!h.held && h.state !== 'CLOSED')) {
     const said = reasons.splice(landAt)
     afterHold(h, how, false)
+    if (landed && !landTried) said.push(...yours.splice(0))
     if (!landed) reasons.splice(landAt, 0, ...said)
     else if (said.length) cleanup += `; before it merged: ${said.join('; ')}`
   }
@@ -1483,7 +1488,7 @@ if (landed) {
 }
 
 return finish({
-  ...common, outcome, reasons: waits(), draft: !!ship && !landed && reasons.length > 0, passed, cleanup, pr: ship ? ship.pr : null, url: ship ? ship.url : null, reviewed_head: reviewedHead,
+  ...common, outcome, reasons: waits(), draft: !!ship && !landed && reasons.length > 0, passed: !!passedAs, cleanup, pr: ship ? ship.pr : null, url: ship ? ship.url : null, reviewed_head: reviewedHead,
   merged_unreviewed: unreviewed || null,
   branch: setup.branch, lead, merged, stuck, queue_empty: sel.queue_empty,
   review: { ...totals, jev_dropped: jevDropped.length, disputed: disputed.length },
@@ -1491,7 +1496,7 @@ return finish({
   open_findings: sent(stillOpen),
   report: ship ? {
     reviewed_head: reviewedHead || null, merged_unreviewed: unreviewed || null, draft: !!ship && !landed && reasons.length > 0,
-    ready: passed ? passedAs === 'ready' : null,
+    passed_as: passedAs,
     open: sent(stillOpen), jev_dropped: sent(jevDropped), disputed: sent(disputed),
     more: { open: Math.max(0, stillOpen.length - FINDINGS_SENT), jev_dropped: Math.max(0, jevDropped.length - FINDINGS_SENT), disputed: Math.max(0, disputed.length - FINDINGS_SENT) },
   } : null,
