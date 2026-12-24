@@ -63,6 +63,8 @@ const question=(n,q)=>{
   body.append(el('p',{textContent:(q.kind==='task'?'To do: ':'')+q.question}),...opts,box,el('div',{className:'row'},send),...(q.why?[el('p',{className:'mu',textContent:q.why,style:'margin:8px 0 0;font-size:14px'})]:[]))
   cards.set(key,body);return body
 }
+// What an open batch PR's card says. One that passed is a draft, or ready with BATCH_PASSED_READY=1.
+const prSays=(p)=>p.passed?`Passed everything, and waits on you: ${p.isDraft?'mark it ready on GitHub to merge it':'it is ready, so merge it on GitHub'}.`:p.isDraft?'A draft: either still being worked on, or it stopped short. Don’t merge it.':'Ready: the repository merges it once CI passes.'
 // A settled decision's row, kept likewise while its note is written.
 const decisions=new Map()
 const decision=(d)=>{
@@ -100,7 +102,7 @@ const draw=()=>{
     return issueCards.get(key)
   })
   place($('qs'),want)
-  $('prs').replaceChildren(...S.prs.map((p)=>el('div',{className:'card'},el('h3',{},web(p.url,'PR #'+p.number),' ',p.title),el('p',{className:'mu',style:'margin:0',textContent:p.passed?'Passed everything, and waits on you: mark it ready on GitHub to merge it.':p.isDraft?'A draft: either still being worked on, or it stopped short. Don’t merge it.':'Ready: the repository merges it once CI passes.'}))))
+  $('prs').replaceChildren(...S.prs.map((p)=>el('div',{className:'card'},el('h3',{},web(p.url,'PR #'+p.number),' ',p.title),el('p',{className:'mu',style:'margin:0',textContent:prSays(p)}))))
   $('none').hidden=!!(asks.length||S.prs.length)
   $('steps').replaceChildren(S.steps.length?el('div',{className:'card'},el('table',{},...S.steps.map((x)=>el('tr',{},el('td',{},x.issue?link(x.issue):x.batch),el('td',{textContent:`${x.phase}: ${x.label.replaceAll('_',' ').replace(/ ?#\d+/,'')}`}),el('td',{className:'mu',textContent:x.line.replace(/^● /,'')}))))):el('p',{className:'mu',textContent:'No step is running.'}))
   // Issues

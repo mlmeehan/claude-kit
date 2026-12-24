@@ -266,8 +266,12 @@ const holdWord = (v, pr, sha, exit) => {
 // passed on only the last of seven paths, and the owner was told of one.
 const ownerWord = (v, pr, exit) =>
   (v && v.pr === pr && v.count >= 0 && v.paths.length === Math.min(v.count, OWNED_SHOWN) && exit === (v.count ? 5 : 0) ? v : null)
-// passedWord: whether batch-land --passed's last line says PR pr passed.
-const passedWord = (out, pr) => { const m = /^(?:land: )?#(\d+) passed and waits on the owner/.exec(String(out || '').trim().split('\n').pop()); return !!m && Number(m[1]) === pr }
+// passedWord: how batch-land --passed's last line says it left PR pr, which passed: 'ready' or 'draft'. A line about
+// another PR, or one that says neither, is no answer (null).
+const passedWord = (out, pr) => {
+  const m = /^(?:land: )?#(\d+) passed and waits on the owner \((ready, auto-merge off|a draft), labeled /.exec(String(out || '').trim().split('\n').pop())
+  return m && Number(m[1]) === pr ? (m[2] === 'a draft' ? 'draft' : 'ready') : null
+}
 
 // --- small concurrency helpers (plain JS: no agents) -------------------------
 let slots = PAR
@@ -1297,11 +1301,13 @@ const waits = () => [...reasons, ...yours]
 // BATCH_LAND=ready), so only batch-land does that. One that passed but waits on the owner stays a draft too, labeled
 // as passed (batch-land --passed); the owner marks it ready to merge it. With BATCH_PASSED_READY=1 batch-land marks it
 // ready itself, auto-merge off, for a project whose owner merges ready PRs.
-let passed = false, landTried = false
+// passedAs: how it left the PR, 'ready' or 'draft', for the verdict; null when it didn't pass, or no word came of it.
+let passed = false, passedAs = null, landTried = false
 const markPassed = async () => {
   const r = await command('passed', 'Ship', `batch-land --passed ${ship.pr}`,
     { note: 'It lands and merges nothing: it labels the PR as waiting on the owner, with auto-merge off.' })
-  passed = !!r && passedWord(r.out, ship.pr)
+  passedAs = r ? passedWord(r.out, ship.pr) : null
+  passed = !!passedAs
   if (!passed) reasons.push("the PR passed, but couldn't be labeled as passed: look at it before merging")
 }
 // ownerCheck: the PR's files on GitHub against the owner's paths, by batch-land --owner, before it passes without a land.
@@ -1445,8 +1451,9 @@ if (!ship && !prFailed) {
 if (ship && !landed && !prUntold && await tellPr()) reasons.push(prUntold)
 // batch-land holds what it doesn't merge; the hold runs again after every land that didn't merge, whatever it said,
 // pinned to the reviewed head. One it couldn't hold, or that it found merged, goes by what it read: a merge after all
-// takes the place of the land's reasons.
-if (ship && landTried && !landed && !holdDone) {
+// takes the place of the land's reasons. Not after a PR that passed: batch-land --passed held it itself, and read that
+// back, before it labeled it, and a hold now would undo the ready of BATCH_PASSED_READY=1.
+if (ship && landTried && !landed && !holdDone && !passed) {
   const h = await hold()
   if (!h || h.state === 'MERGED' || (!h.held && h.state !== 'CLOSED')) {
     const said = reasons.splice(landAt)
@@ -1484,6 +1491,7 @@ return finish({
   open_findings: sent(stillOpen),
   report: ship ? {
     reviewed_head: reviewedHead || null, merged_unreviewed: unreviewed || null, draft: !!ship && !landed && reasons.length > 0,
+    ready: passed ? passedAs === 'ready' : null,
     open: sent(stillOpen), jev_dropped: sent(jevDropped), disputed: sent(disputed),
     more: { open: Math.max(0, stillOpen.length - FINDINGS_SENT), jev_dropped: Math.max(0, jevDropped.length - FINDINGS_SENT), disputed: Math.max(0, disputed.length - FINDINGS_SENT) },
   } : null,

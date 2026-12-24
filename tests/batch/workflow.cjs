@@ -459,10 +459,11 @@ function fakes(o) {
       if (x === 'fixed') push('repair')
       return { action: x, why: o.repairWhy || 'because', names: (o.repairNames || [])[gates.repairs++] || o.repairNamesAlways || [] }
     }
-    // batch-land --passed: the line it prints, for the PR its command names (o.passedPr: another).
+    // batch-land --passed: the line it prints, for the PR its command names (o.passedPr: another): a draft, or ready
+    // with o.passedReady (BATCH_PASSED_READY=1). o.passedAs: what it says in the brackets instead.
     if (l === 'passed') {
       if (o.passedFails) return { exit: 1, out: `land: #9 couldn't be turned back into a draft with auto-merge off` }
-      return { exit: 0, out: `land: #${o.passedPr || +/\nbatch-land --passed (\d+)/.exec(prompt)[1]} passed and waits on the owner (a draft, labeled batch-passed)` }
+      return { exit: 0, out: `land: #${o.passedPr || +/\nbatch-land --passed (\d+)/.exec(prompt)[1]} passed and waits on the owner${o.passedAs !== undefined ? o.passedAs : ` (${o.passedReady ? 'ready, auto-merge off' : 'a draft'}, labeled batch-passed)`}` }
     }
     // batch-land --hold after a land (holdJson): o.holdSays what the hold finds, o.draftFails that it can't hold the PR,
     // o.holdAnswer the step's answer as it is.
@@ -525,7 +526,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   let { r, calls, prompts, seen, logs } = await run({}, { land: false })
   check('a clean batch is clean, waiting on the owner', r.outcome === 'clean' && r.reasons.length === 0)
   check('with land off, nothing lands', !calls.includes('land'))
-  check('the verdict is commented on the PR by the round step, no agent', !calls.includes('report') && commentOf(prompts.round).includes(`clean at ${H(1)}: mark it ready to merge it`) && r.commented)
+  check('the verdict is commented on the PR by the round step, no agent', !calls.includes('report') && commentOf(prompts.round).includes(`clean at ${H(1)}: it is a draft, so mark it ready to merge it`) && r.commented)
   check('an unready issue waits on the owner', r.dropped.some((d) => d.number === 4 && d.kind === 'owner-answer' && /answer/.test(d.why)))
   check("the result carries what the round's record needs from the script", r.measured.max === 10 && r.measured.parallel === 2 && r.measured.land === false
     && JSON.stringify(r.measured.built.map((b) => b.number)) === '[1,2,3]' && r.measured.built[2].after.includes(1) && r.measured.built.every((b) => Array.isArray(b.blocked_by)) && !('chosen' in r.measured))
@@ -1201,7 +1202,32 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   ;({ r, calls } = await run({ ownerFiles: ['tools/land'] }, { land: true }))
   check("the owner's paths (guardrails included) escalate, passed, as batch-land says", r.outcome === 'escalated' && has(r, /owner's paths/) && !r.draft && r.passed && calls.includes('passed') && calls.includes('land'))
   ;({ r, calls } = await run({ landAlways: 5 }))
-  check("batch-land finding the owner's paths (next owner) escalates, passed, and is held again", r.outcome === 'escalated' && has(r, /owner's paths: why 5/) && r.passed && !r.draft && count2(calls, 'draft') === 1 && !calls.includes('landed check'))
+  check("batch-land finding the owner's paths (next owner) escalates, passed, with no hold after the label, which would undo its ready", r.outcome === 'escalated' && has(r, /owner's paths: why 5/) && r.passed && !r.draft && !calls.includes('draft') && !calls.includes('landed check'))
+  // How batch-land --passed left the PR reaches the verdict, whether a land stopped on the owner's paths or none ran.
+  for (const [how, passedReady, words] of [['ready', true, 'it is ready, with auto-merge off, so merge it yourself'], ['a draft', false, 'it is a draft, so mark it ready to merge it']]) {
+    ;({ r, calls, prompts } = await run({ landAlways: 5, passedReady }))
+    check(`a PR that passed to the owner and was left ${how}: its verdict says so, and nothing holds it after`, r.passed && !calls.includes('draft') && calls.lastIndexOf('passed') > calls.lastIndexOf('land') && commentOf(prompts.round).includes(`passed, and only the owner may merge it: ${words}\n`))
+    ;({ r, prompts } = await run({ passedReady }, { land: false }))
+    check(`  and with land off, a clean one left ${how}`, r.outcome === 'clean' && commentOf(prompts.round).includes(`clean at ${H(1)}: ${words}\n`))
+  }
+  for (const [what, passedAs] of [['cut short', ''], ['that says neither', ' (labeled batch-passed)']]) {
+    ;({ r, calls, prompts } = await run({ landAlways: 5, passedAs }))
+    check(`a label line ${what} doesn't say how it left the PR: no word that it passed, so it is held`, !r.passed && r.draft && has(r, /labeled as passed/) && count2(calls, 'draft') === 1 && /don't merge/.test(commentOf(prompts.round)))
+  }
+  for (const [why, o] of [['fails', { passedFails: true }], ['dies', { deaths: { passed: 2 } }]]) {
+    ;({ r, calls, prompts } = await run({ landAlways: 5, ...o }))
+    check(`one whose label step ${why} is held after it, and waits unchecked`, r.outcome === 'escalated' && !r.passed && r.draft && has(r, /labeled as passed/) && count2(calls, 'draft') === 1 && calls.indexOf('draft') > calls.lastIndexOf('passed') && /don't merge: something is wrong or unchecked/.test(commentOf(prompts.round)))
+  }
+  {
+    const off = []
+    for (const [cause, [, next]] of Object.entries(LANDS)) {
+      if (next === 'done') continue
+      ;({ r, calls } = await run({ landAlways: cause }))
+      const want = next === 'owner' ? 0 : 1
+      if (count2(calls, 'draft') !== want || r.outcome !== 'escalated') off.push(`${cause}: ${count2(calls, 'draft')} holds, ${r.outcome}`)
+    }
+    check(`every land that didn't merge is held once after it, but one that passed to the owner (${off.join(', ') || 'ok'})`, !off.length)
+  }
   ;({ r, calls } = await run({ ciSeq: ['fail'] }))
   check('failed CI is repaired, reviewed, gated and run again', r.outcome === 'merged' && calls.includes('ci repair') && calls.includes('slices r2') && calls.filter((c) => c === 'gate').length === 2 && calls.filter((c) => c === 'pr').length === 1)
   ;({ r, calls } = await run({ ciSeq: ['fail'], repairSeq: ['rerun'] }))
@@ -2019,8 +2045,11 @@ exit 0
         hoff.push(`${state}${at.length ? '' : ' (no sha)'}: exit ${exit}, ${JSON.stringify(w)} from ${JSON.stringify(out)}`)
       }
     }
-    const pd = landRun(['--passed', '9'], {})
-    check(`real batch-land --hold and --passed lines read as holdWord and passedWord take them, for that PR only (${hoff.join(' | ') || 'ok'})`, !hoff.length && pd.exit === 0 && W.passedWord(pd.out, 9) && !W.passedWord(pd.out, 12))
+    for (const [setting, want] of [['0', 'draft'], ['1', 'ready']]) {
+      const { exit, out } = landRun(['--passed', '9'], { env: { BATCH_PASSED_READY: setting } })
+      if (exit !== 0 || W.passedWord(out, 9) !== want || W.passedWord(out, 12)) hoff.push(`BATCH_PASSED_READY=${setting}: exit ${exit}, ${JSON.stringify(W.passedWord(out, 9))} from ${JSON.stringify(out)}`)
+    }
+    check(`real batch-land --hold and --passed lines read as holdWord and passedWord take them, for that PR only, a passed one ready or a draft as the setting has it (${hoff.join(' | ') || 'ok'})`, !hoff.length)
     fs.rmSync(dir, { recursive: true, force: true })
   }
 
