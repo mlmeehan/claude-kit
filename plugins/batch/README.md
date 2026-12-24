@@ -2,7 +2,7 @@
 
 A Claude Code workflow that works through a set of GitHub issues in rounds. Each round:
 
-1. triages up to 10 issues, putting the questions only the owner can answer on a local panel;
+1. triages issues until it has 10 to build, 24 at most, putting the questions only the owner can answer on a local panel;
 2. builds each issue test-first in its own worktree, blockers first, and merges it into an integration branch;
 3. once every issue has merged, reviews the whole branch through two lenses (spec and standards), each reading all of it, verifies each finding, and fixes what holds;
 4. runs the project's gate, opens one draft PR, and fixes CI until it is green;

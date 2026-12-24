@@ -74,9 +74,10 @@ const ANSWER_TRIES = 12 // waits of up to 480 s each (batch-panel answered --wai
 // Raised by one in a copy of a run's script, to resume a round that ended before the owner answered (the runbook,
 // Stopping and resuming): the reads of the panel run again, and all before them replays.
 const ANSWERS_AGAIN = 0
-// Waves of triage a round takes at most (each max + 2 issues): when questions and blockers keep a round from filling,
-// the rest of the order waits for a later round, which triages it then, rather than one round triaging the whole scope.
-const TRIAGE_WAVES = 2
+// Waves of triage a round takes at most, of max + 2 issues at most: when questions and blockers keep a round from
+// filling, the rest of the order waits for a later round, which triages it then. Without a cap, one round triaged 114
+// issues to build 3.
+const TRIAGE_WAVES = 2, WAVE = MAX + 2
 
 // Every step's prompt opens with a [batch-step ...] tag, which the plugin's hooks/batch-step.sh reads to place the
 // step's card on the panel and the telemetry board (the runbook's Board). Each step runs as one of the plugin's role
@@ -489,10 +490,11 @@ const finish = async ({ report = null, ...result }) => {
   return { ...result, ...(noted.length ? { builder_notes: noted } : {}), measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${noted.length ? 'Tell the owner what the builders noted (builder_notes). ' : ''}${later}${then}` }
 }
 
+// The queue is read as far down as the triage waves reach (batch-scope gives --max + 2).
 const sel = GIVEN
   ? await command('scope', 'Select', `batch-scope ${GIVEN}${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max 98`,
     { json: SCOPE, model: 'sonnet', retry: false })
-  : await command('select', 'Select', `batch-scope --queue${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max ${MAX}`,
+  : await command('select', 'Select', `batch-scope --queue${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max ${TRIAGE_WAVES * WAVE - 2}`,
     { json: SCOPE, model: 'sonnet', retry: false })
 if (!sel) return finish({ batch: A.batch, outcome: 'failed', step: GIVEN ? 'scope' : 'select', reasons: [died(GIVEN ? 'scope' : 'select')] })
 if (!sel.order.length) return finish({ batch: A.batch, outcome: 'nothing', queue_empty: sel.queue_empty, skipped: sel.skipped, parents: sel.parents })
@@ -656,19 +658,19 @@ const admitMore = (p) => {
 }
 const choose = () => { const p = freshPick(); const { dropped } = admitMore(p); return { p, chosen: p.chosen, dropped } }
 
-// Triage goes on down the order, a round's worth at a time, until the round is at least half full: questions and
-// overlaps can empty a first helping. At most TRIAGE_WAVES waves: what is left untriaged is still in the run's scope,
-// and a later round (batch-next) triages it then.
+// Triage goes on down the order until the round is full: questions and blockers can empty a first wave. A later wave
+// takes twice what is missing, since some of its own will wait too, and never more than the first. At most TRIAGE_WAVES
+// waves: what is left untriaged is still in the run's scope, and a later round (batch-next) triages it then.
 let picked = { p: freshPick(), chosen: [], dropped: [] }
 let at = 0
-for (let waves = 0; at < sel.order.length && picked.chosen.length < Math.ceil(MAX / 2) && waves < TRIAGE_WAVES; waves++) {
-  const wave = sel.order.slice(at, at + MAX + 2)
+for (let waves = 0; at < sel.order.length && picked.chosen.length < MAX && waves < TRIAGE_WAVES; waves++) {
+  const wave = sel.order.slice(at, at + (waves ? Math.min(WAVE, 2 * (MAX - picked.chosen.length)) : WAVE))
   at += wave.length
   const got = await parallel(wave.map((c) => () => triageOne(c)))
   issues.push(...got.map((s, i) => s || { c: wave[i], t: null, d: null, open: [], split: false }))
   picked = choose()
 }
-if (at < sel.order.length && picked.chosen.length < Math.ceil(MAX / 2)) log(`triage stopped after ${TRIAGE_WAVES} waves with the round under half full: ${sel.order.length - at} in the order left untriaged, for a later round to go on from`)
+if (at < sel.order.length && picked.chosen.length < MAX) log(`triage stopped after ${TRIAGE_WAVES} waves with ${picked.chosen.length} of ${MAX} places filled: ${sel.order.length - at} in the order left untriaged, for a later round to go on from`)
 const pick = picked.p
 const chosen = pick.chosen // grows as answered issues join (lateJoin); what is in it stays
 measured.chosen = chosen
