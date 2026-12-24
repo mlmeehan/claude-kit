@@ -25,9 +25,11 @@ run's progress and takes the owner's answers.
   batch-panel round --b64 B64 --sum SUM  records how a round ended: {batch, outcome, pr, url, merged, reasons,
                                            stuck: [{number, why, branch}], report}; an issue stuck a second time
                                            becomes a question (the same batch recorded again counts nothing twice).
-                                           With a PR and report ({reviewed_head, merged_unreviewed, draft,
-                                           open, jev_dropped, disputed: [{file, line, finding}], more: {open,
-                                           jev_dropped, disputed}}), it then comments the batch's verdict on the PR, or updates
+                                           With a PR and report ({reviewed_head, merged_unreviewed, draft
+                                           (stopped with reasons), passed_as (how a PR that passed was left:
+                                           "ready" or "draft"; null when it didn't pass), open, jev_dropped,
+                                           disputed: [{file, line, finding}], more: {open, jev_dropped,
+                                           disputed}}), it then comments the batch's verdict on the PR, or updates
                                            the comment it made before, found by its first line, <!-- batch-report
                                            <batch> -->. The verdict is worked out here: "clean" only for a merged or
                                            clean round at a reviewed full sha whose merged_unreviewed is null. Every
@@ -650,10 +652,13 @@ def verdict(r):
         mu = rep.get("merged_unreviewed")
         where = mu if isinstance(mu, str) and SHA.match(mu) else "a head that wasn't reviewed"
         return f"merged, but at {where}, not the reviewed {at or 'head'}: review what merged"
-    if out == "clean" and reviewed and rep.get("draft") is False:
-        return f"clean at {at}: mark it ready to merge it"
-    if out == "escalated" and rep.get("draft") is False and reviewed:
-        return "passed, and only the owner may merge it: mark it ready to merge it"
+    if out in ("clean", "escalated") and reviewed and rep.get("draft") is False:
+        opening = f"clean at {at}" if out == "clean" else "passed, and only the owner may merge it"
+        # passed_as: how batch-land --passed left the PR. Anything but ready or draft claims neither.
+        left = rep.get("passed_as")
+        return opening + (": it is ready, with auto-merge off, so merge it yourself" if left == "ready"
+                          else ": it is a draft, so mark it ready to merge it" if left == "draft"
+                          else ": if it is still a draft, mark it ready to merge it")
     return "don't merge: something is wrong or unchecked"
 
 

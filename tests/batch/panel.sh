@@ -185,7 +185,7 @@ check "one that doesn't say whether it was reviewed: never clean" unclean
 rnd merged '{"reviewed_head": "abc", "merged_unreviewed": null, "draft": false}'
 check "one whose reviewed head is no sha: never clean" unclean
 rnd clean "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
-check "a clean round says mark it ready" verdict_is "clean at $H: mark it ready to merge it"
+check "a clean round is clean at its reviewed head" verdict_is "clean at $H: "
 rnd clean "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null}"
 check "a clean round that doesn't say it isn't a draft: don't merge" verdict_is "don't merge"
 check "  never clean" unclean
@@ -193,6 +193,23 @@ rnd escalated "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\
 check "an escalated draft: don't merge" verdict_is "don't merge: something is wrong or unchecked"
 rnd escalated "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
 check "an escalated round that passed: only the owner merges it" verdict_is "passed, and only the owner may merge it"
+# A PR that passed: the verdict says whether it is ready or a draft (passed_as, from batch-land --passed). A report that
+# doesn't say, or says anything but ready or draft, gets words that hold either way.
+for o in clean escalated; do
+    said="clean at $H"; [[ $o == clean ]] || said="passed, and only the owner may merge it"
+    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false, \"passed_as\": \"ready\"}"
+    check "$o, its PR ready: the owner merges it, with nothing to mark" verdict_is "$said: it is ready, with auto-merge off, so merge it yourself"
+    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false, \"passed_as\": \"draft\"}"
+    check "$o, its PR a draft: the owner marks it ready" verdict_is "$said: it is a draft, so mark it ready to merge it"
+    for x in '' ', "passed_as": null' ', "passed_as": "yes"' ', "passed_as": true' ', "passed_as": ["ready"]'; do
+        rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false$x}"
+        check "$o, its report not saying which (${x:-no field}): neither is claimed" verdict_is "$said: if it is still a draft, mark it ready to merge it"
+    done
+    rnd $o "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": true, \"passed_as\": \"ready\"}"
+    check "$o, ready but stopped with reasons: don't merge" verdict_is "don't merge: something is wrong or unchecked"
+    rnd $o "{\"reviewed_head\": \"abc\", \"merged_unreviewed\": null, \"draft\": false, \"passed_as\": \"ready\"}"
+    check "$o, ready at no reviewed sha: don't merge" verdict_is "don't merge: something is wrong or unchecked"
+done
 rnd failed "{\"reviewed_head\": \"$H\", \"merged_unreviewed\": null, \"draft\": false}"
 check "any other outcome: don't merge" verdict_is "don't merge"
 # Issue text, made inert: no mention, issue link, closed marker, code span, list break or table.
@@ -422,6 +439,16 @@ console.log(decision({ batch: "B1", issue: 5, id: "D1", question: "Which?", answ
 check "  the page gives it as the reason" grep -qF 'Settled because of the setting BATCH_SETTLE_TOPICS=product_direction.' <(row '"BATCH_SETTLE_TOPICS=product_direction"')
 check "  and says nothing of it for the others" test "$(row null)" = "#5   Which? This B1 · a doc"
 rm -r "$hist"
+
+# prs JSON: what the page's own script says of a PR on its card.
+prs() { node -e '
+const page = require("fs").readFileSync(process.argv[1], "utf8")
+const src = (/^const prSays=.*$/m.exec(page) || ["const prSays=()=>\"(no prSays)\""])[0]
+console.log(new Function(src + "; return prSays")()(JSON.parse(process.argv[2])))
+' "$plugin/lib/panel.html" "$1"; }
+check "a passed PR left a draft: the page says to mark it ready" test "$(prs '{"passed": true, "isDraft": true}')" = 'Passed everything, and waits on you: mark it ready on GitHub to merge it.'
+check "  one marked ready already: to merge it" test "$(prs '{"passed": true, "isDraft": false}')" = 'Passed everything, and waits on you: it is ready, so merge it on GitHub.'
+check "  one that didn't pass is said as before" test "$(prs '{"passed": false, "isDraft": true}')/$(prs '{"passed": false, "isDraft": false}')" = "A draft: either still being worked on, or it stopped short. Don’t merge it./Ready: the repository merges it once CI passes."
 
 # --- what an action costs: the server reads the scope (with --status) when it starts, and not after an answer
 reads() { grep -c -- --status "$tmp/scoped"; }

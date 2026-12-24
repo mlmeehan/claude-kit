@@ -515,6 +515,19 @@ scene "$(view OPEN $sha CLEAN false SUCCESS false)"
 BATCH_PASSED_READY=1 BATCH_LAND=ready land --passed 9
 check "passed, ready too, with BATCH_LAND=ready: 1, the PR left alone" bash -c "[[ $rc == 1 ]] && ! grep -qE '^pr (ready|edit)' '$tmp/calls'"
 
+# A land that stopped on the owner's paths, then --passed, as the workflow runs them: the PR ends as the setting says.
+for ready in 0 1; do
+    scene "$(view OPEN $sha CLEAN true SUCCESS false)"; files .github/workflows/ci.yml
+    export BATCH_PASSED_READY=$ready
+    land 9 $sha; stopped=$rc
+    land --passed 9
+    unset BATCH_PASSED_READY
+    ends() { jq -e --argjson d "$1" '.isDraft == $d and .autoMergeRequest == null' "$tmp/ov" >/dev/null; }
+    check "the owner's paths, then passed, BATCH_PASSED_READY=$ready: labeled" bash -c "[[ $stopped == 5 && $rc == 0 ]] && grep -q '^pr edit 9 --add-label batch-passed' '$tmp/calls'"
+    check "  ends $( ((ready)) && echo ready || echo a draft), auto-merge off" ends "$( ((ready)) && echo false || echo true)"
+done
+check "the passed label's description holds for a ready PR and a draft" bash -c "grep '^label create batch-passed ' '$tmp/calls' | grep -q 'only the owner merges it' && ! grep '^label create batch-passed ' '$tmp/calls' | grep -qi 'mark it ready'"
+
 # Usage.
 land 9 abc
 check "a short sha is usage" test $rc = 2

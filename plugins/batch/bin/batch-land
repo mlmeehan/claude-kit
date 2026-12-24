@@ -309,7 +309,7 @@ case ${1:-} in
     esac
     ghc "$call_s" pr edit "$2" --remove-label "$LANDING" || true
     label=${BATCH_PASSED_LABEL:-batch-passed}
-    ghc "$call_s" label create "$label" --color 0E8A16 --description "A batch PR that passed and waits on the owner: mark it ready to merge" || true
+    ghc "$call_s" label create "$label" --color 0E8A16 --description "A batch PR that passed and waits on the owner: only the owner merges it" || true
     ghc "$call_s" pr edit "$2" --add-label "$label" || { say "#$2 couldn't be labeled $label"; exit 1; }
     if ((ready_too)); then
         # Held first, so auto-merge is off: ready, it waits on the owner's merge, never GitHub's.
