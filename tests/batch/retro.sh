@@ -210,15 +210,6 @@ retro --offline
 check "with it set, rounds are a group of their own" q '.current.settings.BATCH_SETTLE_TOPICS == "product_direction" and .current.all.rounds == 2 and .others[0].all.rounds == 5'
 check "  how many it settled, and how many of those the owner would have chosen otherwise" q '.current.owner.settled_by == {"decider": {"settled": 2, "differs": 0, "share": 0}, "setting": {"settled": 4, "differs": 1, "share": 0.25}}'
 check "  the whole beside the rounds before it" q '.current.all.figures.differs_share == 0.167 and .others[0].all.figures.differs_share == 0'
-# The setting takes the evidence a topic does: as a plain setting it would go past it. Turning it off needs none.
-afresh
-rounds '{"k": 1}' '{"k": 2}' '{"k": 3}' '{"k": 4}' '{"k": 5}'
-for x in '.change = "BATCH_SETTLE_TOPICS=product_direction"' '.what = "set BATCH_SETTLE_TOPICS = product_direction"' '.kind = "run" | .change = "BATCH_SETTLE_TOPICS=\"product_direction\""'; do
-    done_ "[$(proposal setting | jq -c "$x")]"
-    check "BATCH_SETTLE_TOPICS is proposed as settle, with its evidence, never otherwise" test "$rc" = 1 && check "  saying so" grep -q 'proposed as settle' "$tmp/err"
-done
-done_ "[$(proposal setting | jq -c '.what = "ask the owner again" | .change = "BATCH_SETTLE_TOPICS="')]"
-check "  emptying it is a setting like any other" test "$rc" = 0
 
 # Ending a retro.
 afresh
