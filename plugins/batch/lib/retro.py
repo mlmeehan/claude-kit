@@ -44,6 +44,8 @@ FIGURES = {
     **{f"{k}_per_issue": f"{k.replace('_', ' ')} for each merged issue, rounds that merged nothing counted, rounds still waiting not" for k in rounds.KINDS},
 }
 JUDGING = ("triage", "decide", "build", "spec", "standards", "refute", "refute2", "fix")  # the roles whose model shapes a round's work
+# A topic put in BATCH_SETTLE_TOPICS: proposed as settle alone, which asks for the evidence above.
+SETS_TOPIC = re.compile(r"\bBATCH_SETTLE_TOPICS\s*=\s*[\"']?\w")
 KINDS = ("setting", "run", "plugin", "settle")  # run: an argument of /batch:batch, which has no setting
 # The workflow's own guardrails, which no retro proposes to change: whose paths are the owner's, and what must pass.
 GUARDRAILS = re.compile(r"\b(BATCH_OWNER_PATHS|BATCH_GATE|BATCH_PR_GATE|BATCH_PREFLIGHT|BATCH_BUILDER_DENY|BATCH_SKIP_LABELS)\b")
@@ -246,6 +248,12 @@ def owner(some):
         for d in (esc or {}).get("decisions", []):
             out["decisions"][d["outcome"]] = out["decisions"].get(d["outcome"], 0) + 1
     out["settled_differs"] = sum(len(escalations.marked_issues(esc)) for _, esc, _ in some if esc)
+    # Those BATCH_SETTLE_TOPICS settled, apart from those the Decider settled without it.
+    alone = [d for _, esc, _ in some if esc for d in escalations.settled(esc)]
+    out["settled_by"] = {}
+    for who, mine in (("decider", [d for d in alone if not d.get("setting")]), ("setting", [d for d in alone if d.get("setting")])):
+        marked = sum(bool(d.get("differs")) for d in mine)
+        out["settled_by"][who] = {"settled": len(mine), "differs": marked, "share": ratio(marked, len(mine), 3)}
     for t in MAY_SETTLE:
         # Only a question with no other topic: one that also touches a policy is the owner's whatever else it is.
         mine = [e for _, e in every if e["kind"] == "question" and e["topics"] == [t] and e["outcome"] == "answered"]
@@ -362,6 +370,8 @@ def checked(p, held):
         raise Refused("a proposal is `approved` true or false, the owner's word")
     if GUARDRAILS.search(f"{p['what']} {p['change']}"):
         raise Refused(f"{GUARDRAILS.pattern[4:-3].replace('|', ', ')} are the workflow's guardrails: no retro changes them")
+    if p["kind"] != "settle" and SETS_TOPIC.search(f"{p['what']} {p['change']}"):
+        raise Refused("a topic for BATCH_SETTLE_TOPICS is proposed as settle, with its topic; an empty value, which turns it off, as a setting")
     out = {**text, "kind": p["kind"], "figure": p["figure"], "approved": p["approved"], "before": held["all"]["figures"][p["figure"]]}
     if p["kind"] == "settle":
         if p.get("topic") not in MAY_SETTLE:
