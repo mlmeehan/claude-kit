@@ -1051,7 +1051,9 @@ const gateNames = []
 // prBad: what is wrong with the PR it opened, which batch-pr check reads from GitHub (it must be a draft from the
 // branch to main that closes exactly the merged issues: a wrong Closes line closes an unrelated issue on merge). A PR
 // whose closing issues are off gets one more PR step, to edit its body; one that isn't a draft is held at once.
-let prWhy = '', prNote = '', prFailed = false, prBad = '', prForeign = false
+// prForeign: the PR it returned isn't the batch's. prUnread: what a stopped round's repair of its refused PR pushed, in
+// words, since nothing reviewed or gated it: a reason, and the first line of the body each PR step after it writes.
+let prWhy = '', prNote = '', prFailed = false, prBad = '', prForeign = false, prUnread = ''
 const closes = merged.length ? `batch-pr closes ${merged.join(' ')}` : ''
 // The PR's title: the project's template (BATCH_PR_TITLE), its {batch} the id and {issues} the merged ones, when it sets
 // one; else the PR step writes one sentence. A set title is checked like the Closes lines.
@@ -1059,7 +1061,7 @@ const prTitle = conf.pr_title ? conf.pr_title.split('{batch}').join(id).split('{
 const prStep = (note) => twice(() => step(`${ctx()}
 Section: PR. Open the batch PR, as a draft, from ${setup.branch} to main, its title ${prTitle ? `exactly ${JSON.stringify(prTitle)}` : 'one imperative sentence for the batch'}, with each issue's Acceptance and the batch's DECISIONS; return the one already open from that branch if there is one. ${closes ? `Its Closes lines are what \`${closes}\` prints, exactly: no other issue.` : 'It closes no issue: no Closes line.'} When it is refused, return pr 0 and the refusal as why.
 Settled decisions: ${JSON.stringify(chosen.filter((c) => merged.includes(c.number)).map((c) => ({ n: c.number, settled: c.settled })))}
-Not merged this batch: ${JSON.stringify(stuck)}${note ? `\n${note}` : ''}`,
+Not merged this batch: ${JSON.stringify(stuck)}${note ? `\n${note}` : ''}${prUnread ? `\nSay in the body's first line that ${prUnread}, and nowhere that this head was reviewed, gated or passed.` : ''}`,
   { agentType: 'batch-runner', label: 'pr', phase: 'Ship', schema: SHIP }))
 // A relay's ok is taken only with everything it stands for: no why, a draft from the branch, closing what merged.
 const prCheck = (n) => command('pr check', 'Ship', `batch-pr check ${n} --head ${setup.branch}${prTitle ? ` --title ${sq(prTitle)}` : ''}${merged.length ? ` --closes ${merged.join(' ')}` : ''}`,
@@ -1087,6 +1089,13 @@ const openPr = async () => {
   prBad = !c ? `the PR's closing issues couldn't be checked (batch-pr check ${s.pr}): look at its Closes lines before merging`
     : c.ok ? '' : `the PR isn't the one the batch asked for: ${c.why}`
   return s
+}
+// repairPr: one repair of the PR openPr was refused, told the refusal (prWhy) and more; the next try's prompt then says
+// what was done since (prNote). null when it died.
+const repairPr = async (more = '') => {
+  const r = await repair('pr repair', `the PR did not open: ${prWhy}. Fix what refused it.${more}`)
+  prNote = `The last try was refused: ${prWhy}\nSince then: ${r ? r.why : 'the repair step died'}`
+  return r
 }
 
 // --- Review, Fix, Gate and Ship: round until green -------------------------------
@@ -1165,9 +1174,8 @@ const green = async ({ dirty = false } = {}) => {
         const why = `the PR did not open: ${prWhy || 'the step died'}`
         const stop = prWhy ? giveUp('PR', ['opening it']) : ''
         if (!prWhy || stop || prForeign) { prFailed = true; return { ok: false, why: stop ? `${why}; ${stop}` : why } }
-        const r = await repair('pr repair', `${why}. Fix what refused it.`)
+        const r = await repairPr()
         if (r && r.action === 'blocked') { prFailed = true; return { ok: false, why: `${why}; ${r.why}` } }
-        prNote = `The last try was refused: ${prWhy}\nSince then: ${r ? r.why : 'the repair step died'}`
         if (!r || r.action !== 'rerun') dirty = true
         continue
       }
@@ -1336,10 +1344,25 @@ for (;;) {
   }
 }
 // A batch that stopped short of CI still gets its PR, a draft, so the owner sees the work: unless opening it is what
-// stopped the round.
+// stopped the round. Refused, it gets one repair and one more try, no loop: with no PR open, a later round builds the
+// same issues again. That repair is no review and no gate, so reviewedHead and gate stay what they were, and the reasons
+// say what it pushed had neither (prUnread; a rerun pushed nothing). A PR step that died, or a PR that isn't the
+// batch's, is nothing a change to the branch can fix.
 if (!ship && !prFailed) {
   ship = await openPr()
-  if (!ship && prWhy) reasons.push(`the PR did not open: ${prWhy}`)
+  if (!ship && prForeign) reasons.push(`the PR did not open: ${prWhy}`)
+  else if (!ship && prWhy) {
+    const refused = `the PR did not open: ${prWhy}`
+    const r = await repairPr(' The round has already stopped: nothing reviews or gates what you push, so change only what the refusal names.')
+    const blocked = !!r && r.action === 'blocked'
+    if (!blocked) {
+      if (!r) prUnread = 'the repair of what refused the PR died, and anything it pushed had no review and no gate'
+      else if (r.action !== 'rerun') prUnread = "the branch's last push, a repair of what refused the PR, had no review and no gate"
+      ship = await openPr()
+    }
+    if (!ship) reasons.push(refused, blocked ? `its repair was blocked: ${r.why}` : `it still did not open after its repair: ${prWhy || 'the step died'}`)
+    if (prUnread) reasons.push(prUnread)
+  }
   if (ship && prBad) reasons.push(prBad)
 }
 // batch-land holds what it doesn't merge; the hold runs again after every land that didn't merge, whatever it said,
