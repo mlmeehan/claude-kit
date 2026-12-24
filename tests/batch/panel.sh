@@ -146,6 +146,9 @@ mkdir "$tmp/0123456789ab" && cp -R "$tmp/p/bin" "$tmp/p/lib" "$tmp/0123456789ab/
 BATCH_LAND=gh BATCH_JEV_KEY_CMD='echo k' BATCH_OTLP_URL=http://127.0.0.1:9 python3 "$tmp/0123456789ab/bin/batch-panel" round <<<'{"batch":"B2","outcome":"merged","merged":[9]}' >"$tmp/out" 2>"$tmp/err"
 check "  an installed plugin's folder is named by its commit" is "d['rounds'][-1]['plugin']" 0123456789ab
 check "  and the settings that shape a round" is "d['rounds'][-1]['settings']['BATCH_LAND']" gh
+check "  none of them set, BATCH_SETTLE_TOPICS isn't there" is "'BATCH_SETTLE_TOPICS' in d['rounds'][-1]['settings']" False
+BATCH_SETTLE_TOPICS=product_direction python3 "$tmp/0123456789ab/bin/batch-panel" round <<<'{"batch":"B2","outcome":"merged","merged":[9]}' >"$tmp/out" 2>"$tmp/err"
+check "  set, it is: rounds with it and without it aren't compared" is "d['rounds'][-1]['settings']['BATCH_SETTLE_TOPICS']" product_direction
 check "  never a key or an address" is "sorted(k for x in d['rounds'] for k in x['settings'] if k in ('BATCH_JEV_KEY_CMD', 'BATCH_OTLP_URL', 'BATCH_APP_ENV', 'BATCH_JEV_URL'))" "[]"
 check "a merge clears the count" is "d['issues']['9']['attempts']" "0"
 panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'
@@ -404,6 +407,20 @@ check "  nor without the page's token" test "$(code -X POST -H "Origin: $base" "
 mv "$tmp/state/escalations.jsonl" "$tmp/log.kept" && mkdir "$tmp/state/escalations.jsonl"
 check "  one that can't be saved is refused, not lost" test "$(post differs '{"batch":"2031-02-03-2","issue":50,"id":"D1","on":true}')" = 409
 rmdir "$tmp/state/escalations.jsonl" && mv "$tmp/log.kept" "$tmp/state/escalations.jsonl"
+# One BATCH_SETTLE_TOPICS settled names the setting, on the page too, and can be marked like any other.
+jq -c '.decisions[0] += {setting: "BATCH_SETTLE_TOPICS", topics: ["product_direction"]}' "$hist/2031-02-03-10.json" >"$tmp/h" && mv "$tmp/h" "$hist/2031-02-03-10.json"
+check "one a setting settled names it, and the others none" test "$(alone '[.settled[].setting]')" = '["BATCH_SETTLE_TOPICS=product_direction",null]'
+check "  it can be marked" test "$(post differs '{"batch":"2031-02-03-10","issue":51,"id":"D1","note":"","on":true}')/$(jq -c '[.settled[] | [.setting, .differs != null]]' "$tmp/out")" = '200/[["BATCH_SETTLE_TOPICS=product_direction",true],[null,false]]'
+# row SETTING: the words of a settled decision's row, by the page's own script on an element that only keeps its text.
+row() { node -e '
+const page = require("fs").readFileSync(process.argv[1], "utf8")
+const src = page.slice(page.indexOf("const decisions=new Map()"), page.indexOf("// Puts kept nodes"))
+const el = (tag, props = {}, ...kids) => ({ text: [props.textContent, ...kids.map((k) => (k && k.text !== undefined ? k.text : k))].filter(Boolean).join(" "), append() {} })
+const decision = new Function("el", "link", src + "; return decision")(el, (n) => "#" + n)
+console.log(decision({ batch: "B1", issue: 5, id: "D1", question: "Which?", answer: "This", sources: ["a doc"], setting: JSON.parse(process.argv[2]), differs: null }).text)
+' "$plugin/lib/panel.html" "$1"; }
+check "  the page gives it as the reason" grep -qF 'Settled because of the setting BATCH_SETTLE_TOPICS=product_direction.' <(row '"BATCH_SETTLE_TOPICS=product_direction"')
+check "  and says nothing of it for the others" test "$(row null)" = "#5   Which? This B1 · a doc"
 rm -r "$hist"
 
 # --- what an action costs: the server reads the scope (with --status) when it starts, and not after an answer
@@ -564,6 +581,8 @@ panel decided --issue 7 --b64 "$(b64 "$j")" --sum "$(sumof "$j")"
 check "the Decider's answers go in the Decided section" diff "$tmp/body" <(printf "Text.\n\n## Decided\n- %s, the batch's Decider (\`D1\`): Which? **This** Sources: ADR-001\n- %s, the batch's Decider (\`D2\`): **That**\n" "$(date +%F)" "$(date +%F)")
 panel decided --issue 7 <<<"{\"answers\": $a}"
 check "once, the JSON on stdin as well" test "$(grep -c Decider "$tmp/body")" = 2
+panel decided --issue 7 <<<'{"answers": [{"id":"D3","question":"How?","answer":"So","sources":["ADR-002"],"setting":"BATCH_SETTLE_TOPICS=product_direction"}]}'
+check "one a setting settled names it there" grep -qF 'How? **So** (settled because of the setting BATCH_SETTLE_TOPICS=product_direction) Sources: ADR-002' "$tmp/body"
 panel decided --issue 7 <<<"$a"
 check "answers not in an object are refused" test $? = 1
 for bad in x '{}' '[{"id":"D1"}]' '[1]'; do

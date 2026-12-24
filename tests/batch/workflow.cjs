@@ -101,6 +101,25 @@ else: print("[]")
   const r = spawnSync('python3', [path.join(plugin, 'bin', 'batch-panel'), 'round'], { cwd: panelDir, env, input: b64(prompt), encoding: 'utf8', timeout: 30000 })
   return r.status === 0 && fs.existsSync(path.join(panelDir, 'posted')) ? fs.readFileSync(path.join(panelDir, 'posted'), 'utf8') : `(no comment: exit ${r.status}, ${r.stderr})`
 }
+// routeOf(scores): the route the real batch-jev works out for a decision whose answers are these probabilities, against a
+// fake curl, so what the script takes for Jev's word is what batch-jev prints. A null score: no answer to that question.
+let jevDir = null
+const routeOf = (scores) => {
+  const os = require('os')
+  if (!jevDir) {
+    jevDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-jev-'))
+    process.on('exit', () => fs.rmSync(jevDir, { recursive: true, force: true }))
+    spawnSync('git', ['init', '-q', jevDir])
+    fs.writeFileSync(path.join(jevDir, 'batch.env'), '')
+    fs.writeFileSync(path.join(jevDir, 'curl'), '#!/usr/bin/env bash\ncat >/dev/null\nprintf \'%s\\n200\' "$ANSWERS"\n', { mode: 0o755 })
+  }
+  const all = { is_decision: 0.9, policy: 0.1, data_migration: 0, adr_change: 0.2, spending_or_terms: 0.05, product_direction: 0.9, sources_settle: 0.1, ...scores }
+  const ANSWERS = JSON.stringify({ answers: Object.fromEntries(Object.entries(all).filter(([, p]) => p !== null).map(([k, noul]) => [k, { noul }])) })
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BATCH_')))
+  Object.assign(env, { ANSWERS, TYPESAFE_API_KEY: 'k', PATH: `${jevDir}:${env.PATH}`, BATCH_ROOT: jevDir, BATCH_SETTINGS: path.join(jevDir, 'batch.env') })
+  const r = spawnSync(path.join(plugin, 'bin', 'batch-jev'), ['--set', 'decision', '--state', '{}'], { cwd: jevDir, env, encoding: 'utf8', timeout: 30000 })
+  return JSON.parse(r.stdout).route
+}
 // Every payload a fake was handed: [label, base64, sum]. The scripts' own check (lib/common.py, payload) reads them all
 // at the end, so the script's CRC-32 and the workflow's are held to agree on what the runs really sent.
 const payloads = []
@@ -251,8 +270,8 @@ function fakes(o) {
     if (l === 'settings') {
       // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer) and the PRs
       // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
-      // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set.
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
+      // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set. o.settles: BATCH_SETTLE_TOPICS.
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, settle_topics: o.settles || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
       return o.settings === null ? null : J(v)
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
@@ -264,18 +283,19 @@ function fakes(o) {
       if (o.triageDies === n) return null
       if (o.triageOnce === n && !died[n]) { died[n] = 1; return null }
       const files = (o.files && o.files[n]) || (n === 3 ? ['shared'] : n === 1 ? ['shared', 'f1'] : ['f' + n])
-      return { number: n, title: 't' + n, ready: n !== 4, why: n === 4 ? 'no acceptance' : '', brief: 'b', files, migration: false, area: 'pipeline', size: 1, decisions: [...((o.asks || [2]).includes(n) && (!answeredOn.has(n) || (o.askAgain || []).includes(n)) ? [{ id: 'd1', kind: 'question', question: "what's q", recommendation: 'r', sources: [] }] : []), ...((o.tasks || []).includes(n) ? [{ id: 't1', kind: 'task', question: 'plug it in', recommendation: '', sources: [] }] : [])], jev: {}, parts: partsOf(o, n) }
+      return { number: n, title: 't' + n, ready: n !== 4, why: n === 4 ? 'no acceptance' : '', brief: 'b', files, migration: false, area: 'pipeline', size: 1, decisions: [...((o.asks || [2]).includes(n) && (!answeredOn.has(n) || (o.askAgain || []).includes(n)) ? [{ id: 'd1', kind: 'question', question: "what's q", recommendation: 'r', sources: [] }] : []), ...((o.tasks || []).includes(n) && !answeredOn.has(n) ? [{ id: 't1', kind: 'task', question: 'plug it in', recommendation: '', sources: [] }] : [])], jev: {}, parts: partsOf(o, n) }
     }
     if (l.startsWith('decide')) {
       if (o.decideDies) return null
       // A review's Decider (decide #n r<k>) settles what the fixer raised, or, with o.reviewAsks, sends it to the owner.
+      // o.reviewRoute: Jev's route, which it relays for each.
       if (/ r\d+$/.test(l)) {
         if (o.reviewDecideDies) return null
         const put = JSON.parse(prompt.split('Decisions: ')[1])
-        return { number: n, settled: o.reviewAsks ? [] : put.map((x) => ({ id: x.id, answer: 'keep it', sources: ['doc'] })), escalate: o.reviewAsks ? put.map((x) => ({ id: x.id, question: x.question, recommendation: 'keep it', options: ['keep it', 'change it'], recommended: 0, why: 'policy' })) : [], jev: {} }
+        return { number: n, settled: o.reviewAsks ? [] : put.map((x) => ({ id: x.id, answer: 'keep it', sources: ['doc'] })), escalate: o.reviewAsks ? put.map((x) => ({ id: x.id, question: x.question, recommendation: 'keep it', options: ['keep it', 'change it'], recommended: 0, why: 'policy' })) : [], jev: o.reviewRoute ? Object.fromEntries(put.map((x) => [x.id, o.reviewRoute])) : {} }
       }
       if (o.unanswered) return { number: n, settled: [], escalate: [], jev: {} }
-      if (o.decideSays) return { number: n, settled: [], escalate: [], jev: {}, ...o.decideSays }
+      if (o.decideSays) return { number: n, settled: [], escalate: [], jev: {}, ...(Array.isArray(o.decideSays) ? o.decideSays.length > 1 ? o.decideSays.shift() : o.decideSays[0] : o.decideSays) }
       return { number: n, settled: o.escalate ? [] : [{ id: 'd1', answer: 'r', sources: [] }], escalate: o.escalate ? [{ id: 'd1', question: 'q', recommendation: 'r', options: ['q', 'r'], recommended: 1, why: 'policy' }] : [], jev: {} }
     }
     if (l === 'integration branch') return J({ branch: '1-batch-x', worktree: '/w', head: tip() })
@@ -616,6 +636,88 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('an empty answer settles nothing, nor does one to a decision nobody asked', JSON.parse(b64(prompts['ask #2'])).answers.length === 0 && JSON.parse(b64(prompts['ask #2'])).questions.map((q) => q.id).join() === 'd1' && !r.merged.includes(2) && r.measured.jev === true)
   ;({ r, prompts } = await run({ decideSays: { settled: [{ id: 'd1', answer: 'a', sources: [] }], escalate: [{ id: 'd1', question: 'q', recommendation: 'a', options: [], recommended: -1, why: 'policy' }] } }))
   check('a decision both settled and escalated is escalated', JSON.parse(b64(prompts['ask #2'])).answers.length === 0 && JSON.parse(b64(prompts['ask #2'])).questions.length === 1 && !r.merged.includes(2))
+  // BATCH_SETTLE_TOPICS: a decision that is the owner's for product direction alone.
+  {
+    const product = routeOf({})
+    const answer = { settled: [{ id: 'd1', answer: 'the short one', sources: ['docs/x.md: "short"'] }] }
+    const settledIn = (prompts) => JSON.parse(/\nSettled decisions: (.*)/.exec(prompts.pr)[1])
+    check("batch-jev's route for it names that topic alone", JSON.stringify([product.owner, product.why]) === '[true,["product_direction"]]')
+    // Empty, the default: every prompt, payload and record as it was before there was a setting, whatever Jev's route.
+    for (const jev of [{}, { d1: product }]) {
+      const { r, calls, prompts } = await run({ decideSays: { ...answer, jev } })
+      check('with the setting empty, the Decider is told nothing of it', prompts['decide #2'].endsWith(`Section: Decider. Answer issue #2's open decisions from the repo's sources, with quotes, and ask Jev the decision set for each.
+Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":"r","sources":[]}]`))
+      check('  its word settles, as before', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,2,3]'
+        && b64(prompts['ask #2']) === '{"title":"t2","batch":"2026-12-05-1","questions":[],"answers":[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""]}]}')
+      check('  the PR step is given what it was', prompts.pr.includes('Settled decisions: [{"n":1,"settled":[]},{"n":2,"settled":[{"id":"d1","answer":"the short one","sources":["docs/x.md: \\"short\\""]}]},{"n":3,"settled":[]}]\nNot merged this batch: []') && !/BATCH_SETTLE_TOPICS/.test(prompts.pr) && count2(calls, 'pr') === 1)
+      check("  and the round's record has nothing new", Object.keys(r.measured).join() === 'max,parallel,land,jev,failures,held,built')
+    }
+    // Set: settled, and marked as the setting's wherever the owner reads it.
+    let again
+    let { r, prompts, logs } = await run({ settles: 'product_direction', decideSays: { ...answer, jev: { d1: product } } })
+    check('with it set, one that is the owner\'s for product direction alone settles, and the issue builds', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,2,3]' && !r.waiting.some((w) => w.number === 2))
+    check('  the Decider is told so', /\nBATCH_SETTLE_TOPICS=product_direction is set: /.test(prompts['decide #2']))
+    check("  its answer is saved with the setting as the reason", JSON.stringify(JSON.parse(b64(prompts['ask #2'])).answers) === '[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""],"setting":"BATCH_SETTLE_TOPICS=product_direction"}]')
+    check("  the PR's DECISIONS too", settledIn(prompts)[1].settled[0].setting === 'BATCH_SETTLE_TOPICS=product_direction' && /name the setting as its reason/.test(prompts.pr))
+    check('  the record says which', JSON.stringify(r.measured.settle_topics) === '[{"number":2,"id":"d1","by":"setting"}]')
+    check('  and the log', logs.some((x) => /^#2: BATCH_SETTLE_TOPICS settled d1/.test(x)))
+    // An issue that also asked the owner is triaged again once answered, and its triage finds that decision made already.
+    ;({ r, calls: again, prompts } = await run({ settles: 'product_direction', tasks: [2], answerSeq: [[2]], decideSays: { ...answer, jev: { d1: product } } }))
+    check("one settled before its issue waited on the owner is in the PR's DECISIONS still", r.merged.includes(2) && count2(again, 'triage #2') === 2 && count2(again, 'decide #2') === 1
+      && JSON.stringify(settledIn(prompts)[2]) === '{"n":2,"settled":[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""],"setting":"BATCH_SETTLE_TOPICS=product_direction"}]}')
+    check('  and the PR step looks for one an earlier round settled', /`## Decided` section/.test(prompts.pr))
+    // One its triage finds open again (its answer wasn't saved) is decided again: the last word counts, once.
+    const twiceAsked = { settles: 'product_direction', tasks: [2], askAgain: [2], answerSeq: [[2]] }
+    const later = (jev) => [{ ...answer, jev: { d1: product } }, { settled: [{ id: 'd1', answer: 'the long one', sources: [] }], jev: { d1: jev } }]
+    ;({ r, calls: again, prompts } = await run({ ...twiceAsked, decideSays: later(product) }))
+    check('one decided again is there once, as last answered', r.merged.includes(2) && count2(again, 'decide #2') === 2
+      && JSON.stringify(settledIn(prompts)[2].settled) === '[{"id":"d1","question":"what\'s q","answer":"the long one","sources":[],"setting":"BATCH_SETTLE_TOPICS=product_direction"}]')
+    ;({ r, prompts } = await run({ ...twiceAsked, decideSays: later(routeOf({ product_direction: 0.1 })) }))
+    check("  and not as the setting's when the last answer wasn't", r.merged.includes(2) && JSON.stringify(settledIn(prompts)[2].settled) === '[{"id":"d1","answer":"the long one","sources":[]}]')
+    // Whatever the Decider says, the script takes it only on Jev's route: any doubt is the owner's, the answer recommended.
+    const { scores: _, ...unscored } = product
+    for (const [how, jev] of [
+      ['a second owner topic', { d1: routeOf({ policy: 0.9 }) }],
+      ['an unsettled score on one', { d1: routeOf({ adr_change: 0.31 }) }],
+      ["one Jev didn't answer", { d1: routeOf({ spending_or_terms: null }) }],
+      ['product direction itself unanswered', { d1: routeOf({ product_direction: null }) }],
+      ['another topic alone', { d1: routeOf({ product_direction: 0.1, data_migration: 0.8 }) }],
+      ['no route for it', {}],
+      ["another decision's route", { d2: product }],
+      ['a note in place of a route', { d1: { skipped: 'Jev did not answer', owner: true } }],
+      ['a route with no scores', { d1: unscored }],
+      ['a route whose scores say otherwise', { d1: { ...product, scores: { ...product.scores, policy: 0.5 } } }],
+      ['a score that is no number', { d1: { ...product, scores: { ...product.scores, policy: '0.1' } } }],
+      ['a route whose owner says otherwise', { d1: { ...product, owner: false } }],
+      ["an owner's route that names no topic", { d1: { ...product, why: [] } }],
+      ["a route of no topic whose scores name one", { d1: { ...routeOf({ product_direction: 0.1 }), scores: product.scores } }],
+    ]) {
+      const { r, prompts } = await run({ settles: 'product_direction', decideSays: { ...answer, jev } })
+      const put = JSON.parse(b64(prompts['ask #2']))
+      check(`with it set, ${how} goes to the owner, and the issue waits`, put.answers.length === 0 && put.questions.length === 1 && put.questions[0].id === 'd1' && put.questions[0].question === "what's q"
+        && put.questions[0].recommendation === 'the short one' && /docs\/x\.md/.test(put.questions[0].why) && !r.merged.includes(2) && r.waiting.some((w) => w.number === 2))
+      check('  the record says so', JSON.stringify(r.measured.settle_topics) === '[{"number":2,"id":"d1","by":"owner"}]')
+    }
+    // One Jev sees no owner topic in settles as it does without the setting, and isn't the setting's.
+    ;({ r, prompts } = await run({ settles: 'product_direction', decideSays: { ...answer, jev: { d1: routeOf({ product_direction: 0.3 }) } } }))
+    check("with it set, one with no owner topic settles as before, the setting not named", r.merged.includes(2)&& JSON.stringify(settledIn(prompts)[1].settled[0]) === '{"id":"d1","answer":"the short one","sources":["docs/x.md: \\"short\\""]}' && !/setting/.test(b64(prompts['ask #2'])))
+    check('  the record tells the two apart', JSON.stringify(r.measured.settle_topics) === '[{"number":2,"id":"d1","by":"decider"}]')
+    ;({ r } = await run({ settles: 'product_direction', decideSays: { ...answer, jev: { d1: { owner: false, why: [] } } } }))
+    check('  its scores left out or not', r.merged.includes(2))
+    ;({ r, prompts } = await run({ settles: 'product_direction', decideSays: { escalate: [{ id: 'd1', question: 'q', recommendation: 'r', options: [], recommended: -1, why: 'not sure' }], jev: { d1: product } } }))
+    check("one the Decider isn't confident of is the owner's still", JSON.parse(b64(prompts['ask #2'])).questions[0].why === 'not sure' && !r.merged.includes(2) && JSON.stringify(r.measured.settle_topics) === '[]')
+    // Without Jev the setting does nothing: the prompt, the question and the record are those of a run without it.
+    for (const [how, o] of [['off', { noJev: true }], ['down', { jevDown: true }]]) {
+      const says = { ...o, decideSays: { ...answer, jev: { d1: product } } }
+      const { r, prompts } = await run({ ...says, settles: 'product_direction' }), was = await run(says)
+      check(`with Jev ${how}, nothing settles, the setting on or not`, r.waiting.some((w) => w.number === 2) && prompts['decide #2'] === was.prompts['decide #2'] && prompts['ask #2'] === was.prompts['ask #2'] && JSON.stringify(r.measured) === JSON.stringify(was.r.measured))
+    }
+    ;({ r } = await run({ settles: 'policy', decideSays: { ...answer, jev: { d1: routeOf({ product_direction: 0.1, policy: 0.9 }) } } }))
+    check('a value the script does not know turns nothing on', !('settle_topics' in r.measured))
+    const sec = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' }).stdout
+    check("the Decider's section has the rule its prompt points to, and the retro's says where the topic goes", /`BATCH_SETTLE_TOPICS`/.test(sec('Decider')) && /`\["product_direction"\]`/.test(sec('Decider')) && /BATCH_SETTLE_TOPICS=product_direction/.test(sec('Retro')))
+    check("  and the README's Settings lists it", /^\| `BATCH_SETTLE_TOPICS` \| none \| .*`product_direction`.*`BATCH_JEV=1`/m.test(fs.readFileSync(path.join(plugin, 'README.md'), 'utf8')))
+  }
   ;({ prompts } = await run({ decideDies: true }))
   check('so do those of a dead Decider', /Decider died/.test(b64(prompts['ask #2'])))
   ;({ r, calls, prompts } = await run({ tasks: [1], asks: [] }))
@@ -892,7 +994,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     const fixes = (calls) => calls.filter((c) => /^fix r\d+$/.test(c)).length
     const given = (prompts, l) => JSON.parse(prompts[l].split('Findings: ')[1])
     const U = { findings: true, undecides: true, order: [1, 2, 3] }
-    let { r, calls, prompts } = await run(U)
+    let { r, calls, prompts, trace } = await run(U)
     check('a decision raised by a fixer goes to a Decider, whose answer goes back to the next fixer', r.outcome === 'merged' && calls.includes('decide #1 r1') && fixes(calls) === 2
       && given(prompts, 'fix r2').length === 1 && given(prompts, 'fix r2')[0].answer === 'keep it' && !('answer' in given(prompts, 'fix r1')[0]) && !calls.some((c) => c.startsWith('refute dispute')))
     const told = JSON.parse(b64(prompts['ask #1 r1']))
@@ -936,6 +1038,26 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     ;({ r, calls, prompts } = await run({ ...U, noJev: true }))
     check("with Jev off, the review's Decider settles nothing either: the round waits on the owner", r.outcome === 'escalated' && !calls.includes('land') && fixes(calls) === 1
       && JSON.parse(b64(prompts['ask #1 r1'])).answers.length === 0 && JSON.parse(b64(prompts['ask #1 r1'])).questions[0].recommendation === 'keep it')
+    // BATCH_SETTLE_TOPICS settles one the review raises too, and the PR says so: one settled before it opens, or after.
+    const S = { ...U, asks: [], settles: 'product_direction', reviewRoute: routeOf({}) }
+    const said = (p) => JSON.parse(/\nSettled decisions: (.*)/.exec(p)[1]).find((x) => x.n === 1).settled
+    ;({ r, calls, prompts, trace } = await run(S))
+    const id1 = `review-${r.batch}-0-r1`
+    check("with BATCH_SETTLE_TOPICS set, a review's decision settles under it and goes back to the fixer", r.outcome === 'merged' && given(prompts, 'fix r2')[0].answer === 'keep it'
+      && JSON.stringify(r.measured.settle_topics) === JSON.stringify([{ number: 1, id: id1, by: 'setting' }]) && JSON.parse(b64(prompts['ask #1 r1'])).answers[0].setting === 'BATCH_SETTLE_TOPICS=product_direction')
+    check("  the PR's DECISIONS have it, with its question", JSON.stringify(said(prompts.pr)) === JSON.stringify([{ id: id1, question: 'SECRET keep or change?', answer: 'keep it', sources: ['doc'], setting: 'BATCH_SETTLE_TOPICS=product_direction' }]) && count2(calls, 'pr') === 1)
+    check('  as they never had with the setting empty', said((await run(U)).prompts.pr).length === 0)
+    const late = { ...S, findIn: [2], ciSeq: ['fail'] }
+    ;({ r, calls, prompts, trace } = await run(late))
+    const prs = trace.filter((t) => t.startsWith('pr\n'))
+    check('one settled after the PR opened is put in its DECISIONS before it lands', r.outcome === 'merged' && prs.length === 2 && said(prs[0]).length === 0 && said(prs[1])[0].setting === 'BATCH_SETTLE_TOPICS=product_direction'
+      && /\nPR #9 is open\b/.test(prs[1]) && calls.lastIndexOf('pr') > calls.lastIndexOf('gate') && calls.lastIndexOf('pr check') > calls.lastIndexOf('pr') && calls.lastIndexOf('pr') < calls.indexOf('land'))
+    ;({ r, calls } = await run({ ...late, settles: '' }))
+    check('  with the setting empty the PR step is not asked again', r.outcome === 'merged' && count2(calls, 'pr') === 1)
+    ;({ r, calls } = await run({ ...late, prSeq: ['open', 'refused', 'refused'] }))
+    check("  one the PR couldn't be told of holds it: it doesn't land", r.outcome === 'escalated' && !calls.includes('land') && r.draft && r.reasons.length === 1 && /^PR #9's DECISIONS don't say what BATCH_SETTLE_TOPICS settled since it opened/.test(r.reasons[0]))
+    ;({ r, calls, trace } = await run({ ...late, undecides: 'always' }))
+    check('  and a round that stops with its PR open tells it too', r.outcome === 'escalated' && said(trace.filter((t) => t.startsWith('pr\n')).pop()).length === 1)
     ;({ r, calls, prompts } = await run({ ...U, strangeId: true }))
     check('one under an unknown id is asked of nobody, and goes back to the fixer with the finding it left out', !calls.some((c) => c.startsWith('decide #1')) && given(prompts, 'fix r2').some((f) => f.id === '9 r9' && f.finding === 'SECRET keep or change?')
       && given(prompts, 'fix r2').some((f) => f.id === '0 r1' && /left it out/.test(f.why)))

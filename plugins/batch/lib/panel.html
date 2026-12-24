@@ -68,7 +68,7 @@ const decisions=new Map()
 const decision=(d)=>{
   const key=JSON.stringify([d.batch,d.issue,d.id,d.differs]), say=async(on,note,b)=>{if(await post('/api/differs',{batch:d.batch,issue:d.issue,id:d.id,note,on},b))decisions.delete(key)}
   if(decisions.has(key))return decisions.get(key)
-  const row=el('div',{className:'q'},el('p',{},link(d.issue),' ',d.question||d.id),el('p',{},el('strong',{textContent:d.answer})),el('p',{className:'mu',textContent:[d.batch,...d.sources].join(' · '),style:'font-size:14px'})), act=el('div',{className:'row'})
+  const row=el('div',{className:'q'},el('p',{},link(d.issue),' ',d.question||d.id),el('p',{},el('strong',{textContent:d.answer})),d.setting&&el('p',{textContent:`Settled because of the setting ${d.setting}.`}),el('p',{className:'mu',textContent:[d.batch,...d.sources].join(' · '),style:'font-size:14px'})), act=el('div',{className:'row'})
   if(d.differs){
     const b=el('button',{textContent:'Take back'});b.onclick=()=>say(false,'',b)
     act.append(el('span',{textContent:'You’d have chosen differently'+(d.differs.note?`: ${d.differs.note}`:'.')}),b)

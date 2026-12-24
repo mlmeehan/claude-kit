@@ -20,7 +20,8 @@ run's progress and takes the owner's answers.
                                            again until there is one, for BATCH_ANSWER_WAIT_S (480) seconds at most
   batch-panel decided --issue N --b64 B64 --sum SUM B64: {"answers": [...]}
                                            saves the Decider's answers in the issue's Decided section, each id once:
-                                           [{id, question, answer, sources}]
+                                           [{id, question, answer, sources, setting}], setting only for one that
+                                           a setting let settle (BATCH_SETTLE_TOPICS), which its line then names
   batch-panel round --b64 B64 --sum SUM  records how a round ended: {batch, outcome, pr, url, merged, reasons,
                                            stuck: [{number, why, branch}], report}; an issue stuck a second time
                                            becomes a question (the same batch recorded again counts nothing twice).
@@ -279,7 +280,8 @@ def decided(n, answers):
     check_answers(answers)
     body = new = json.loads(gh("issue", "view", str(n), "--json", "body"))["body"]
     for x in answers:
-        text = " ".join(f"{x.get('question') or ''} **{str(x['answer']).strip()}** {'Sources: ' + '; '.join(map(str, x['sources'])) if x.get('sources') else ''}".split())
+        why = f"(settled because of the setting {x['setting']})" if x.get("setting") else ""
+        text = " ".join(f"{x.get('question') or ''} **{str(x['answer']).strip()}** {why} {'Sources: ' + '; '.join(map(str, x['sources'])) if x.get('sources') else ''}".split())
         # The same id may be another question's, from an earlier triage: only the same line is the same answer.
         if f"(`{x['id']}`): {text}" not in new:
             new = with_decided(new, f"- {datetime.date.today()}, the batch's Decider (`{x['id']}`): {text}")
@@ -393,7 +395,7 @@ def settled_lately():
     for p in sorted(escalations.FILES.glob("*.json"), key=lambda p: [int(x) for x in re.findall(r"\d+", p.stem)], reverse=True)[:SETTLED_MAX]:
         try:
             for d in escalations.settled(escalations.refresh(escalations.load(p.stem), {}, marks)):
-                out.append({"batch": p.stem, **{k: d[k] for k in ("issue", "id", "question", "answer", "sources")}, "differs": d.get("differs")})
+                out.append({"batch": p.stem, **{k: d[k] for k in ("issue", "id", "question", "answer", "sources")}, "setting": escalations.setting_of(d), "differs": d.get("differs")})
         except (KeyError, TypeError, AttributeError):
             continue  # a file of another shape: the page still shows the rest
         if len(out) >= SETTLED_MAX:
