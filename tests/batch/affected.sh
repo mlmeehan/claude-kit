@@ -6,7 +6,8 @@
 #   plugins/batch/README.md                                            workflow.cjs and capacity.sh, which read it
 #   bin/batch-<x>, hooks/batch-<x>.sh                                  tests/batch/<x>.sh, else every batch test;
 #                                                                      plus workflow.cjs for the scripts it runs, and
-#                                                                      each other test that runs the script:
+#                                                                      each other test that runs the script itself (one that
+#                                                                      reaches it through another script isn't picked):
 #     bin/batch-land                                                     panel.sh
 #     bin/batch-settings                                                 branch.sh
 #     bin/batch-tally                                                    bucket.sh, defects.sh and escalations.sh

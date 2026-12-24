@@ -1,6 +1,7 @@
 // Offline tests for the batch plugin's workflows/batch.js: the script's control flow, run with fake agents that
 // answer by label, so scope, the choice of issues, blockers, review verification, its failure modes and the verdict are
-// held without spending a token. Run: node tests/batch/workflow.cjs (or tests/batch/run.sh, every test)
+// held without spending a token. It also holds the plugin's docs, agents and affected.sh to the scripts, and to what each
+// shell test runs. Run: node tests/batch/workflow.cjs (or tests/batch/run.sh, every test)
 const fs = require('fs')
 const path = require('path')
 const { spawnSync } = require('child_process')
@@ -1940,42 +1941,68 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   }
 
   // The plugin's scripts this file runs, as its own text names them: a change to one has to run this file, and the rule
-  // for workflow scripts lists them. The same for each shell test: a change to a script it runs has to run that test.
+  // for workflow scripts lists them. The same for each shell test: a change to a script it runs itself has to run that
+  // test. One it reaches through another script isn't looked for.
   {
-    const picks = (f, t) => spawnSync(path.join(__dirname, 'affected.sh'), ['--list', `plugins/batch/${f}`], { encoding: 'utf8' }).stdout.split('\n').some((x) => [t, 'tests/batch/run.sh'].includes(x))
-    const runs = [...new Set([...fs.readFileSync(__filename, 'utf8').matchAll(/'(bin|hooks)', '(batch-[\w.-]+)'/g)].map((m) => `${m[1]}/${m[2]}`))]
+    const picked = (file) => spawnSync(path.join(__dirname, 'affected.sh'), ['--list', file], { encoding: 'utf8' }).stdout.split('\n')
+    const picks = (f, t) => picked(`plugins/batch/${f}`).some((x) => [t, 'tests/batch/run.sh'].includes(x))
+    const ranHere = [...new Set([...fs.readFileSync(__filename, 'utf8').matchAll(/'(bin|hooks)', '(batch-[\w.-]+)'/g)].map((m) => `${m[1]}/${m[2]}`))]
     const rule = fs.readFileSync(path.join(__dirname, '..', '..', '.claude', 'rules', 'workflow-scripts.md'), 'utf8')
-    const odd = runs.filter((f) => !rule.includes(`\`${f.split('/')[1]}\``) || !picks(f, 'workflow.cjs'))
-    check(`affected.sh and .claude/rules/workflow-scripts.md know each real script this file runs (${runs.length} run; missing: ${odd.join(', ') || 'none'})`, runs.length >= 5 && !odd.length)
+    const odd = ranHere.filter((f) => !rule.includes(`\`${f.split('/')[1]}\``) || !picks(f, 'workflow.cjs'))
+    check(`affected.sh and .claude/rules/workflow-scripts.md know each real script this file runs (${ranHere.length} run; missing: ${odd.join(', ') || 'none'})`, ranHere.length >= 5 && !odd.length)
 
-    // A shell test runs a real script by its path under env.sh's $root (the plugin's bin/) or $plugin, by its bare name
-    // with $root on the PATH, or from its own copy of the whole plugin. A script the test wrote itself (> its path) is
-    // a fake, and what a test of the guard hands it is a bare name: neither counts. Any other use of the two folders is
-    // unread ($root named as $plugin/bin), and fails the check, so a new way to run a script isn't missed; a grep over a
-    // folder only reads it.
+    // A shell test runs a real script by its path under env.sh's $root (the plugin's bin/), $plugin or any other path to
+    // plugins/batch, by its bare name with $root on the PATH, or from its own copy of the whole plugin. A script the test
+    // wrote itself (> its path) is a fake, and what a test of the guard hands it is a bare name: neither counts. Any other
+    // use of the two folders is unread ($root named as $plugin/bin), a brace list or a glob of scripts too, and fails the
+    // check, so a new way to run a script isn't missed; a grep over a folder only reads it.
     const scripts = ['bin', 'hooks'].flatMap((d) => fs.readdirSync(path.join(plugin, d)).filter((f) => f.startsWith('batch-')).map((f) => `${d}/${f}`))
+    const END = '(?![^\\s;&|()<>`])'
     const scriptsOf = (sh) => {
-      let text = sh.replace(/^\s*#.*$/gm, '').replace(/["'{}]/g, '').replace(/\S*\.\.\/plugins\/batch\b/g, () => '$plugin')
+      let text = sh.replace(/^\s*#.*$/gm, '').replace(/["']/g, '').replace(/\$\{(\w+)\}?/g, (_, name) => `$${name}`)
+      for (const [, fake] of text.matchAll(/(?<!>)> *(\S+\/batch-[\w.-]+)/g)) text = text.replaceAll(fake, '')
+      text = text.replace(/>> *\S+/g, '').replace(/[^\s=:;&|<>(]*\/plugins\/batch(?![\w-])/g, () => '$plugin')
         .replace(/\$root\b/g, () => '$plugin/bin').replace(/\/bin\/\.\.\//g, '/')
-      for (const [, own] of text.matchAll(/(?<!>)> *(\S+\/batch-[\w.-]+)/g)) text = text.replaceAll(own, '')
-      text = text.replace(/>> *\S+/g, '')
-      for (const [, copy] of text.matchAll(/\bcp -[rR] \$plugin ([^\s;&|]+)/g)) text = text.replaceAll(`${copy}/bin`, () => '$plugin/bin').replaceAll(`${copy}/hooks`, () => '$plugin/hooks')
+      // cp -R names the copy, or the folder it goes into.
+      for (const [, to] of text.matchAll(/\bcp -[rR] \$plugin ([^\s;&|]+)/g)) {
+        for (const d of ['bin', 'hooks']) for (const copy of [to, path.posix.join(to, 'batch')]) text = text.replaceAll(`${copy}/${d}`, () => `$plugin/${d}`)
+      }
       const onPath = /\bPATH=\S*\$plugin\/bin\b/.test(text)
-      const runs = scripts.filter((f) => new RegExp(`\\$plugin/${f}(?![\\w.-])`).test(text)
+      const runs = scripts.filter((f) => new RegExp(`\\$plugin/${f}${END}`).test(text)
         || (onPath && f.startsWith('bin/') && new RegExp(`(?<![\\w./$-])${f.slice(4)}(?![\\w./-])`).test(text)))
       const unread = text.replace(/\bcp -[rR] \$plugin |\bPATH=\S+|\broot=\$plugin\/bin\b|\bgrep\b.*/g, '')
-        .match(/\$plugin(?!\/(bin|hooks)\/batch-\w|\/(?!bin\b|hooks\b)\w)\S*/g) || []
+        .match(new RegExp(`\\$plugin(?!/(${scripts.join('|')})${END}|/(?!bin\\b|hooks\\b)\\w)\\S*`, 'g')) || []
       return { runs, unread }
     }
+    // Lines a test may hold: the scripts each runs, or that it is named as unread.
+    const LINES = [
+      ['"$root/batch-id"', 'bin/batch-id'],
+      ['"${root}"/batch-id', 'bin/batch-id'],
+      ['cp "$root"/batch-panel "$root"/batch-next "$tmp/bin/"', 'bin/batch-next bin/batch-panel'],
+      ['cp "$root"/batch-{id,tally} "$tmp/bin/"', 'unread'],
+      ['cp "$root"/{batch-id,batch-tally} "$tmp/bin/"', 'unread'],
+      ['cp "$root"/batch-l* "$tmp/bin/"', 'unread'],
+      ['"$here/../../plugins/batch/bin/batch-tally"', 'bin/batch-tally'],
+      ['"$top/plugins/batch/bin/batch-tally"', 'bin/batch-tally'],
+      ['cp -R "$plugin" "$tmp/plug"; "$tmp/plug/hooks/batch-step.sh"', 'hooks/batch-step.sh'],
+      ['cp -R "$plugin" "$tmp/"; "$tmp/batch/bin/batch-tally"', 'bin/batch-tally'],
+      ['PATH=$root:$PATH; batch-id', 'bin/batch-id'],
+      ['echo x >"$tmp/bin/batch-gh"; "$tmp/bin/batch-gh"', ''],
+      ["check builder 2 'batch-land 1'", ''],
+    ]
+    const misread = LINES.filter(([line, want]) => { const { runs, unread } = scriptsOf(line); return (unread.length ? 'unread' : runs.join(' ')) !== want }).map(([line]) => line)
+    check(`the scripts a line of a shell test runs are read, or named as unread (misread: ${misread.join(' | ') || 'none'})`, !misread.length)
     const tests = fs.readdirSync(__dirname).filter((f) => f.endsWith('.sh') && !['affected.sh', 'env.sh', 'run.sh'].includes(f))
     let pairs = 0
     const lost = tests.flatMap((t) => {
       const { runs, unread } = scriptsOf(fs.readFileSync(path.join(__dirname, t), 'utf8'))
       pairs += runs.length
-      const own = scripts.find((f) => path.basename(f, '.sh') === `batch-${path.basename(t, '.sh')}`)
-      return [...runs.filter((f) => !picks(f, t)).map((f) => `${t} for ${f}`), ...unread.map((x) => `what ${t} runs by ${x}`), ...(own && !runs.includes(own) ? [`that ${t} runs ${own}`] : [])]
+      const namesake = scripts.find((f) => path.basename(f, '.sh') === `batch-${path.basename(t, '.sh')}`)
+      return [...runs.filter((f) => !picks(f, t)).map((f) => `${t} for ${f}`), ...unread.map((x) => `what ${t} runs by ${x}`), ...(namesake && !runs.includes(namesake) ? [`that ${t} runs ${namesake}`] : [])]
     })
     check(`affected.sh knows each real script a shell test runs (${pairs} pairs in ${tests.length} tests; missing: ${lost.join(', ') || 'none'})`, tests.length > 20 && !lost.length)
+    const unheld = tests.filter((t) => ![t, 'workflow.cjs'].every((x) => picked(`tests/batch/${t}`).includes(x)))
+    check(`a changed shell test picks itself and this file, which reads what it runs (not: ${unheld.join(', ') || 'none'})`, !unheld.length)
   }
 
   // The payloads every run above sent: the scripts' own check (lib/common.py, payload) takes each, so the workflow's

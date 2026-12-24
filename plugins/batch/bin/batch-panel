@@ -99,7 +99,8 @@ VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
 TOKEN = secrets.token_urlsafe(24)
 PASSED = setting("BATCH_PASSED_LABEL", "batch-passed")
 LANDING = "batch-landing"  # batch-land's marker
-# Whether the repository's own auto-merge takes a ready PR: with BATCH_LAND=ready only, as batch-land reads it.
+# Whether batch-land leaves a ready PR to the repository's own auto-merge: BATCH_LAND=ready. A repository may turn it on
+# without that setting too; the panel doesn't know, and under gh batch-land turns it off as it lands the PR.
 AUTO = setting("BATCH_LAND", "gh") == "ready"
 
 
