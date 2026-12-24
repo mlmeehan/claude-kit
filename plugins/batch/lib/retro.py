@@ -44,8 +44,6 @@ FIGURES = {
     **{f"{k}_per_issue": f"{k.replace('_', ' ')} for each merged issue, rounds that merged nothing counted, rounds still waiting not" for k in rounds.KINDS},
 }
 JUDGING = ("triage", "decide", "build", "spec", "standards", "refute", "refute2", "fix")  # the roles whose model shapes a round's work
-# A topic put in BATCH_SETTLE_TOPICS: proposed as settle alone, which asks for the evidence above.
-SETS_TOPIC = re.compile(r"\bBATCH_SETTLE_TOPICS\s*=\s*[\"']?\w")
 KINDS = ("setting", "run", "plugin", "settle")  # run: an argument of /batch:batch, which has no setting
 # The workflow's own guardrails, which no retro proposes to change: whose paths are the owner's, and what must pass.
 GUARDRAILS = re.compile(r"\b(BATCH_OWNER_PATHS|BATCH_GATE|BATCH_PR_GATE|BATCH_PREFLIGHT|BATCH_BUILDER_DENY|BATCH_SKIP_LABELS)\b")
@@ -370,8 +368,6 @@ def checked(p, held):
         raise Refused("a proposal is `approved` true or false, the owner's word")
     if GUARDRAILS.search(f"{p['what']} {p['change']}"):
         raise Refused(f"{GUARDRAILS.pattern[4:-3].replace('|', ', ')} are the workflow's guardrails: no retro changes them")
-    if p["kind"] != "settle" and SETS_TOPIC.search(f"{p['what']} {p['change']}"):
-        raise Refused("a topic for BATCH_SETTLE_TOPICS is proposed as settle, with its topic; an empty value, which turns it off, as a setting")
     out = {**text, "kind": p["kind"], "figure": p["figure"], "approved": p["approved"], "before": held["all"]["figures"][p["figure"]]}
     if p["kind"] == "settle":
         if p.get("topic") not in MAY_SETTLE:

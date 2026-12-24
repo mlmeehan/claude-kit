@@ -77,47 +77,47 @@ const b64 = (p, flag = '--b64') => {
   const m = PAY(flag).exec(p || '')
   return m ? Buffer.from(m[1], 'base64').toString('utf8') : ''
 }
+// runbook(x): the real batch-runbook run for section x. section(x): the words it prints.
+const runbook = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' })
+const section = (x) => runbook(x).stdout
+// sandbox(name, tools): a folder of its own for a real script to run in, gone when the tests end: a git repository with
+// empty settings and the fake commands in tools ({ file: text }). env: this process's without its BATCH_* variables,
+// with the folder as the project.
+const sandbox = (name, tools) => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), `batch-${name}-`))
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }))
+  spawnSync('git', ['init', '-q', dir])
+  fs.writeFileSync(path.join(dir, 'batch.env'), '')
+  for (const [file, text] of Object.entries(tools)) fs.writeFileSync(path.join(dir, file), text, { mode: 0o755 })
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BATCH_')))
+  return { dir, env: { ...env, BATCH_ROOT: dir, BATCH_SETTINGS: path.join(dir, 'batch.env'), BATCH_STATE: path.join(dir, 'state') } }
+}
 // commentOf(prompt): the verdict comment the real batch-panel round posts for a round step's payload, run against a
-// fake gh in a folder of its own (one, made the first time), so the words the owner reads are the script's own.
-let panelDir = null
+// fake gh, so the words the owner reads are the script's own.
+let panelBox = null
 const commentOf = (prompt) => {
-  const os = require('os')
-  if (!panelDir) {
-    panelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-panel-'))
-    process.on('exit', () => fs.rmSync(panelDir, { recursive: true, force: true }))
-    spawnSync('git', ['init', '-q', panelDir])
-    fs.writeFileSync(path.join(panelDir, 'batch.env'), '')
-    fs.writeFileSync(path.join(panelDir, 'gh'), `#!/usr/bin/env python3
+  panelBox = panelBox || sandbox('panel', { gh: `#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 if "-X" in a: open(os.environ["FIX"] + "/posted", "w").write(json.load(sys.stdin)["body"])
 elif a[1] == "repos/{owner}/{repo}": print(json.dumps({"owner": {"login": "own"}}))
 else: print("[]")
-`, { mode: 0o755 })
-  }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BATCH_')))
-  Object.assign(env, { FIX: panelDir, BATCH_GH: path.join(panelDir, 'gh'), BATCH_ROOT: panelDir, BATCH_SETTINGS: path.join(panelDir, 'batch.env'), BATCH_STATE: path.join(panelDir, 'state') })
-  fs.rmSync(path.join(panelDir, 'posted'), { force: true })
-  const r = spawnSync('python3', [path.join(plugin, 'bin', 'batch-panel'), 'round'], { cwd: panelDir, env, input: b64(prompt), encoding: 'utf8', timeout: 30000 })
-  return r.status === 0 && fs.existsSync(path.join(panelDir, 'posted')) ? fs.readFileSync(path.join(panelDir, 'posted'), 'utf8') : `(no comment: exit ${r.status}, ${r.stderr})`
+` })
+  const { dir, env } = panelBox, posted = path.join(dir, 'posted')
+  fs.rmSync(posted, { force: true })
+  const r = spawnSync('python3', [path.join(plugin, 'bin', 'batch-panel'), 'round'], { cwd: dir, env: { ...env, FIX: dir, BATCH_GH: path.join(dir, 'gh') }, input: b64(prompt), encoding: 'utf8', timeout: 30000 })
+  return r.status === 0 && fs.existsSync(posted) ? fs.readFileSync(posted, 'utf8') : `(no comment: exit ${r.status}, ${r.stderr})`
 }
 // routeOf(scores): the route the real batch-jev works out for a decision whose answers are these probabilities, against a
 // fake curl, so what the script takes for Jev's word is what batch-jev prints. A null score: no answer to that question.
-let jevDir = null
+let jevBox = null
 const routeOf = (scores) => {
-  const os = require('os')
-  if (!jevDir) {
-    jevDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-jev-'))
-    process.on('exit', () => fs.rmSync(jevDir, { recursive: true, force: true }))
-    spawnSync('git', ['init', '-q', jevDir])
-    fs.writeFileSync(path.join(jevDir, 'batch.env'), '')
-    fs.writeFileSync(path.join(jevDir, 'curl'), '#!/usr/bin/env bash\ncat >/dev/null\nprintf \'%s\\n200\' "$ANSWERS"\n', { mode: 0o755 })
-  }
+  jevBox = jevBox || sandbox('jev', { curl: '#!/usr/bin/env bash\ncat >/dev/null\nprintf \'%s\\n200\' "$ANSWERS"\n' })
+  const { dir, env } = jevBox
   const all = { is_decision: 0.9, policy: 0.1, data_migration: 0, adr_change: 0.2, spending_or_terms: 0.05, product_direction: 0.9, sources_settle: 0.1, ...scores }
   const ANSWERS = JSON.stringify({ answers: Object.fromEntries(Object.entries(all).filter(([, p]) => p !== null).map(([k, noul]) => [k, { noul }])) })
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BATCH_')))
-  Object.assign(env, { ANSWERS, TYPESAFE_API_KEY: 'k', PATH: `${jevDir}:${env.PATH}`, BATCH_ROOT: jevDir, BATCH_SETTINGS: path.join(jevDir, 'batch.env') })
-  const r = spawnSync(path.join(plugin, 'bin', 'batch-jev'), ['--set', 'decision', '--state', '{}'], { cwd: jevDir, env, encoding: 'utf8', timeout: 30000 })
+  const r = spawnSync(path.join(plugin, 'bin', 'batch-jev'), ['--set', 'decision', '--state', '{}'],
+    { cwd: dir, env: { ...env, ANSWERS, TYPESAFE_API_KEY: 'k', PATH: `${dir}:${env.PATH}` }, encoding: 'utf8', timeout: 30000 })
   return JSON.parse(r.stdout).route
 }
 // Every payload a fake was handed: [label, base64, sum]. The scripts' own check (lib/common.py, payload) reads them all
@@ -574,8 +574,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     check('  a long one is cut', r.builder_notes[0].note.length <= 300)
     ;({ r } = await run({}))
     check('with none, the result says nothing of them', !('builder_notes' in r) && !/builder_notes/.test(r.next))
-    const sec = (s) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [s], { encoding: 'utf8' }).stdout
-    check('the runbook tells the builder what a note is for, and the owner\'s session what to do with it', /`open_notes`/.test(sec('Build')) && /contradicts the code/.test(sec('Build')) && /`builder_notes`/.test(sec('Rounds')))
+    check('the runbook tells the builder what a note is for, and the owner\'s session what to do with it', /`open_notes`/.test(section('Build')) && /contradicts the code/.test(section('Build')) && /`builder_notes`/.test(section('Rounds')))
   }
   // A command that fails says why: its exit and its error reach the reasons and the log, not only "died".
   {
@@ -642,6 +641,16 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     const answer = { settled: [{ id: 'd1', answer: 'the short one', sources: ['docs/x.md: "short"'] }] }
     const settledIn = (prompts) => JSON.parse(/\nSettled decisions: (.*)/.exec(prompts.pr)[1])
     check("batch-jev's route for it names that topic alone", JSON.stringify([product.owner, product.why]) === '[true,["product_direction"]]')
+    // The owner's topics are the decision set's (lib/jev.json) but for its two other questions. batch-jev's route, this
+    // script and the rounds' records each hold a copy, which none of them can read from there.
+    const topics = Object.keys(JSON.parse(fs.readFileSync(path.join(plugin, 'lib', 'jev.json'), 'utf8')).decision).filter((k) => !['is_decision', 'sources_settle'].includes(k)).sort().join()
+    const copies = {
+      'bin/batch-jev': routeOf(Object.fromEntries(topics.split(',').map((t) => [t, 0.9]))).why,
+      'workflows/batch.js': new Function(`${(/^const SETTLE_TOPIC = .*$/m.exec(src) || [])[0]}\n${(/^const OWNER_TOPICS = .*$/m.exec(src) || [])[0]}\nreturn OWNER_TOPICS`)(),
+      'lib/escalations.py': ((/^TOPICS = \(\n *#[^\n]*\n([^\n]*)\n/m.exec(fs.readFileSync(path.join(plugin, 'lib', 'escalations.py'), 'utf8')) || [])[1] || '').match(/[a-z_]+/g) || [],
+    }
+    const apart = Object.entries(copies).filter(([, xs]) => [...xs].sort().join() !== topics).map(([f, xs]) => `${f}: ${xs.join()}`)
+    check(`every copy of the owner's topics is lib/jev.json's (${topics}; apart: ${apart.join(' | ') || 'none'})`, topics.split(',').length === 5 && !apart.length)
     // Empty, the default: every prompt, payload and record as it was before there was a setting, whatever Jev's route.
     for (const jev of [{}, { d1: product }]) {
       const { r, calls, prompts } = await run({ decideSays: { ...answer, jev } })
@@ -649,7 +658,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
 Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":"r","sources":[]}]`))
       check('  its word settles, as before', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,2,3]'
         && b64(prompts['ask #2']) === '{"title":"t2","batch":"2026-12-05-1","questions":[],"answers":[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""]}]}')
-      check('  the PR step is given what it was', prompts.pr.includes('Settled decisions: [{"n":1,"settled":[]},{"n":2,"settled":[{"id":"d1","answer":"the short one","sources":["docs/x.md: \\"short\\""]}]},{"n":3,"settled":[]}]\nNot merged this batch: []') && !/BATCH_SETTLE_TOPICS/.test(prompts.pr) && count2(calls, 'pr') === 1)
+      check('  the PR step is given what it was', prompts.pr.includes('Settled decisions: [{"n":1,"settled":[]},{"n":2,"settled":[{"id":"d1","answer":"the short one","sources":["docs/x.md: \\"short\\""]}]},{"n":3,"settled":[]}]\n') && count2(calls, 'pr') === 1)
       check("  and the round's record has nothing new", Object.keys(r.measured).join() === 'max,parallel,land,jev,failures,held,built')
     }
     // Set: settled, and marked as the setting's wherever the owner reads it.
@@ -657,15 +666,24 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     let { r, prompts, logs } = await run({ settles: 'product_direction', decideSays: { ...answer, jev: { d1: product } } })
     check('with it set, one that is the owner\'s for product direction alone settles, and the issue builds', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,2,3]' && !r.waiting.some((w) => w.number === 2))
     check('  the Decider is told so', /\nBATCH_SETTLE_TOPICS=product_direction is set: /.test(prompts['decide #2']))
+    check("  and, plainly, to return Jev's route for every decision it settles, since one without it is the owner's", /\nReturn in `jev`, under its id, Jev's whole route for every decision you settle, .*: one without its route goes to the owner\.\n/.test(prompts['decide #2'])
+      && /With the setting on, return in `jev`, under its id, Jev's whole route for every decision you settle/.test(section('Decider')))
     check("  its answer is saved with the setting as the reason", JSON.stringify(JSON.parse(b64(prompts['ask #2'])).answers) === '[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""],"setting":"BATCH_SETTLE_TOPICS=product_direction"}]')
     check("  the PR's DECISIONS too", settledIn(prompts)[1].settled[0].setting === 'BATCH_SETTLE_TOPICS=product_direction' && /name the setting as its reason/.test(prompts.pr))
-    check('  the record says which', JSON.stringify(r.measured.settle_topics) === '[{"number":2,"id":"d1","by":"setting"}]')
+    check('  the record says which', JSON.stringify(r.measured.rulings) === '[{"number":2,"id":"d1","by":"setting","setting":"BATCH_SETTLE_TOPICS=product_direction"}]')
     check('  and the log', logs.some((x) => /^#2: BATCH_SETTLE_TOPICS settled d1/.test(x)))
     // An issue that also asked the owner is triaged again once answered, and its triage finds that decision made already.
     ;({ r, calls: again, prompts } = await run({ settles: 'product_direction', tasks: [2], answerSeq: [[2]], decideSays: { ...answer, jev: { d1: product } } }))
     check("one settled before its issue waited on the owner is in the PR's DECISIONS still", r.merged.includes(2) && count2(again, 'triage #2') === 2 && count2(again, 'decide #2') === 1
       && JSON.stringify(settledIn(prompts)[2]) === '{"n":2,"settled":[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""],"setting":"BATCH_SETTLE_TOPICS=product_direction"}]}')
-    check('  and the PR step looks for one an earlier round settled', /`## Decided` section/.test(prompts.pr))
+    // One an earlier round settled is in its issue's Decided section alone: this round's triage finds it decided, whatever
+    // became of the setting, or of Jev, since.
+    for (const [how, o] of [['on', { settles: 'product_direction' }], ['empty', {}], ['on and Jev down', { settles: 'product_direction', jevDown: true }], ['on and Jev off', { settles: 'product_direction', noJev: true }]]) {
+      const { r, prompts } = await run({ ...o, asks: [] })
+      check(`with the setting ${how}, the PR's DECISIONS name it for one an earlier round settled`, r.merged.includes(2)
+        && /\nIn DECISIONS, [^\n]*`## Decided` section says was settled because of the setting BATCH_SETTLE_TOPICS[^\n]*name the setting as its reason/.test(prompts.pr))
+    }
+    check('  as the runbook tells the PR step', /`## DECISIONS`[^\n]*`## Decided` section says was settled because of the setting `BATCH_SETTLE_TOPICS`/.test(section('PR')))
     // One its triage finds open again (its answer wasn't saved) is decided again: the last word counts, once.
     const twiceAsked = { settles: 'product_direction', tasks: [2], askAgain: [2], answerSeq: [[2]] }
     const later = (jev) => [{ ...answer, jev: { d1: product } }, { settled: [{ id: 'd1', answer: 'the long one', sources: [] }], jev: { d1: jev } }]
@@ -696,16 +714,16 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
       const put = JSON.parse(b64(prompts['ask #2']))
       check(`with it set, ${how} goes to the owner, and the issue waits`, put.answers.length === 0 && put.questions.length === 1 && put.questions[0].id === 'd1' && put.questions[0].question === "what's q"
         && put.questions[0].recommendation === 'the short one' && /docs\/x\.md/.test(put.questions[0].why) && !r.merged.includes(2) && r.waiting.some((w) => w.number === 2))
-      check('  the record says so', JSON.stringify(r.measured.settle_topics) === '[{"number":2,"id":"d1","by":"owner"}]')
+      check('  the record says so', JSON.stringify(r.measured.rulings) === '[{"number":2,"id":"d1","by":"owner"}]')
     }
     // One Jev sees no owner topic in settles as it does without the setting, and isn't the setting's.
     ;({ r, prompts } = await run({ settles: 'product_direction', decideSays: { ...answer, jev: { d1: routeOf({ product_direction: 0.3 }) } } }))
     check("with it set, one with no owner topic settles as before, the setting not named", r.merged.includes(2)&& JSON.stringify(settledIn(prompts)[1].settled[0]) === '{"id":"d1","answer":"the short one","sources":["docs/x.md: \\"short\\""]}' && !/setting/.test(b64(prompts['ask #2'])))
-    check('  the record tells the two apart', JSON.stringify(r.measured.settle_topics) === '[{"number":2,"id":"d1","by":"decider"}]')
+    check('  the record tells the two apart', JSON.stringify(r.measured.rulings) === '[{"number":2,"id":"d1","by":"decider"}]')
     ;({ r } = await run({ settles: 'product_direction', decideSays: { ...answer, jev: { d1: { owner: false, why: [] } } } }))
     check('  its scores left out or not', r.merged.includes(2))
     ;({ r, prompts } = await run({ settles: 'product_direction', decideSays: { escalate: [{ id: 'd1', question: 'q', recommendation: 'r', options: [], recommended: -1, why: 'not sure' }], jev: { d1: product } } }))
-    check("one the Decider isn't confident of is the owner's still", JSON.parse(b64(prompts['ask #2'])).questions[0].why === 'not sure' && !r.merged.includes(2) && JSON.stringify(r.measured.settle_topics) === '[]')
+    check("one the Decider isn't confident of is the owner's still", JSON.parse(b64(prompts['ask #2'])).questions[0].why === 'not sure' && !r.merged.includes(2) && JSON.stringify(r.measured.rulings) === '[]')
     // Without Jev the setting does nothing: the prompt, the question and the record are those of a run without it.
     for (const [how, o] of [['off', { noJev: true }], ['down', { jevDown: true }]]) {
       const says = { ...o, decideSays: { ...answer, jev: { d1: product } } }
@@ -713,9 +731,8 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
       check(`with Jev ${how}, nothing settles, the setting on or not`, r.waiting.some((w) => w.number === 2) && prompts['decide #2'] === was.prompts['decide #2'] && prompts['ask #2'] === was.prompts['ask #2'] && JSON.stringify(r.measured) === JSON.stringify(was.r.measured))
     }
     ;({ r } = await run({ settles: 'policy', decideSays: { ...answer, jev: { d1: routeOf({ product_direction: 0.1, policy: 0.9 }) } } }))
-    check('a value the script does not know turns nothing on', !('settle_topics' in r.measured))
-    const sec = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' }).stdout
-    check("the Decider's section has the rule its prompt points to, and the retro's says where the topic goes", /`BATCH_SETTLE_TOPICS`/.test(sec('Decider')) && /`\["product_direction"\]`/.test(sec('Decider')) && /BATCH_SETTLE_TOPICS=product_direction/.test(sec('Retro')))
+    check('a value the script does not know turns nothing on', !('rulings' in r.measured))
+    check("the Decider's section has the rule its prompt points to, and the retro's says where the topic goes", /`BATCH_SETTLE_TOPICS`/.test(section('Decider')) && /`\["product_direction"\]`/.test(section('Decider')) && /BATCH_SETTLE_TOPICS=product_direction/.test(section('Retro')))
     check("  and the README's Settings lists it", /^\| `BATCH_SETTLE_TOPICS` \| none \| .*`product_direction`.*`BATCH_JEV=1`/m.test(fs.readFileSync(path.join(plugin, 'README.md'), 'utf8')))
   }
   ;({ prompts } = await run({ decideDies: true }))
@@ -1044,7 +1061,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, calls, prompts, trace } = await run(S))
     const id1 = `review-${r.batch}-0-r1`
     check("with BATCH_SETTLE_TOPICS set, a review's decision settles under it and goes back to the fixer", r.outcome === 'merged' && given(prompts, 'fix r2')[0].answer === 'keep it'
-      && JSON.stringify(r.measured.settle_topics) === JSON.stringify([{ number: 1, id: id1, by: 'setting' }]) && JSON.parse(b64(prompts['ask #1 r1'])).answers[0].setting === 'BATCH_SETTLE_TOPICS=product_direction')
+      && JSON.stringify(r.measured.rulings) === JSON.stringify([{ number: 1, id: id1, by: 'setting', setting: 'BATCH_SETTLE_TOPICS=product_direction' }]) && JSON.parse(b64(prompts['ask #1 r1'])).answers[0].setting === 'BATCH_SETTLE_TOPICS=product_direction')
     check("  the PR's DECISIONS have it, with its question", JSON.stringify(said(prompts.pr)) === JSON.stringify([{ id: id1, question: 'SECRET keep or change?', answer: 'keep it', sources: ['doc'], setting: 'BATCH_SETTLE_TOPICS=product_direction' }]) && count2(calls, 'pr') === 1)
     check('  as they never had with the setting empty', said((await run(U)).prompts.pr).length === 0)
     const late = { ...S, findIn: [2], ciSeq: ['fail'] }
@@ -1492,9 +1509,41 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, calls, prompts } = await run({ prSeq: ['refused', 'refused y'], gateSeq: [{}], gateAlways: { failed: ['a'] } }))
     check('a refusal repaired before the round stopped does not use up the one repair after it', r.pr === 9 && count2(calls, 'pr repair') === 2 && count2(calls, 'pr') === 3 && r.reasons[1] === UNREAD
       && /The last try was refused: check_y fails at f2:3/.test(prompts.pr))
-    const sec = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' }).stdout
+    // With BATCH_SETTLE_TOPICS on: the PR the round ends with names the setting for what it settled, however many tries it took.
+    const SETTLED = { ...STOP, settles: 'product_direction', decideSays: { settled: [{ id: 'd1', answer: 'the short one', sources: [] }], jev: { d1: routeOf({}) } } }
+    const byIt = (p) => JSON.parse(/\nSettled decisions: (.*)/.exec(p)[1]).find((x) => x.n === 2).settled.map((x) => x.setting).join()
+    const ruling = '[{"number":2,"id":"d1","by":"setting","setting":"BATCH_SETTLE_TOPICS=product_direction"}]'
+    let trace
+    ;({ r, calls, prompts, trace } = await run({ ...SETTLED, prSeq: ['refused'] }))
+    check('with BATCH_SETTLE_TOPICS on, refused then opened: both tries are given what it settled, and nothing is left to tell the PR', r.outcome === 'escalated' && r.pr === 9 && r.draft && count2(calls, 'pr repair') === 1
+      && JSON.stringify(trace.filter((t) => t.startsWith('pr\n')).map(byIt)) === '["BATCH_SETTLE_TOPICS=product_direction","BATCH_SETTLE_TOPICS=product_direction"]'
+      && prompts.pr.includes(SAY) && r.reasons.length === 2 && r.reasons[1] === UNREAD && JSON.stringify(r.measured.rulings) === ruling)
+    ;({ r, calls } = await run({ ...SETTLED, prSeq: ['refused', 'refused y'] }))
+    check('  refused twice: no PR and no third try to tell one, both refusals its reasons, and the record still says what it settled', r.outcome === 'failed' && r.pr === null && count2(calls, 'pr repair') === 1 && count2(calls, 'pr') === 2
+      && r.reasons.length === 4 && !has(r, /DECISIONS/) && r.reasons.includes('the PR did not open: check_x fails at f1:2') && r.reasons.includes('it still did not open after its repair: check_y fails at f2:3') && JSON.stringify(r.measured.rulings) === ruling)
+
+    // The gate had not finished: its run goes on in the worktree the repair works in.
+    const GOING = { gateSeq: [{ pending: 99 }], prSeq: ['refused'] }, STILL = /^the gate had not finished: its run goes on, logging to /
+    ;({ r, calls, prompts } = await run(GOING))
+    check('stopped on a gate still running, the repair is told of its run: where, at which head, and what a change does to it', r.pr === 9 && r.draft && count2(calls, 'gate') === 8 && count2(calls, 'pr repair') === 1
+      && prompts['pr repair'].includes(` The gate's run at ${H(1)} may still be going in that worktree, logging to /state/gate/1-batch-x/${H(1)}.log. A change there, committed or not, fails it, which is fine once you push: its result counts for nothing then. Don't stop it or wait for it; with nothing to push, change nothing there, since its result still counts.`))
+    const OVER = "the gate had not finished, and its run no longer counts for the branch: the PR's repair pushed after it started"
+    check("  once it pushed, no reason reads as if that run's result were the branch's", JSON.stringify(r.reasons) === JSON.stringify([OVER, UNREAD]) && commentOf(prompts.round).includes(`- ${OVER}`) && !/its run goes on/.test(b64(prompts.round)))
+    ;({ r } = await run({ ...GOING, prSeq: ['refused', 'refused y'] }))
+    check('  nor with no PR after it', r.outcome === 'failed' && r.reasons[0] === OVER && !r.reasons.some((x) => STILL.test(x)))
+    ;({ r } = await run({ ...GOING, deaths: { 'pr repair': 1 } }))
+    check('  a repair that died may have pushed: said as that', r.reasons[0] === `${OVER.replace('pushed', 'died, and may have pushed,')}` && r.reasons[1] === DEAD)
+    for (const x of ['rerun', 'blocked']) {
+      ;({ r } = await run({ ...GOING, repairSeq: [x] }))
+      check(`  one that pushed nothing (${x}) leaves the run's result the branch's`, STILL.test(r.reasons[0]))
+    }
+    ;({ r, prompts } = await run({ deaths: { gate: 8 }, prSeq: ['refused'] }))
+    check('a gate step that died may have left a run going: the repair is told, and the reason stays', /The gate's run at [0-9a-f]{40} may still be going in that worktree\. /.test(prompts['pr repair']) && r.reasons[0] === 'the gate step died')
+    ;({ prompts } = await run({ ...STOP, prSeq: ['refused'] }))
+    check('with no run left going, it is told of none', !/may still be going/.test(prompts['pr repair']))
+    check('the runbook tells the repair of it, and the owner whose result it is', /may still be going/.test(section('Repair')) && /no longer counts for the branch/.test(section('Until green')))
     check("the runbook says it where the owner, the gater and the PR step read: one repair, one more try, and no review or gate of what it pushed",
-      /stopped before its PR step[^\n]*one repair and one more try[^\n]*no review and no gate/.test(sec('Until green')) && /round has already stopped[^\n]*nothing reviews or gates what you push/.test(sec('Repair')) && /first line of the body[^\n]*no review and no gate/.test(sec('PR')))
+      /stopped before its PR step[^\n]*one repair and one more try[^\n]*no review and no gate/.test(section('Until green')) && /round has already stopped[^\n]*nothing reviews or gates what you push/.test(section('Repair')) && /first line of the body[^\n]*no review and no gate/.test(section('PR')))
   }
 
   // The command steps' JSON is the script's, parsed here: an exit it doesn't expect, or a last line that isn't JSON of
@@ -1797,10 +1846,9 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   const orphans = [...heads].filter((x) => !named.has(x) && !owner.has(x))
   check(`every runbook section is named by a prompt or read only by the owner (orphans: ${orphans.join(', ') || 'none'})`, !orphans.length)
   // batch-runbook prints a "## " section up to the next, and a "### " one inside it (the owner's reference) up to its next.
-  const rb = (x) => spawnSync(path.join(plugin, 'bin', 'batch-runbook'), [x], { encoding: 'utf8' })
-  const cmdSec = rb('Command').stdout, landSec = rb('Land').stdout, ciSec = rb('ci').stdout
+  const cmdSec = section('Command'), landSec = section('Land'), ciSec = section('ci')
   check('batch-runbook gives the Command section alone, and a reference subsection up to the next',
-    /^## Command\n/.test(cmdSec) && !/\n## /.test(cmdSec) && /^### Land\n/.test(landSec) && !/\n##/.test(landSec) && /^### CI\n/.test(ciSec) && rb('No such').status === 1)
+    /^## Command\n/.test(cmdSec) && !/\n## /.test(cmdSec) && /^### Land\n/.test(landSec) && !/\n##/.test(landSec) && /^### CI\n/.test(ciSec) && runbook('No such').status === 1)
   const stale = OWNER_ONLY.filter((x) => !heads.has(x.toLowerCase()))
   check(`every owner-only section is in the runbook (stale: ${stale.join(', ') || 'none'})`, !stale.length)
 
@@ -1816,7 +1864,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   // owner's copy), and asks for no runbook read. The other four roles still read their section.
   {
     const def = (r) => fs.readFileSync(path.join(plugin, 'agents', `${r}.md`), 'utf8')
-    const cmdDef = def('batch-command'), cmdSec = spawnSync(path.join(plugin, 'bin', 'batch-runbook'), ['Command'], { encoding: 'utf8' }).stdout
+    const cmdDef = def('batch-command'), cmdSec = section('Command')
     const RULES = ['as a single Bash call|as one Bash call', 'no `; echo \\$\\?`, no `2>&1`, no pipe', 'in the foreground with that timeout', 'character for character', 'exits 65', 'Run it once', 'the last line it printed, exactly as printed', 'no note, no second line, no code fence', 'How the script reads it', 'a note on a line of its own']
     const miss = RULES.filter((x) => !new RegExp(x).test(cmdDef) || !new RegExp(x).test(cmdSec))
     const reading = ['batch-reader', 'batch-builder', 'batch-gater', 'batch-runner'].filter((r) => !/batch-runbook '<section>'/.test(def(r)))
@@ -1831,6 +1879,16 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     const bins = fs.readdirSync(path.join(plugin, 'bin')).filter((f) => f.startsWith('batch-'))
     const odd = [...bins.filter((b) => !listed.has(b)), ...[...listed].filter((b) => !bins.includes(b)).map((b) => `${b} (no such script)`)]
     check(`the README lists every command in bin/, and no other (${odd.join(', ') || 'ok'})`, bins.length > 20 && !odd.length)
+  }
+
+  // The plugin's scripts this file runs, as its own text names them: a change to one has to run this file, and the rule
+  // for workflow scripts lists them.
+  {
+    const runs = [...new Set([...fs.readFileSync(__filename, 'utf8').matchAll(/'(bin|hooks)', '(batch-[\w.-]+)'/g)].map((m) => `${m[1]}/${m[2]}`))]
+    const rule = fs.readFileSync(path.join(__dirname, '..', '..', '.claude', 'rules', 'workflow-scripts.md'), 'utf8')
+    const odd = runs.filter((f) => !rule.includes(`\`${f.split('/')[1]}\``)
+      || !spawnSync(path.join(__dirname, 'affected.sh'), ['--list', `plugins/batch/${f}`], { encoding: 'utf8' }).stdout.split('\n').some((t) => ['workflow.cjs', 'tests/batch/run.sh'].includes(t)))
+    check(`affected.sh and .claude/rules/workflow-scripts.md know each real script this file runs (${runs.length} run; missing: ${odd.join(', ') || 'none'})`, runs.length >= 5 && !odd.length)
   }
 
   // The payloads every run above sent: the scripts' own check (lib/common.py, payload) takes each, so the workflow's

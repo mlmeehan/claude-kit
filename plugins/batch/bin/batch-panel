@@ -395,7 +395,7 @@ def settled_lately():
     for p in sorted(escalations.FILES.glob("*.json"), key=lambda p: [int(x) for x in re.findall(r"\d+", p.stem)], reverse=True)[:SETTLED_MAX]:
         try:
             for d in escalations.settled(escalations.refresh(escalations.load(p.stem), {}, marks)):
-                out.append({"batch": p.stem, **{k: d[k] for k in ("issue", "id", "question", "answer", "sources")}, "setting": escalations.setting_of(d), "differs": d.get("differs")})
+                out.append({"batch": p.stem, **{k: d[k] for k in ("issue", "id", "question", "answer", "sources")}, "setting": d.get("setting"), "differs": d.get("differs")})
         except (KeyError, TypeError, AttributeError):
             continue  # a file of another shape: the page still shows the rest
         if len(out) >= SETTLED_MAX:

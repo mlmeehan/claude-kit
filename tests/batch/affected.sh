@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # tests/batch/affected.sh [--list] [FILE...]: run only the tests that cover FILEs (default: what `git diff HEAD` names,
 # plus new files under plugins/ and tests/), instead of all of tests/run.sh. --list prints the choice without running it.
-#   workflows/*.js, agents/*, reference/*, tests/batch/workflow.cjs    node tests/batch/workflow.cjs
+#   workflows/*.js, agents/*, reference/*, tests/batch/workflow.cjs    node tests/batch/workflow.cjs, which also holds this file to
+#     and tests/batch/affected.sh                                      the scripts it runs
 #   plugins/batch/README.md                                            workflow.cjs and capacity.sh, which read it
 #   bin/batch-<x>, hooks/batch-<x>.sh                                  tests/batch/<x>.sh, else every batch test;
 #                                                                      plus workflow.cjs for the scripts it runs
@@ -33,13 +34,12 @@ add() {
 for f in "$@"; do
   f=${f#"$top"/} f=${f#./}
   case $f in
-    tests/batch/affected.sh) ;;
-    plugins/batch/workflows/*.js | plugins/batch/agents/* | plugins/batch/reference/* | tests/batch/workflow.cjs) add workflow.cjs ;;
+    plugins/batch/workflows/*.js | plugins/batch/agents/* | plugins/batch/reference/* | tests/batch/workflow.cjs | tests/batch/affected.sh) add workflow.cjs ;;
     plugins/batch/README.md) add workflow.cjs; add capacity.sh ;;
     plugins/batch/bin/batch-* | plugins/batch/hooks/batch-*.sh)
       b=${f##*/} t=${f##*/batch-} t=${t%.sh}.sh
       if [[ $t != env.sh && $t != run.sh && -f $here/$t ]]; then add "$t"; else add ALL; fi
-      case $b in batch-land | batch-runbook | batch-guard.sh) add workflow.cjs ;; esac ;;
+      case $b in batch-land | batch-runbook | batch-jev | batch-panel | batch-guard.sh) add workflow.cjs ;; esac ;;
     plugins/*/.claude-plugin/* | .claude-plugin/* | README.md | tests/manifests.sh) add manifests.sh ;;
     tests/batch/round.py) add tally.sh ;;
     tests/batch/env.sh | tests/batch/run.sh | plugins/batch/*) add ALL ;;

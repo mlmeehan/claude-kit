@@ -55,7 +55,7 @@ for arg in sys.argv[2:]:
         escs.append({"uid": f"pr{k}", "kind": "pr", "topics": ["owner-paths"], "asked_at": end, "ended_at": None if o["pr"] == "open" else end + 600, "outcome": {"owner": "merged"}.get(o["pr"], o["pr"]), "choice": None})
     d = state / "history"
     paths = (d / "bucket" / batch / f"wf_{k}" / "round.json", d / "bucket" / batch / f"wf_{k}" / "escalations.json") if o["bucket"] else (d / f"{batch}.json", d / "escalations" / f"{batch}.json")
-    for p, v in zip(paths, (rec, {"schema": 1, "batch": batch, "imported": False, "decisions": [{"issue": issues[0], "id": "S", "topics": [], "outcome": "settled", "answer": "SECRET"}, *({"issue": issues[0], "id": f"S{i}", "topics": ["product_direction"], "outcome": "settled", "answer": "SECRET", "setting": "BATCH_SETTLE_TOPICS", **x} for i, x in enumerate(o["by_setting"]))], "escalations": escs})):
+    for p, v in zip(paths, (rec, {"schema": 1, "batch": batch, "imported": False, "decisions": [{"issue": issues[0], "id": "S", "topics": [], "outcome": "settled", "answer": "SECRET"}, *({"issue": issues[0], "id": f"S{i}", "topics": ["product_direction"], "outcome": "settled", "answer": "SECRET", "setting": "BATCH_SETTLE_TOPICS=product_direction", **x} for i, x in enumerate(o["by_setting"]))], "escalations": escs})):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(v))
 EOF
@@ -210,15 +210,6 @@ retro --offline
 check "with it set, rounds are a group of their own" q '.current.settings.BATCH_SETTLE_TOPICS == "product_direction" and .current.all.rounds == 2 and .others[0].all.rounds == 5'
 check "  how many it settled, and how many of those the owner would have chosen otherwise" q '.current.owner.settled_by == {"decider": {"settled": 2, "differs": 0, "share": 0}, "setting": {"settled": 4, "differs": 1, "share": 0.25}}'
 check "  the whole beside the rounds before it" q '.current.all.figures.differs_share == 0.167 and .others[0].all.figures.differs_share == 0'
-# The setting takes the evidence a topic does: as a plain setting it would go past it. Turning it off needs none.
-afresh
-rounds '{"k": 1}' '{"k": 2}' '{"k": 3}' '{"k": 4}' '{"k": 5}'
-for x in '.change = "BATCH_SETTLE_TOPICS=product_direction"' '.what = "set BATCH_SETTLE_TOPICS = product_direction"' '.kind = "run" | .change = "BATCH_SETTLE_TOPICS=\"product_direction\""'; do
-    done_ "[$(proposal setting | jq -c "$x")]"
-    check "BATCH_SETTLE_TOPICS is proposed as settle, with its evidence, never otherwise" test "$rc" = 1 && check "  saying so" grep -q 'proposed as settle' "$tmp/err"
-done
-done_ "[$(proposal setting | jq -c '.what = "ask the owner again" | .change = "BATCH_SETTLE_TOPICS="')]"
-check "  emptying it is a setting like any other" test "$rc" = 0
 
 # Ending a retro.
 afresh

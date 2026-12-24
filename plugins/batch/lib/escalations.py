@@ -41,7 +41,6 @@ TOPICS = (
 # The id workflows/batch.js gives a question the review raises: the batch's (none before it gave one), then its finding's.
 REVIEW_ID = re.compile(r"review-(\d{4}-\d{2}-\d{2}-\d+-)?(again\.)?\d+-r\d+(-\d+)?")
 OF_KIND = {"task": "task", "notready": "nothing-to-build", "stuck": "stuck"}
-SETTLE_SETTING = "BATCH_SETTLE_TOPICS"  # named by each decision it settled (the runbook, Decider)
 PICK = object()  # no pick given: work it out from the text
 
 
@@ -130,11 +129,6 @@ def settled(f):
     return [d for d in f["decisions"] if d["outcome"] == "settled"]
 
 
-def setting_of(d):
-    """The setting that let this one settle, as .claude/batch.env gives it (BATCH_SETTLE_TOPICS=product_direction), or None."""
-    return f"{d['setting']}={','.join(d['topics'])}" if d.get("setting") else None
-
-
 def before(n, q):
     """The number of a question asked before there was a log: the same however often it is read."""
     return f"{n}.{q.get('asked_at')}.{zlib.crc32(str(q.get('id')).encode()):08x}"
@@ -213,15 +207,15 @@ def scores(route):
 def decisions(its):
     """Each open choice the round's triage or its review found, and what the Decider did with it: settled, escalated,
     unanswered, or died. The last word on each counts: an issue answered in time is triaged again. With Jev off the
-    workflow sends the owner what the Decider settled. With BATCH_SETTLE_TOPICS on, its result says what became of each
-    decision the Decider settled (measured, settle_topics): one the setting settled has it as `setting`, with its topic,
-    and one it sent to the owner was escalated."""
+    workflow sends the owner what the Decider settled. With BATCH_SETTLE_TOPICS on, its result says what it ruled on
+    each decision the Decider settled (measured, rulings): one the setting settled has it as `setting`, as the owner sets
+    it (BATCH_SETTLE_TOPICS=product_direction), with its topic, and one it sent to the owner was escalated."""
     out, choices, raised = {}, {}, {}
     for run in its:
         measured = run.result.get("measured")
         measured = measured if isinstance(measured, dict) else {}
         no_jev = measured.get("jev") is False
-        taken = {(x.get("number"), short(x.get("id"))): x.get("by") for x in rounds.dicts(measured.get("settle_topics"))}
+        rulings = {(x.get("number"), short(x.get("id"))): x for x in rounds.dicts(measured.get("rulings"))}
         for label, r in answers(run):
             fix = re.fullmatch(r"fix r(\d+)", label)
             if fix:
@@ -238,7 +232,7 @@ def decisions(its):
                 continue
             settled = {short(d.get("id")): d for d in rounds.dicts((r or {}).get("settled"))}
             sent = {short(d.get("id")): d for d in rounds.dicts((r or {}).get("escalate"))}
-            back = [i for i in settled if no_jev or taken.get((n, i)) == "owner"]
+            back = [i for i in settled if no_jev or rulings.get((n, i), {}).get("by") == "owner"]
             sent = {**{i: settled.pop(i) for i in back}, **sent}
             jev = {short(i): v for i, v in r["jev"].items()} if not no_jev and r and isinstance(r.get("jev"), dict) else {}
             # A review's Decider is asked only what that pass raised, never triage's choices again.
@@ -247,12 +241,12 @@ def decisions(its):
                 # A Decider with Jev off may say so here, in words of its own: only a route has a list of why.
                 route = jev.get(i) if isinstance(jev.get(i), dict) and isinstance(jev[i].get("why"), list) else None
                 what = "died" if r is None else "escalated" if i in sent else "settled" if i in settled else "unanswered"
-                by_setting = what == "settled" and taken.get((n, i)) == "setting"
+                setting = rulings.get((n, i), {}).get("setting") if what == "settled" else None
                 if what == "died":
                     topics = ["decider-died"]
                 elif what == "unanswered":
                     topics = ["decider-unanswered"]
-                elif what == "settled" and not by_setting:
+                elif what == "settled" and not setting:
                     topics = []
                 else:
                     topics = ["no-jev"] if route is None else [t for t in route["why"] if t in TOPICS] or ["decider"]
@@ -260,7 +254,7 @@ def decisions(its):
                 out[(n, i)] = {"issue": n, "id": str((settled.get(i) or sent.get(i) or {}).get("id") or i), "outcome": what, "topics": topics, "scores": scores(route),
                                "sources_settle": (route or {}).get("sources_settle"), "question": str((put.get(i) or sent.get(i) or {}).get("question") or ""),
                                "answer": str(d.get("answer") or ""), "sources": [str(s) for s in d.get("sources") or []] if isinstance(d.get("sources"), list) else [],
-                               **({"setting": SETTLE_SETTING} if by_setting else {})}
+                               **({"setting": str(setting)} if setting else {})}
     return [out[k] for k in sorted(out)]
 
 
