@@ -586,7 +586,8 @@ const ruled = (d, choices, n) => {
 // decide: one Decider for an issue's open choices, as ruled takes it; null when it died.
 const decide = async (n, choices, ph, tag = '') => ruled(await step(`${ctx()}
 Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${JEV ? ', and ask Jev the decision set for each' : ''}.${SETTLING ? `
-${SETTLING} is set: a decision that is the owner's for that topic alone may settle, by the section's rule for it.` : ''}
+${SETTLING} is set: a decision that is the owner's for that topic alone may settle, by the section's rule for it.
+Return in \`jev\`, under its id, Jev's whole route for every decision you settle, one no owner topic touches included: one without its route goes to the owner.` : ''}
 Decisions: ${JSON.stringify(choices)}`,
   { agentType: 'batch-reader', label: `decide #${n}${tag}`, phase: ph, schema: DECIDE }), choices, n)
 
@@ -1098,13 +1099,14 @@ const closes = merged.length ? `batch-pr closes ${merged.join(' ')}` : ''
 // one; else the PR step writes one sentence. A set title is checked like the Closes lines.
 const prTitle = conf.pr_title ? conf.pr_title.split('{batch}').join(id).split('{issues}').join(merged.map((n) => '#' + n).join(', ')) : ''
 // settingSaid: the merged issues' decisions BATCH_SETTLE_TOPICS settled this round, as text. The PR step is given them
-// among the settled ones, and told to say why they were; one an earlier round settled is in its issue's Decided section.
+// among the settled ones, and told to say why they were (SAY_SETTING). One an earlier round settled is in its issue's
+// Decided section alone, and this round may know nothing of the setting (emptied since, or Jev down), so it is told that always.
 const settingSaid = () => JSON.stringify(merged.flatMap((n) => bySetting[n] || []))
 const settledFor = (c) => (SETTLING ? [...c.settled.filter((x) => !marked(x)), ...(bySetting[c.number] || [])] : c.settled)
-const SAY_SETTING = `\nOne with a \`setting\` was settled without the owner because that setting allows it: in DECISIONS, name the setting as its reason. List there likewise each one that a merged issue's \`## Decided\` section says was settled because of ${SETTLING}, by an earlier round.`
+const SAY_SETTING = '\nIn DECISIONS, list also each one that a merged issue\'s `## Decided` section says was settled because of the setting BATCH_SETTLE_TOPICS, by an earlier round; for it, as for one above with a `setting`, name the setting as its reason: it was settled without the owner because that setting allows it.'
 const prStep = (note) => twice(() => step(`${ctx()}
 Section: PR. Open the batch PR, as a draft, from ${setup.branch} to main, its title ${prTitle ? `exactly ${JSON.stringify(prTitle)}` : 'one imperative sentence for the batch'}, with each issue's Acceptance and the batch's DECISIONS; return the one already open from that branch if there is one. ${closes ? `Its Closes lines are what \`${closes}\` prints, exactly: no other issue.` : 'It closes no issue: no Closes line.'} When it is refused, return pr 0 and the refusal as why.
-Settled decisions: ${JSON.stringify(chosen.filter((c) => merged.includes(c.number)).map((c) => ({ n: c.number, settled: settledFor(c) })))}${SETTLING ? SAY_SETTING : ''}
+Settled decisions: ${JSON.stringify(chosen.filter((c) => merged.includes(c.number)).map((c) => ({ n: c.number, settled: settledFor(c) })))}${SAY_SETTING}
 Not merged this batch: ${JSON.stringify(stuck)}${note ? `\n${note}` : ''}${prUnread ? `\nSay in the body's first line that ${prUnread}, and nowhere that this head was reviewed, gated or passed.` : ''}`,
   { agentType: 'batch-runner', label: 'pr', phase: 'Ship', schema: SHIP }))
 // A relay's ok is taken only with everything it stands for: no why, a draft from the branch, closing what merged.

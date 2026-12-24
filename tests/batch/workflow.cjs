@@ -658,7 +658,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
 Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":"r","sources":[]}]`))
       check('  its word settles, as before', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,2,3]'
         && b64(prompts['ask #2']) === '{"title":"t2","batch":"2026-12-05-1","questions":[],"answers":[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""]}]}')
-      check('  the PR step is given what it was', prompts.pr.includes('Settled decisions: [{"n":1,"settled":[]},{"n":2,"settled":[{"id":"d1","answer":"the short one","sources":["docs/x.md: \\"short\\""]}]},{"n":3,"settled":[]}]\nNot merged this batch: []') && !/BATCH_SETTLE_TOPICS/.test(prompts.pr) && count2(calls, 'pr') === 1)
+      check('  the PR step is given what it was', prompts.pr.includes('Settled decisions: [{"n":1,"settled":[]},{"n":2,"settled":[{"id":"d1","answer":"the short one","sources":["docs/x.md: \\"short\\""]}]},{"n":3,"settled":[]}]\n') && count2(calls, 'pr') === 1)
       check("  and the round's record has nothing new", Object.keys(r.measured).join() === 'max,parallel,land,jev,failures,held,built')
     }
     // Set: settled, and marked as the setting's wherever the owner reads it.
@@ -666,6 +666,8 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     let { r, prompts, logs } = await run({ settles: 'product_direction', decideSays: { ...answer, jev: { d1: product } } })
     check('with it set, one that is the owner\'s for product direction alone settles, and the issue builds', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,2,3]' && !r.waiting.some((w) => w.number === 2))
     check('  the Decider is told so', /\nBATCH_SETTLE_TOPICS=product_direction is set: /.test(prompts['decide #2']))
+    check("  and, plainly, to return Jev's route for every decision it settles, since one without it is the owner's", /\nReturn in `jev`, under its id, Jev's whole route for every decision you settle, .*: one without its route goes to the owner\.\n/.test(prompts['decide #2'])
+      && /With the setting on, return in `jev`, under its id, Jev's whole route for every decision you settle/.test(section('Decider')))
     check("  its answer is saved with the setting as the reason", JSON.stringify(JSON.parse(b64(prompts['ask #2'])).answers) === '[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""],"setting":"BATCH_SETTLE_TOPICS=product_direction"}]')
     check("  the PR's DECISIONS too", settledIn(prompts)[1].settled[0].setting === 'BATCH_SETTLE_TOPICS=product_direction' && /name the setting as its reason/.test(prompts.pr))
     check('  the record says which', JSON.stringify(r.measured.rulings) === '[{"number":2,"id":"d1","by":"setting","setting":"BATCH_SETTLE_TOPICS=product_direction"}]')
@@ -674,7 +676,14 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, calls: again, prompts } = await run({ settles: 'product_direction', tasks: [2], answerSeq: [[2]], decideSays: { ...answer, jev: { d1: product } } }))
     check("one settled before its issue waited on the owner is in the PR's DECISIONS still", r.merged.includes(2) && count2(again, 'triage #2') === 2 && count2(again, 'decide #2') === 1
       && JSON.stringify(settledIn(prompts)[2]) === '{"n":2,"settled":[{"id":"d1","question":"what\'s q","answer":"the short one","sources":["docs/x.md: \\"short\\""],"setting":"BATCH_SETTLE_TOPICS=product_direction"}]}')
-    check('  and the PR step looks for one an earlier round settled', /`## Decided` section/.test(prompts.pr))
+    // One an earlier round settled is in its issue's Decided section alone: this round's triage finds it decided, whatever
+    // became of the setting, or of Jev, since.
+    for (const [how, o] of [['on', { settles: 'product_direction' }], ['empty', {}], ['on and Jev down', { settles: 'product_direction', jevDown: true }], ['on and Jev off', { settles: 'product_direction', noJev: true }]]) {
+      const { r, prompts } = await run({ ...o, asks: [] })
+      check(`with the setting ${how}, the PR's DECISIONS name it for one an earlier round settled`, r.merged.includes(2)
+        && /\nIn DECISIONS, [^\n]*`## Decided` section says was settled because of the setting BATCH_SETTLE_TOPICS[^\n]*name the setting as its reason/.test(prompts.pr))
+    }
+    check('  as the runbook tells the PR step', /`## DECISIONS`[^\n]*`## Decided` section says was settled because of the setting `BATCH_SETTLE_TOPICS`/.test(section('PR')))
     // One its triage finds open again (its answer wasn't saved) is decided again: the last word counts, once.
     const twiceAsked = { settles: 'product_direction', tasks: [2], askAgain: [2], answerSeq: [[2]] }
     const later = (jev) => [{ ...answer, jev: { d1: product } }, { settled: [{ id: 'd1', answer: 'the long one', sources: [] }], jev: { d1: jev } }]
