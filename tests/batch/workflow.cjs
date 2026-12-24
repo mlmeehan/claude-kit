@@ -1898,7 +1898,13 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-sum-'))
     fs.writeFileSync(path.join(dir, 'batch.env'), 'BATCH_GATE=true\n')
     const py = 'import json, sys\nsys.path.insert(0, sys.argv[1])\nfrom common import payload\nbad = []\nfor l, b, s in json.load(sys.stdin):\n    try:\n        payload(b, s)\n    except Exception as e:\n        bad.append(f"{l}: {e}")\nprint(json.dumps(bad))'
-    const v = spawnSync('python3', ['-I', '-c', py, path.join(plugin, 'lib')], { input: JSON.stringify(payloads), encoding: 'utf8', env: { ...process.env, BATCH_ROOT: dir, BATCH_SETTINGS: path.join(dir, 'batch.env') } })
+    // From a file, not `input`: past the socket's 8 KB buffer, macOS sometimes loses the end of a socket's input, and
+    // the script then waits on it for ever.
+    const sent = path.join(dir, 'payloads.json')
+    fs.writeFileSync(sent, JSON.stringify(payloads))
+    const stdin = fs.openSync(sent)
+    const v = spawnSync('python3', ['-I', '-c', py, path.join(plugin, 'lib')], { stdio: [stdin, 'pipe', 'pipe'], encoding: 'utf8', env: { ...process.env, BATCH_ROOT: dir, BATCH_SETTINGS: path.join(dir, 'batch.env') } })
+    fs.closeSync(stdin)
     let bad = ['the check did not run: ' + (v.stderr || '').trim()]
     try { bad = JSON.parse(v.stdout) } catch {}
     const texts = payloads.map(([, b]) => Buffer.from(b, 'base64').toString('utf8'))
