@@ -111,11 +111,12 @@ rm "$repo/kinds.txt"
 # --- .githooks/pre-commit: git scans each commit in the folder it is made in. kit is a clone with the hook on, and the
 # session's folder; old is a worktree of it, on a branch from before there was a hook.
 kit=$tmp/kit old=$tmp/old commit="git com""mit"
+export GIT_CONFIG_GLOBAL=/dev/null # this machine's own core.hooksPath, if any, stays out of it
 git init -q "$kit" && git -C "$kit" config user.email t@example.com && git -C "$kit" config user.name t
 git -C "$kit" config commit.gpgsign false
 git -C "$kit" commit -q --allow-empty -m init && git -C "$kit" worktree add -q -b old "$old"
 mkdir -p "$kit/.githooks" "$kit/.claude/hooks" "$kit/tests"
-cp "$root/.githooks/pre-commit" "$kit/.githooks/"; cp "$root/.claude/hooks/commit-guard.sh" "$kit/.claude/hooks/"
+cp "$root/.githooks/"* "$kit/.githooks/"; cp "$root/.claude/hooks/commit-guard.sh" "$kit/.claude/hooks/"
 cp "$root/tests/privacy.sh" "$kit/tests/"; cp "$root/.gitleaks.toml" "$kit/"
 git -C "$kit" add . && git -C "$kit" commit -q -m kit && git -C "$kit" worktree add -q -b new "$tmp/new"
 git -C "$kit" config core.hooksPath "$kit/.githooks"
@@ -195,8 +196,8 @@ bash_call "$commit -m 'say why git -c core.hooksPath=x is refused'"
 check "a message that mentions it passes" test -z "$out"
 bash_call "$commit -F - <<'EOF'"$'\n'"git -c core.hooksPath=x com""mit isn't allowed"$'\n'"nor is git config --unset core.hooksPath"$'\n'"EOF"
 check "  a heredoc's too" test -z "$out"
-turn_on="git config core.hooksPath $(git -C "$kit" rev-parse --show-toplevel)/.githooks"
-for off in "" .githooks "$tmp/new/.githooks" "$old/.githooks" "$tmp/none"; do
+hooks=$(git -C "$kit" rev-parse --show-toplevel)/.githooks turn_on=$hooks/setup
+for off in "" .githooks "$tmp/new/.githooks" "$old/.githooks"; do
   if [[ -n $off ]]; then git -C "$kit" config core.hooksPath "$off"; else git -C "$kit" config --unset core.hooksPath; fi
   bash_call "$commit -m x"
   check "core.hooksPath '${off#"$tmp"/}': denied, with the command that turns the scan on" says "$turn_on"
@@ -210,13 +211,70 @@ guard="$tmp/new/.claude/hooks/commit-guard.sh"; bash_call "$commit -m x"
 check "a session in a worktree of the clone: passes" test -z "$out"
 guard="$kit/.claude/hooks/commit-guard.sh"
 mv "$kit/.githooks" "$tmp/away"; bash_call "$commit -m x"
-check "a main checkout without the hook: denied, saying so" says "has no .githooks/pre-commit"
+check "a checkout without .githooks: denied, saying so" says "has no .githooks/setup"
+guard="$tmp/new/.claude/hooks/commit-guard.sh"; bash_call "$commit -m x"
+check "a worktree whose main checkout has none: denied, saying so" says "has no .githooks/pre-commit"
+guard="$kit/.claude/hooks/commit-guard.sh"
 mv "$tmp/away" "$kit/.githooks"
 out=$(echo 'not json' | "$guard"); status=$?
 check "bad input: exit 0, silent" test $status = 0 -a -z "$out"
-mkdir -p "$tmp/norepo/.claude/hooks" && cp "$guard" "$tmp/norepo/.claude/hooks/"
+mkdir -p "$tmp/norepo/.claude/hooks" && cp "$guard" "$tmp/norepo/.claude/hooks/" && cp -R "$kit/.githooks" "$tmp/norepo/"
 guard="$tmp/norepo/.claude/hooks/commit-guard.sh"; bash_call "$commit -m x"; status=$?
 check "a guard in no repository: exit 0, silent" test $status = 0 -a -z "$out"
+
+# --- .githooks/setup: turn the hook on in this clone, and leave hooks that aren't this repo's alone
+# setup DIR ARG...: DIR's own copy, run from elsewhere. path_is WANT: what the clone's core.hooksPath is now.
+setup() { out=$(cd / && "$1/.githooks/setup" "${@:2}" 2>&1); status=$?; }
+path_is() { test "$(git -C "$kit" config --local core.hooksPath)" = "$1"; }
+off() { git -C "$kit" config --unset core.hooksPath; }
+off; setup "$kit" --check
+check "--check, off: 1, with the command that turns it on" test "$status:$(grep -cF "$hooks/setup" <<<"$out")" = 1:1
+check "  and changes nothing" path_is ""
+setup "$kit"
+check "setup turns it on, and says so ($out)" test "$status:$(grep -c 'is on now' <<<"$out")" = 0:1
+check "  by the main checkout's absolute path" path_is "$hooks"
+setup "$kit"
+check "  run again: on already" test "$status:$(grep -c 'is on already' <<<"$out")" = 0:1
+setup "$kit" --check
+check "--check, on: 0" test $status = 0
+off; setup "$tmp/new"
+check "from a linked worktree: the main checkout's path still" path_is "$hooks"
+for wrong in .githooks ./.githooks "$tmp/new/.githooks" "$tmp/moved/.githooks"; do
+  git -C "$kit" config core.hooksPath "$wrong"; setup "$kit"
+  check "'${wrong#"$tmp"/}', a path that git would lose: put right" path_is "$hooks"
+done
+mkdir -p "$tmp/mine" "$tmp/other/.githooks" && git init -q "$tmp/other"
+for mine in "$tmp/mine" "$tmp/other/.githooks" /dev/null; do
+  git -C "$kit" config core.hooksPath "$mine"; setup "$kit"
+  check "'${mine#"$tmp"/}', not this repo's: left, and named" test "$status:$(grep -cF "$mine" <<<"$out")" = 1:1
+  check "  unchanged" path_is "$mine"
+done
+off; printf '[core]\n\thooksPath = /mine/for/all\n' >"$tmp/global"
+GIT_CONFIG_GLOBAL=$tmp/global setup "$kit"
+check "hooks set for every repository: left, and named" test "$status:$(grep -c /mine/for/all <<<"$out")" = 1:1
+check "  unchanged" path_is ""
+printf '#!/bin/sh\n' >"$kit/.git/hooks/pre-push"; chmod +x "$kit/.git/hooks/pre-push"; setup "$kit"
+check "the clone's own hook, which would stop running: left off, and named" test "$status:$(grep -c pre-push <<<"$out")" = 1:1
+check "  unchanged" path_is ""
+rm "$kit/.git/hooks/pre-push"
+# As a session starts: the command in .claude/settings.json, silent but for what changed or needs the owner.
+start=$(jq -r '.hooks.SessionStart[].hooks[].command' "$root/.claude/settings.json" 2>/dev/null)
+session() { out=$(cd "$tmp" && CLAUDE_PROJECT_DIR=$1 bash -c "${start:-false}" 2>&1); status=$?; }
+told() { test $status = 0 && jq -r .systemMessage <<<"$out" 2>/dev/null | grep -qF -- "$1"; }
+session "$kit"
+check "a session starting turns it on, and tells the owner" told "is on now"
+check "  on" path_is "$hooks"
+session "$kit"
+check "  the next one is silent" test $status = 0 -a -z "$out"
+git -C "$kit" config core.hooksPath "$tmp/mine"; session "$kit"
+check "  one that can't tells the owner why, and starts" told "$tmp/mine"
+bash_call_kit() { guard="$kit/.claude/hooks/commit-guard.sh"; bash_call "$commit -m x"; }
+bash_call_kit
+check "  and a commit there is denied, naming what is set" says "$tmp/mine"
+session "$tmp/norepo"
+check "a session in no repository: exit 0, silent" test $status = 0 -a -z "$out"
+setup "$kit" --wrong
+check "a wrong argument: 2" test $status = 2
 
 # --- manifests.sh: the marketplace, the README and each plugin's manifest agree
 mk="$tmp/market" pj=plugins/one/.claude-plugin/plugin.json mj=.claude-plugin/marketplace.json

@@ -33,19 +33,13 @@ if [[ $words =~ $skip ]]; then
 fi
 shopt -s nocasematch
 if [[ $words =~ $over || $words =~ $change ]]; then
-  deny "it sets core.hooksPath, which would skip the pre-commit hook that keeps personal data out of a public repo. Commit without that; another repository doesn't have this clone's setting, so it needs no override. To turn the hook on, run its command on its own first."
+  deny "it sets core.hooksPath, which would skip the pre-commit hook that keeps personal data out of a public repo. Commit without that; another repository doesn't have this clone's setting, so it needs no override. To turn the hook on, run .githooks/setup on its own first."
 fi
 shopt -u nocasematch
 
-# On: core.hooksPath is the main checkout's .githooks, by its absolute path. Git looks a relative one up in each
-# worktree, and one in a linked worktree goes when that worktree does; either way it then runs no hook, and says nothing.
-main=$(git -C "$(dirname "$0")" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
-[[ -n $main ]] || exit 0
-hooks=$main/.githooks
-if [[ ! -x $hooks/pre-commit ]]; then
-  deny "the main checkout, $main, has no .githooks/pre-commit, so nothing scans this commit for personal data. Bring that checkout up to date with main first."
-fi
-now=$(git -C "$main" config --type=path --get core.hooksPath 2>/dev/null)
-[[ $now == /* && $now -ef $hooks ]] ||
-  deny "the pre-commit hook that keeps personal data out of a public repo isn't on in this clone. Turn it on, once, with a command of its own, then commit: git config core.hooksPath $(printf %q "$hooks")"
+# On, as .githooks/setup judges it: its words say why not, and what to do.
+setup=$(dirname "$0")/../../.githooks/setup
+[[ -x $setup ]] || deny "this checkout has no .githooks/setup, so nothing scans this commit for personal data. Bring it up to date with main first."
+why=$("$setup" --check 2>/dev/null)
+[[ $? == 1 ]] && deny "$why Do that with a command of its own, then commit."
 exit 0

@@ -7,6 +7,11 @@
     "baseRef": "head"
   },
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}\"/.githooks/setup --session", "timeout": 10 }]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",

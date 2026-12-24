@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# .githooks/setup [--check | --session]: turn this repo's git hooks on in this clone, every worktree of it included.
+# That is core.hooksPath, set to the main checkout's .githooks by its absolute path: git looks a relative path up in
+# each worktree, and one in a linked worktree goes when that worktree does; either way it then runs no hook and says
+# nothing. Such a path is put right. Any other hooks, the clone's own or another folder's, are left alone and named.
+#   (none)      turns them on; exits 0 when they are on, 1 when it can't, saying why
+#   --check     changes nothing; exits 0 when they are on, 1 when not, saying what to do
+#   --session   Claude Code's SessionStart hook (.claude/settings.json): turns them on, tells the owner only when that
+#               changed something or couldn't be done, and always exits 0, so it never breaks a session
+# Exits 2 in no repository, or on a wrong argument.
+set -uo pipefail
+mode=${1:-}
+case $mode in "" | --check | --session) ;; *) echo "usage: .githooks/setup [--check | --session]" >&2; exit 2 ;; esac
+
+# end CODE WORDS: say it, as the mode does, and exit.
+end() {
+  if [[ $mode == --session ]]; then
+    [[ -z $2 ]] || jq -n --arg m "$2" '{systemMessage: $m}' 2>/dev/null || echo "$2"
+    exit 0
+  fi
+  [[ -z $2 ]] || echo "$2"
+  exit "$1"
+}
+# common DIR: the git folder DIR's worktrees share, or nothing.
+common() { (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P); }
+
+here=$(cd "$(dirname "$0")" && pwd)
+main=$(git -C "$here" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+[[ -n $main ]] || { [[ $mode == --session ]] || echo ".githooks/setup: $here is in no git repository" >&2; end 2 ""; }
+hooks=$main/.githooks
+scan="the pre-commit hook, which scans each commit for personal data,"
+[[ -x $hooks/pre-commit ]] ||
+  end 1 "The main checkout, $main, has no .githooks/pre-commit, so nothing scans a commit for personal data. Bring that checkout up to date with main first."
+
+now() { git -C "$main" config --type=path --get core.hooksPath 2>/dev/null; }
+is_on() { local p; p=$(now) && [[ $p == /* && $p -ef $hooks ]]; }
+if is_on; then
+  [[ $mode == --session ]] && end 0 ""
+  end 0 "In this clone $scan is on already."
+fi
+
+# Not on. Whose is what is set: this repo's by a path git would lose (relative, gone, or a worktree's), or another's?
+set_to=$(now) instead="To use this repo's instead: git config core.hooksPath $(printf %q "$hooks")"
+if [[ -n $set_to ]]; then
+  if [[ ${set_to##*/} != .githooks ]] || [[ $set_to == /* && -d $set_to && $(common "$set_to") != "$(common "$main")" ]]; then
+    end 1 "In this clone $scan is off: core.hooksPath is $set_to, which isn't this repo's, so it is left alone. $instead"
+  fi
+else
+  own=
+  for h in "$(common "$main")"/hooks/*; do
+    [[ -f $h && -x $h && $h != *.sample ]] && own+=" ${h##*/}"
+  done
+  [[ -z $own ]] ||
+    end 1 "In this clone $scan is off: the clone has git hooks of its own (${own# }), which would stop running. $instead"
+fi
+[[ $mode == --check ]] && end 1 "In this clone $scan is off. Turn it on, once: $(printf %q "$hooks/setup")"
+err=$(git -C "$main" config core.hooksPath "$hooks" 2>&1)
+is_on || end 1 "In this clone $scan is off, and git didn't take the setting: ${err:-no reason given}"
+end 0 "In this clone $scan is on now, for every worktree."
