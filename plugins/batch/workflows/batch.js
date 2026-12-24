@@ -1415,9 +1415,10 @@ for (;;) {
 // stopped the round. Refused, it gets one repair and one more try, no loop: with no PR open, a later round builds the
 // same issues again. That repair is no review and no gate, so reviewedHead and gate stay what they were, and the reasons
 // say what it pushed had neither (prUnread; a rerun pushed nothing). A gate's run left going (gateLeft) reads the
-// worktree it works in: batch-gate fails a run whose worktree changed and keys each result by its head, so none passes
-// falsely, but once the repair pushed, that run is no longer the branch's, and the reason that named it says so. A PR
-// step that died, or a PR that isn't the batch's, is nothing a change to the branch can fix.
+// worktree it works in: batch-gate keys each result by its head and fails a run that ends on a changed worktree, so a push
+// never passes by it. A change undone before it ends is one it can't see, so the repair is told to make none it won't
+// push. Once the repair pushed, that run is no longer the branch's, and the reason that named it says so. A PR step that
+// died, or a PR that isn't the batch's, is nothing a change to the branch can fix.
 if (!ship && !prFailed) {
   ship = await openPr()
   if (!ship && prForeign) reasons.push(`the PR did not open: ${prWhy}`)
