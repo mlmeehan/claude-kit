@@ -531,7 +531,7 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     && JSON.stringify(r.measured.built.map((b) => b.number)) === '[1,2,3]' && r.measured.built[2].after.includes(1) && r.measured.built.every((b) => Array.isArray(b.blocked_by)) && !('chosen' in r.measured))
   check('an issue sharing a file with a chosen one stays in the round, built after it', !r.dropped.some((d) => d.number === 3) && calls.indexOf('build #3') > calls.indexOf('merge #1'))
   check('the rest merge', JSON.stringify(r.merged) === '[1,2,3]')
-  check('the queue is ranked in code, by batch-scope --queue', calls.includes('select') && !calls.includes('scope') && /\nbatch-scope --queue --max 10$/.test(prompts.select))
+  check('the queue is ranked in code, by batch-scope --queue, as far down as two waves of triage reach', calls.includes('select') && !calls.includes('scope') && /\nbatch-scope --queue --max 22$/.test(prompts.select))
   check('the start is one step, the settings, the Jev check and the PRs left landing; then the claim, then the panel', calls.slice(0, 3).join() === 'settings,batch id,panel' && /\nbatch-settings --start$/.test(prompts.settings) && /in the foreground with a Bash timeout of 600000 ms/.test(prompts.settings))
   check('a given id is claimed as given', /batch-id --claim 2026-12-05-1( |$)/m.test(prompts['batch id']))
 
@@ -876,16 +876,24 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('  and sends its telemetry records first', /^Run batch-tally --batch \d{4}-\d{2}-\d{2}-\d+ --send /.test(r.next))
   ;({ r, calls } = await run({ ...boss, order: [2] }))
   check('a round with only questions goes on to what comes next', r.outcome === 'nothing' && calls.includes('round') && /batch-next/.test(r.next))
+  // Triage fills the round: a second wave of twice what is missing, max + 2 at most, and never a third.
   const many = Array.from({ length: 40 }, (_, i) => i + 10)
+  const triaged = () => calls.filter((c) => c.startsWith('triage')).length
+  ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many.slice(0, 6) }))
+  check('a round past half full is still filled', triaged() === 20 && r.merged.length === 10 && !logs.some((l) => /left untriaged/.test(l)))
+  ;({ r, calls } = await run({ ...boss, order: many, asks: many.slice(0, 3) }))
+  check('  by a second wave of twice what is missing', triaged() === 14 && r.merged.length === 10)
   ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many.slice(0, 20) }))
-  check('triage goes on down the order, but for at most two waves', calls.filter((c) => c.startsWith('triage')).length === 24 && r.merged.length === 4
-    && logs.includes('triage stopped after 2 waves with the round under half full: 16 in the order left untriaged, for a later round to go on from'))
+  check('  of max + 2 at most, and no third wave', triaged() === 24 && r.merged.length === 4
+    && logs.includes('triage stopped after 2 waves with 4 of 10 places filled: 16 in the order left untriaged, for a later round to go on from'))
   ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many }))
-  check('  every issue waiting on a question still stops triage after two waves', calls.filter((c) => c.startsWith('triage')).length === 24 && r.outcome === 'nothing' && logs.some((l) => /left untriaged/.test(l)))
-  ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many.slice(0, 8) }))
-  check('  a round half full by its second wave logs no cap', calls.filter((c) => c.startsWith('triage')).length === 24 && !logs.some((l) => /left untriaged/.test(l)))
+  check('  every issue waiting on a question still stops triage after two waves', triaged() === 24 && r.outcome === 'nothing' && logs.some((l) => /left untriaged/.test(l)))
+  ;({ r, calls, logs } = await run({ ...boss, order: many.slice(0, 13), asks: many.slice(0, 6) }))
+  check('  an order that runs out first logs no cap', triaged() === 13 && r.merged.length === 7 && !logs.some((l) => /left untriaged/.test(l)))
   ;({ r, calls } = await run({ order: many, asks: [] }))
-  check('and no further', calls.filter((c) => c.startsWith('triage')).length === 12 && r.merged.length === 10 && r.dropped.filter((d) => d.why === 'round full').length === 2)
+  check('  a round its first wave fills triages no more', triaged() === 12 && r.merged.length === 10 && r.dropped.filter((d) => d.why === 'round full').length === 2)
+  ;({ r, calls, prompts } = await run({ order: many, asks: many.slice(0, 1) }, { max: 4 }))
+  check('  max is the places to fill', triaged() === 6 && r.merged.length === 4 && /\nbatch-scope --queue --max 10$/.test(prompts.select))
   ;({ r } = await run({ triageOnce: 1 }))
   check('a triage dead once is run again', r.merged.includes(1))
   ;({ r } = await run({ triageDies: 1 }))
@@ -1705,7 +1713,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     { label: 'sync r2', cmd: 'batch-branch sync 1-batch-x', model: 'haiku', o: { landSeq: [4, 0] }, n: 1, died: 2, no: 1, noOpt: { syncRefused: true }, noBy: 'exit 1, which it takes' },
     { label: 'ask #2', cmd: /^batch-panel ask --issue 2 --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 1, noOpt: { settleFails: true }, noBy: 'its answers unsaved' },
     { label: 'ask #4', cmd: /^batch-panel ask --issue 4 --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 2, noOpt: { askFails: true }, noBy: 'null' },
-    { label: 'select', cmd: 'batch-scope --queue --max 10', model: 'sonnet', n: 1, died: 1 },
+    { label: 'select', cmd: 'batch-scope --queue --max 22', model: 'sonnet', n: 1, died: 1 },
     { label: 'split #1', cmd: /^batch-split 1 --from-issue --sum \d+:[0-9a-f]{8}$/, model: 'haiku', o: { parts: { 1: ['a', 'b'] } }, n: 1, died: 2, no: 2, noOpt: { splitFails: true }, noBy: 'null' },
     { label: 'integration branch', cmd: "batch-branch setup 1 2026-12-05-1 origin/main --worktrees '/wt'", model: 'haiku', n: 1, died: 1 },
     { label: 'merge #1', cmd: /^batch-merge 2026-12-05-1 1 --into 1-batch-x --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 1 },

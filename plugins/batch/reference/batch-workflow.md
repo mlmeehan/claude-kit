@@ -91,7 +91,7 @@ The object's keys, all optional:
 - `milestone`: one milestone's number, in place of `issues` ([Scope](#scope)). Never both.
 - `exclude`: issues in a pending batch, or waiting on an owner answer.
 - `base`: `origin/main`, or a passed batch PR's branch, which then takes only the issues that need it.
-- `max`: 10.
+- `max`: 10, the most issues a round builds.
 - `parallel`: 3.
 - `land`: true ([Land](#land)). False labels a clean batch as passed and stops.
 
@@ -141,7 +141,7 @@ How the script reads it: the JSON a script prints must start the last line; a no
 
 ## Triage
 
-One agent per candidate, read against the batch's base (`git show <base>:<path>`). A round triages down the build order in waves of `max` + 2 issues until it is at least half full, and takes at most two waves, or one when it was given no issue and no milestone, since the queue's order is cut at `max` + 2: when questions and blockers keep it from filling, the rest of the order is left untriaged (the run log says how many), and a later round triages it then.
+One agent per candidate, read against the batch's base (`git show <base>:<path>`). A round triages down the build order until it is full (`max` issues to build), in at most two waves: the first of `max` + 2 issues, the second of twice as many as are still missing, `max` + 2 at most. When questions and blockers keep it from filling, the rest of the order is left untriaged (the run log says how many), and a later round triages it then.
 
 Triage is saved, so a round that doesn't build an issue loses none of it. Start from the latest comment on the issue that opens `## Agent Brief` and was posted by the repository's owner (`batch-gh repo view --json owner --jq .owner.login`) or by the batch App, `<BATCH_APP_SLUG>[bot]` (`BATCH_APP_SLUG` in the file `BATCH_APP_ENV` names, when it exists): if the claim still holds and the code it names hasn't changed since the commit it gives, return it. Otherwise write the brief afresh and post it with `batch-gh issue comment <n> --body-file -`, opening `## Agent Brief`: the base's sha, the brief, the files, and the decisions still open. An issue with nothing to build, or to be split, needs none: one to be split gets an Agent Split comment instead (below).
 
@@ -333,7 +333,7 @@ When the run names issues (a milestone differs as below), only they and what the
 
 ### Selection
 
-With no named issues and no milestone, `batch-scope --queue [--exclude <issues>] --max <max>` (with `--on <base>` for a round on a batch PR's branch) ranks the queue in code: the open issues labeled `ready-for-agent` or `needs-triage`, by a `P1` to `P3` label where there is one (none comes after `P3`), then how many of those issues wait on it, then age. It then skips as Scope does, and also skips one labeled `needs-info` or `ready-for-human`, or with open sub-issues or an open blocker outside the queue. `queue_empty` is true when nothing eligible is left past the order.
+With no named issues and no milestone, `batch-scope --queue [--exclude <issues>] --max <n>` (with `--on <base>` for a round on a batch PR's branch) ranks the queue in code, as far down as two waves of [triage](#triage) reach (`<n>` is 22 when `max` is 10): the open issues labeled `ready-for-agent` or `needs-triage`, by a `P1` to `P3` label where there is one (none comes after `P3`), then how many of those issues wait on it, then age. It then skips as Scope does, and also skips one labeled `needs-info` or `ready-for-human`, or with open sub-issues or an open blocker outside the queue. `queue_empty` is true when nothing eligible is left past the order.
 
 ### Leftovers
 
