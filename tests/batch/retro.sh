@@ -25,7 +25,7 @@ def step(label, role, phase, a, b, t0, out, issues=()):
     return {"label": label, "role": role, "phase": phase, "agent": label, "issues": list(issues), "start": t0 + a, "end": t0 + b, "answered": True, "turns": 1, "effort": "",
             "helpers": 0, "tokens_by_model": {"m": {"input_tokens": 1, "output_tokens": out, "cache_creation_input_tokens": 10, "cache_read_input_tokens": 100}}}
 for arg in sys.argv[2:]:
-    o = {"k": 1, "pr": "owner", "version": "v1", "settings": {"max": 10}, "n": 2, "bucket": False, "questions": [], "more": {}, "build_s": 300, **json.loads(arg)}
+    o = {"k": 1, "pr": "owner", "version": "v1", "settings": {"max": 10}, "n": 2, "bucket": False, "questions": [], "by_setting": [], "more": {}, "build_s": 300, **json.loads(arg)}
     k, n = o["k"], o["n"]
     t0, end = T + k * 3600, T + k * 3600 + 700 + o["build_s"]
     b = o["build_s"] - 300
@@ -55,7 +55,7 @@ for arg in sys.argv[2:]:
         escs.append({"uid": f"pr{k}", "kind": "pr", "topics": ["owner-paths"], "asked_at": end, "ended_at": None if o["pr"] == "open" else end + 600, "outcome": {"owner": "merged"}.get(o["pr"], o["pr"]), "choice": None})
     d = state / "history"
     paths = (d / "bucket" / batch / f"wf_{k}" / "round.json", d / "bucket" / batch / f"wf_{k}" / "escalations.json") if o["bucket"] else (d / f"{batch}.json", d / "escalations" / f"{batch}.json")
-    for p, v in zip(paths, (rec, {"schema": 1, "batch": batch, "imported": False, "decisions": [{"issue": issues[0], "id": "S", "topics": [], "outcome": "settled", "answer": "SECRET"}], "escalations": escs})):
+    for p, v in zip(paths, (rec, {"schema": 1, "batch": batch, "imported": False, "decisions": [{"issue": issues[0], "id": "S", "topics": [], "outcome": "settled", "answer": "SECRET"}, *({"issue": issues[0], "id": f"S{i}", "topics": ["product_direction"], "outcome": "settled", "answer": "SECRET", "setting": "BATCH_SETTLE_TOPICS=product_direction", **x} for i, x in enumerate(o["by_setting"]))], "escalations": escs})):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(v))
 EOF
@@ -198,7 +198,22 @@ rounds '{"k": 6, "questions": [{"noted": true}, {"changed": true}]}'
 retro --offline
 check "a note, or a change of mind, isn't the recommendation as it stood" q '.current.owner.settle.product_direction | .answered == 12 and .as_recommended == 10 and .enough == false'
 
+# What BATCH_SETTLE_TOPICS settled, beside what the Decider settled without it.
+afresh
+differs='{"differs": {"at": 1, "note": "SECRET note"}}'
+rounds '{"k": 1}' '{"k": 2}' '{"k": 3}' '{"k": 4}' '{"k": 5}'
+retro --offline
+check "nothing settled by the setting: none, and no share" q '.current.owner.settled_by == {"decider": {"settled": 5, "differs": 0, "share": 0}, "setting": {"settled": 0, "differs": 0, "share": null}}'
+on='"settings": {"max": 10, "BATCH_SETTLE_TOPICS": "product_direction"}'
+rounds "{\"k\": 6, $on, \"by_setting\": [{}, $differs]}" "{\"k\": 7, $on, \"by_setting\": [{}, {}]}"
+retro --offline
+check "with it set, rounds are a group of their own" q '.current.settings.BATCH_SETTLE_TOPICS == "product_direction" and .current.all.rounds == 2 and .others[0].all.rounds == 5'
+check "  how many it settled, and how many of those the owner would have chosen otherwise" q '.current.owner.settled_by == {"decider": {"settled": 2, "differs": 0, "share": 0}, "setting": {"settled": 4, "differs": 1, "share": 0.25}}'
+check "  the whole beside the rounds before it" q '.current.all.figures.differs_share == 0.167 and .others[0].all.figures.differs_share == 0'
+
 # Ending a retro.
+afresh
+rounds "{\"k\": 1, \"questions\": $ten}" '{"k": 2}' '{"k": 3}' '{"k": 4}' '{"k": 5}' '{"k": 6}'
 p=$(proposal setting)
 for bad in '{}' 'nonsense' '[1]' "[$p, $p, $p, $p]" "[$(jq -c '.figure = "speed"' <<<"$p")]" "[$(jq -c '.kind = "other"' <<<"$p")]" "[$(jq -c 'del(.approved)' <<<"$p")]" "[$(jq -c '.change = " "' <<<"$p")]" "[$(jq -c '.change = "BATCH_OWNER_PATHS=x"' <<<"$p")]" "[$(jq -c '.what = "drop BATCH_GATE"' <<<"$p")]"; do
     done_ "$bad"

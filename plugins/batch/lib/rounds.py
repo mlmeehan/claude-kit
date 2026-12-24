@@ -39,7 +39,7 @@ SLACK = 1.0  # seconds: a step starts this soon after the one it waited on
 MAX_FINDINGS = 20  # per lens and pass, workflows/batch.js's MAX_FINDINGS
 # The settings that change how a round goes, so two rounds are compared only when these are alike. Never a key, a
 # command that prints one, or an address.
-SHAPING = ("BATCH_JEV", "BATCH_JEV_MODEL", "BATCH_LAND", "BATCH_GATE", "BATCH_PR_GATE", "BATCH_GENERATED", "BATCH_OWNER_PATHS",
+SHAPING = ("BATCH_JEV", "BATCH_JEV_MODEL", "BATCH_SETTLE_TOPICS", "BATCH_LAND", "BATCH_GATE", "BATCH_PR_GATE", "BATCH_GENERATED", "BATCH_OWNER_PATHS",
            "BATCH_WORKTREE_GB", "BATCH_MIN_FREE_GB", "BATCH_MIN_MEM_GB", "BATCH_MAX_LOAD")
 # The kinds of reason an issue is left out for, in the words of versions of the workflow that gave no kind.
 LEFT_WORDS = (("waits on the owner", "owner-answer"), ("triage died", "triage-died"), ("too large", "split"), ("round full", "full"),

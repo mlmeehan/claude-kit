@@ -246,6 +246,12 @@ def owner(some):
         for d in (esc or {}).get("decisions", []):
             out["decisions"][d["outcome"]] = out["decisions"].get(d["outcome"], 0) + 1
     out["settled_differs"] = sum(len(escalations.marked_issues(esc)) for _, esc, _ in some if esc)
+    # Those BATCH_SETTLE_TOPICS settled, apart from those the Decider settled without it.
+    alone = [d for _, esc, _ in some if esc for d in escalations.settled(esc)]
+    out["settled_by"] = {}
+    for who, mine in (("decider", [d for d in alone if not d.get("setting")]), ("setting", [d for d in alone if d.get("setting")])):
+        marked = sum(bool(d.get("differs")) for d in mine)
+        out["settled_by"][who] = {"settled": len(mine), "differs": marked, "share": ratio(marked, len(mine), 3)}
     for t in MAY_SETTLE:
         # Only a question with no other topic: one that also touches a policy is the owner's whatever else it is.
         mine = [e for _, e in every if e["kind"] == "question" and e["topics"] == [t] and e["outcome"] == "answered"]

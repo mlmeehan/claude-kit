@@ -226,6 +226,17 @@ next
 into "$sha"
 check "a failing gate that leaves a file: its names, then the change" is '.failed == ["unit", "the gate changed the worktree"]'
 rm -f "$w/untracked.out"
+# Someone else's push while it runs, as the repair of a stopped round's refused PR may make: the same, never a pass.
+cfg "$slow_gate" 'BATCH_GATE_WAIT_S=1'
+touch "$tmp/slow"
+next
+A=$sha
+into "$A"
+next
+rm -f "$tmp/slow"
+cfg "$slow_gate" 'BATCH_GATE_WAIT_S=15'
+into "$A"
+check "a push while the gate runs: that run fails, the gate changed the worktree" is '.state == "fail" and .failed == ["the gate changed the worktree"]'
 
 # The preconditions: each refused, with no run started and no record.
 cfg "$pass_gate"

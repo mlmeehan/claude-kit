@@ -111,7 +111,7 @@ const CMD = S({ exit: INT, out: STR })
 // answers (null: Jev is off, and nothing was asked), landing the PRs left labeled batch-landing (null: not listed).
 // milestone: the run's, once GitHub said it is open (null: it isn't, and why is a problem; or the run has none).
 // startWord holds the parts to what the settings say, and the milestone to the one the run was given.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {}, milestone: {} })
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, settle_topics: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {}, milestone: {} })
 const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) &&
   (v.preflight ? !!v.preflight_ok && typeof v.preflight_ok.ok === 'boolean' && typeof v.preflight_ok.why === 'string' : v.preflight_ok === null) &&
   (v.milestone === null ? !A.milestone || v.problems.length > 0 : v.milestone === A.milestone) &&
@@ -359,6 +359,10 @@ if (conf.preflight && !conf.preflight_ok.ok) return { batch: A.batch || null, ou
 // Jev is optional and off unless the settings turn it on: then the start checked it answers.
 JEV = conf.jev_ok === true
 if (conf.jev && !JEV) log('Jev is unavailable: this run follows each section\'s no-Jev rule')
+// SETTLING: BATCH_SETTLE_TOPICS, as the owner reads it beside each decision it settles, when it is on; else ''. On is
+// its one accepted value, with Jev answering (the runbook, Decider).
+const SETTLE_TOPIC = 'product_direction'
+const SETTLING = JEV && conf.settle_topics === SETTLE_TOPIC ? `BATCH_SETTLE_TOPICS=${SETTLE_TOPIC}` : ''
 
 // A PR still labeled batch-landing was left by a land that never finished (a session killed while batch-land watched
 // it): it may be ready, with auto-merge on, so each is held before this run claims anything (the runbook, Landing
@@ -460,8 +464,10 @@ const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) =>
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
 // the arguments that shape a round, what each issue built after, how often each failure came back, and why the PR is
 // the owner's to merge, by kind (held: owner-paths, stacked, question, problem or land-off). jev: whether Jev answers,
-// so whether the Decider could settle anything.
-const measured = { max: MAX, parallel: PAR, land: A.land !== false, jev: JEV, chosen: [], failures: {}, held: [] }
+// so whether the Decider could settle anything. rulings, only with BATCH_SETTLE_TOPICS on: what the script ruled on each
+// decision the Decider settled (ruled), { number, id, by }: settled by the setting, which it then names as every other
+// record of the decision does (setting: SETTLING), by the decider as without it, or the owner's.
+const measured = { max: MAX, parallel: PAR, land: A.land !== false, jev: JEV, chosen: [], failures: {}, held: [], ...(SETTLING ? { rulings: [] } : {}) }
 const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
 const finish = async ({ report = null, ...result }) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
@@ -516,13 +522,18 @@ const questionsOf = ({ t, d }) => {
   return [...tasks, ...d.escalate, ...choices.filter((x) => !answered.has(x.id)).map((x) => ({ ...x, why: 'the Decider left it unanswered' }))]
 }
 
+// marked: whether BATCH_SETTLE_TOPICS settled this one (ruled's mark). bySetting: those it settled this round, by issue,
+// each with its question, for the PR's DECISIONS: at triage, from a review's finding, or before the issue was triaged
+// again, whose triage finds the decision made. One decided again is there as last answered.
+const marked = (x) => SETTLING !== '' && x.setting === SETTLING
+const bySetting = {}
 // tell: one call puts an issue's open questions on the panel and saves the Decider's answers on the issue, so a later
 // round doesn't decide them again, or otherwise. tag: '' at triage, else the review pass. Returns whether the questions
 // are on the panel; those that aren't go in unasked. Triage asks an issue's questions whole: one it leaves out is
 // withdrawn. A review pass only adds to them (keep).
 const tell = async (n, title, open, d, choices, ph, tag = '') => {
   const of = Object.fromEntries(choices.map((x) => [x.id, x.question]))
-  const answers = d ? d.settled.map((x) => ({ id: x.id, question: of[x.id] || '', answer: x.answer, sources: x.sources })) : []
+  const answers = d ? d.settled.map((x) => ({ id: x.id, question: of[x.id] || '', answer: x.answer, sources: x.sources, ...(marked(x) ? { setting: SETTLING } : {}) })) : []
   if (!open.length && !answers.length) return true
   const keep = tag ? { keep: true } : {}
   const items = open.map((q) => ({ id: q.id, kind: q.kind || 'question', question: q.question, options: q.options || [], recommendation: q.recommendation || '', ...(q.recommended >= 0 ? { recommended: q.recommended } : {}), why: q.why || '' }))
@@ -531,25 +542,54 @@ const tell = async (n, title, open, d, choices, ph, tag = '') => {
   if (answers.length && (!sent || sent.unsaved)) log(`#${n}: the Decider's answers weren't saved on the issue${sent ? `: ${sent.unsaved}` : ''}`)
   return !!sent
 }
+// settledBy: with BATCH_SETTLE_TOPICS on, what settled a decision the Decider calls settled, by Jev's route for it as the
+// Decider relayed it (batch-jev's, for the decision set): 'setting' when the setting's topic is the only one of the
+// owner's that isn't a confident no, by the route's why and its scores alike; 'decider' when none is, as without the
+// setting; else 'owner', whose it stays: another topic, an unsettled score on one, or a route that is missing, malformed
+// or at odds with itself.
+// OWNER_TOPICS are the decision set's owner topics (lib/jev.json), and 0.3 is where batch-jev's route takes one for a
+// confident no: copies, since a workflow script reads no file. tests/batch/workflow.cjs holds the topics to that list.
+const OWNER_TOPICS = ['policy', 'data_migration', 'adr_change', 'spending_or_terms', SETTLE_TOPIC]
+const ROUTE = S({ owner: BOOL, why: ARR(STR) })
+const settledBy = (route) => {
+  if (!fits(route, ROUTE)) return 'owner'
+  const p = TYPE.object(route.scores) ? route.scores : {}
+  const no = (t) => typeof p[t] === 'number' && p[t] <= 0.3
+  if (!route.owner && !route.why.length) return OWNER_TOPICS.every((t) => !(t in p) || no(t)) ? 'decider' : 'owner'
+  return route.owner && route.why.join() === SETTLE_TOPIC && typeof p[SETTLE_TOPIC] === 'number' && OWNER_TOPICS.every((t) => t === SETTLE_TOPIC || no(t)) ? 'setting' : 'owner'
+}
 // ruled: the Decider's answer d, as the script takes it. Only a decision it was asked (choices) counts, and it is settled
 // only with an answer, not also escalated, and with Jev answering: the rule that nothing settles without Jev is held
 // here, not left to the prompt. What it settled without Jev becomes a question for the owner, its answer recommended.
-const ruled = (d, choices) => {
+// With BATCH_SETTLE_TOPICS on, so does one Jev's route doesn't let settle (settledBy), and one the setting settled is
+// marked with it (setting), for the issue, the panel and the PR to name.
+const ruled = (d, choices, n) => {
   if (!d) return null
   const of = Object.fromEntries(choices.map((x) => [x.id, x]))
   const escalate = d.escalate.filter((x) => of[x.id])
   const settled = d.settled.filter((x) => of[x.id] && x.answer.trim() && !escalate.some((e) => e.id === x.id))
-  if (JEV) return { ...d, settled, escalate }
-  if (settled.length) log(`Jev is ${conf.jev ? 'unavailable' : 'off'}: ${settled.length} the Decider settled go to the owner`)
-  const put = settled.map((x) => ({ id: x.id, question: of[x.id].question, recommendation: x.answer, options: [], recommended: -1,
-    why: `the Decider would answer as recommended, but settles nothing without Jev${x.sources.length ? `. Its sources: ${x.sources.join('; ')}` : ''}` }))
-  return { ...d, settled: [], escalate: [...escalate, ...put] }
+  if (JEV && !SETTLING) return { ...d, settled, escalate }
+  if (!JEV && settled.length) log(`Jev is ${conf.jev ? 'unavailable' : 'off'}: ${settled.length} the Decider settled go to the owner`)
+  const taken = settled.map(({ id, answer, sources }) => ({ id, answer, sources, by: JEV ? settledBy(d.jev[id]) : 'owner' }))
+  const those = (by) => taken.filter((x) => x.by === by)
+  if (SETTLING) {
+    measured.rulings.push(...taken.map(({ id, by }) => ({ number: n, id, by, ...(by === 'setting' ? { setting: SETTLING } : {}) })))
+    if (those('setting').length) log(`#${n}: BATCH_SETTLE_TOPICS settled ${those('setting').map((x) => x.id).join(', ')}`)
+    if (those('owner').length) log(`#${n}: the Decider settled ${those('owner').map((x) => x.id).join(', ')}, but Jev's route doesn't let it: to the owner`)
+  }
+  const put = those('owner').map((x) => ({ id: x.id, question: of[x.id].question, recommendation: x.answer, options: [], recommended: -1,
+    why: `the Decider would answer as recommended, but ${JEV ? "Jev's answer doesn't show it is yours for product direction alone" : 'settles nothing without Jev'}${x.sources.length ? `. Its sources: ${x.sources.join('; ')}` : ''}` }))
+  const kept = taken.filter((x) => x.by !== 'owner').map(({ by, ...x }) => (by === 'setting' ? { ...x, setting: SETTLING } : x))
+  bySetting[n] = [...(bySetting[n] || []).filter((x) => !of[x.id]), ...kept.filter(marked).map(({ id, ...x }) => ({ id, question: of[id].question, ...x }))]
+  return { ...d, settled: kept, escalate: [...escalate, ...put] }
 }
 // decide: one Decider for an issue's open choices, as ruled takes it; null when it died.
 const decide = async (n, choices, ph, tag = '') => ruled(await step(`${ctx()}
-Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${JEV ? ', and ask Jev the decision set for each' : ''}.
+Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${JEV ? ', and ask Jev the decision set for each' : ''}.${SETTLING ? `
+${SETTLING} is set: a decision that is the owner's for that topic alone may settle, by the section's rule for it.
+Return in \`jev\`, under its id, Jev's whole route for every decision you settle, one no owner topic touches included: one without its route goes to the owner.` : ''}
 Decisions: ${JSON.stringify(choices)}`,
-  { agentType: 'batch-reader', label: `decide #${n}${tag}`, phase: ph, schema: DECIDE }), choices)
+  { agentType: 'batch-reader', label: `decide #${n}${tag}`, phase: ph, schema: DECIDE }), choices, n)
 
 const triageOne = async (c) => {
   const n = c.number // the issue the script chose, never the number an agent reported
@@ -1046,29 +1086,44 @@ const UNNAMED = /^exit \d+$/
 // head. gateNames: the names gate repairs gave so far, offered to the next so one failure keeps one name.
 let againAt = ''
 const gateNames = []
+// gateLeft: the gate's run the round stopped without a result from, which may still be going in the integration
+// worktree: its head, its log ('': every ask died, so none is known) and, still pending, the reason that says it goes on.
+let gateLeft = null
 // openPr: the PR, or null: prWhy says why when it was refused (pr 0), and is empty when the step died. prNote carries a
 // refusal, and what was done about it since, into the next try's prompt. prFailed: the round stopped on opening it.
 // prBad: what is wrong with the PR it opened, which batch-pr check reads from GitHub (it must be a draft from the
 // branch to main that closes exactly the merged issues: a wrong Closes line closes an unrelated issue on merge). A PR
 // whose closing issues are off gets one more PR step, to edit its body; one that isn't a draft is held at once.
-let prWhy = '', prNote = '', prFailed = false, prBad = '', prForeign = false
+// prForeign: the PR it returned isn't the batch's. prUnread: what a stopped round's repair of its refused PR pushed, in
+// words, since nothing reviewed or gated it: a reason, and the first line of the body each PR step after it writes.
+let prWhy = '', prNote = '', prFailed = false, prBad = '', prForeign = false, prUnread = ''
 const closes = merged.length ? `batch-pr closes ${merged.join(' ')}` : ''
 // The PR's title: the project's template (BATCH_PR_TITLE), its {batch} the id and {issues} the merged ones, when it sets
 // one; else the PR step writes one sentence. A set title is checked like the Closes lines.
 const prTitle = conf.pr_title ? conf.pr_title.split('{batch}').join(id).split('{issues}').join(merged.map((n) => '#' + n).join(', ')) : ''
+// settingSaid: the merged issues' decisions BATCH_SETTLE_TOPICS settled this round, as text. The PR step is given them
+// among the settled ones, and told to say why they were (SAY_SETTING). One an earlier round settled is in its issue's
+// Decided section alone, and this round may know nothing of the setting (emptied since, or Jev down), so it is told that always.
+const settingSaid = () => JSON.stringify(merged.flatMap((n) => bySetting[n] || []))
+const settledFor = (c) => (SETTLING ? [...c.settled.filter((x) => !marked(x)), ...(bySetting[c.number] || [])] : c.settled)
+const SAY_SETTING = '\nIn DECISIONS, list also each one that a merged issue\'s `## Decided` section says was settled because of the setting BATCH_SETTLE_TOPICS, by an earlier round; for it, as for one above with a `setting`, name the setting as its reason: it was settled without the owner because that setting allows it.'
 const prStep = (note) => twice(() => step(`${ctx()}
 Section: PR. Open the batch PR, as a draft, from ${setup.branch} to main, its title ${prTitle ? `exactly ${JSON.stringify(prTitle)}` : 'one imperative sentence for the batch'}, with each issue's Acceptance and the batch's DECISIONS; return the one already open from that branch if there is one. ${closes ? `Its Closes lines are what \`${closes}\` prints, exactly: no other issue.` : 'It closes no issue: no Closes line.'} When it is refused, return pr 0 and the refusal as why.
-Settled decisions: ${JSON.stringify(chosen.filter((c) => merged.includes(c.number)).map((c) => ({ n: c.number, settled: c.settled })))}
-Not merged this batch: ${JSON.stringify(stuck)}${note ? `\n${note}` : ''}`,
+Settled decisions: ${JSON.stringify(chosen.filter((c) => merged.includes(c.number)).map((c) => ({ n: c.number, settled: settledFor(c) })))}${SAY_SETTING}
+Not merged this batch: ${JSON.stringify(stuck)}${note ? `\n${note}` : ''}${prUnread ? `\nSay in the body's first line that ${prUnread}, and nowhere that this head was reviewed, gated or passed.` : ''}`,
   { agentType: 'batch-runner', label: 'pr', phase: 'Ship', schema: SHIP }))
 // A relay's ok is taken only with everything it stands for: no why, a draft from the branch, closing what merged.
 const prCheck = (n) => command('pr check', 'Ship', `batch-pr check ${n} --head ${setup.branch}${prTitle ? ` --title ${sq(prTitle)}` : ''}${merged.length ? ` --closes ${merged.join(' ')}` : ''}`,
   { json: PRCHECK, check: (v) => v.pr === n && v.ok === (v.why === '') && (prTitle ? typeof v.title === 'boolean' : v.title === null) && (!v.ok || (v.title !== false && v.draft === true && v.head === setup.branch && !v.missing.length && !v.extra.length && JSON.stringify(v.closes) === JSON.stringify([...new Set(merged)].sort((a, b) => a - b)))) })
-const openPr = async () => {
-  const s = await prStep(prNote)
+// prTold: the decisions BATCH_SETTLE_TOPICS settled, as the PR step was given them when it last answered.
+let prTold = '[]'
+const openPr = async (note = prNote) => {
+  const saying = settingSaid()
+  const s = await prStep(note)
   const opened = !!s && s.pr > 0
   prWhy = s && !opened ? (String(s.why || '').trim() || 'it was refused, and the step gave no reason') : ''
   if (!opened) return null
+  prTold = saying
   let c = await prCheck(s.pr)
   // A PR from another branch isn't the batch's: nothing is done to it, and the round stops on opening it.
   if (c && c.head !== null && c.head !== setup.branch) {
@@ -1087,6 +1142,23 @@ const openPr = async () => {
   prBad = !c ? `the PR's closing issues couldn't be checked (batch-pr check ${s.pr}): look at its Closes lines before merging`
     : c.ok ? '' : `the PR isn't the one the batch asked for: ${c.why}`
   return s
+}
+// tellPr: a PR already open is brought up to date with what BATCH_SETTLE_TOPICS settled since, by the PR step, and
+// checked again. Returns '' when there is nothing to add or it was added, else why not (prUntold): nothing the setting
+// kept from the owner lands unsaid.
+let prUntold = ''
+const tellPr = async () => {
+  if (settingSaid() === prTold) return ''
+  const s = await openPr(`PR #${ship.pr} is open, and more was settled since. Edit its body with batch-gh pr edit ${ship.pr} --body-file -, so its DECISIONS hold every decision above and the rest stays as it is, and return it.`)
+  prUntold = s && s.pr === ship.pr ? prBad : `PR #${ship.pr}'s DECISIONS don't say what BATCH_SETTLE_TOPICS settled since it opened: the panel lists it`
+  return prUntold
+}
+// repairPr: one repair of the PR openPr was refused, told the refusal (prWhy) and more; the next try's prompt then says
+// what was done since (prNote). null when it died.
+const repairPr = async (more = '') => {
+  const r = await repair('pr repair', `the PR did not open: ${prWhy}. Fix what refused it.${more}`)
+  prNote = `The last try was refused: ${prWhy}\nSince then: ${r ? r.why : 'the repair step died'}`
+  return r
 }
 
 // --- Review, Fix, Gate and Ship: round until green -------------------------------
@@ -1115,8 +1187,11 @@ const green = async ({ dirty = false } = {}) => {
       const again = againAt === reviewedHead
       againAt = ''
       const g = await gateRun(again)
-      if (!g) return { ok: false, why: died('gate') }
-      if (g.state === 'pending') return { ok: false, why: `the gate had not finished: its run goes on, logging to ${g.log}` }
+      if (!g) { gateLeft = { head: reviewedHead, log: '', goesOn: '' }; return { ok: false, why: died('gate') } }
+      if (g.state === 'pending') {
+        gateLeft = { head: reviewedHead, log: g.log, goesOn: `the gate had not finished: its run goes on, logging to ${g.log}` }
+        return { ok: false, why: gateLeft.goesOn }
+      }
       gate = { passed: g.state === 'pass', state: g.state, head: g.head, failed: g.failed, log: g.log }
       if (g.state === 'refused') {
         // The branch moved under the gate: brought to origin's tip and reviewed again, like CI at another head.
@@ -1165,13 +1240,14 @@ const green = async ({ dirty = false } = {}) => {
         const why = `the PR did not open: ${prWhy || 'the step died'}`
         const stop = prWhy ? giveUp('PR', ['opening it']) : ''
         if (!prWhy || stop || prForeign) { prFailed = true; return { ok: false, why: stop ? `${why}; ${stop}` : why } }
-        const r = await repair('pr repair', `${why}. Fix what refused it.`)
+        const r = await repairPr()
         if (r && r.action === 'blocked') { prFailed = true; return { ok: false, why: `${why}; ${r.why}` } }
-        prNote = `The last try was refused: ${prWhy}\nSince then: ${r ? r.why : 'the repair step died'}`
         if (!r || r.action !== 'rerun') dirty = true
         continue
       }
     }
+    const untold = await tellPr()
+    if (untold) return { ok: false, why: untold }
     for (;;) {
       ci = null
       for (let i = 0; i < CI_TRIES && !(ci && ci.state !== 'pending'); i++) {
@@ -1336,12 +1412,35 @@ for (;;) {
   }
 }
 // A batch that stopped short of CI still gets its PR, a draft, so the owner sees the work: unless opening it is what
-// stopped the round.
+// stopped the round. Refused, it gets one repair and one more try, no loop: with no PR open, a later round builds the
+// same issues again. That repair is no review and no gate, so reviewedHead and gate stay what they were, and the reasons
+// say what it pushed had neither (prUnread; a rerun pushed nothing). A gate's run left going (gateLeft) reads the
+// worktree it works in: batch-gate keys each result by its head and fails a run that ends on a changed worktree, so a push
+// never passes by it. A change undone before it ends is one it can't see, so the repair is told to make none it won't
+// push. Once the repair pushed, that run is no longer the branch's, and the reason that named it says so. A PR step that
+// died, or a PR that isn't the batch's, is nothing a change to the branch can fix.
 if (!ship && !prFailed) {
   ship = await openPr()
-  if (!ship && prWhy) reasons.push(`the PR did not open: ${prWhy}`)
+  if (!ship && prForeign) reasons.push(`the PR did not open: ${prWhy}`)
+  else if (!ship && prWhy) {
+    const refused = `the PR did not open: ${prWhy}`
+    const going = gateLeft ? ` The gate's run at ${gateLeft.head} may still be going in that worktree${gateLeft.log ? `, logging to ${gateLeft.log}` : ''}. A change there, committed or not, fails it, which is fine once you push: its result counts for nothing then. Don't stop it or wait for it; with nothing to push, change nothing there, since its result still counts.` : ''
+    const r = await repairPr(` The round has already stopped: nothing reviews or gates what you push, so change only what the refusal names.${going}`)
+    const blocked = !!r && r.action === 'blocked'
+    if (!blocked) {
+      if (!r) prUnread = 'the repair of what refused the PR died, and anything it pushed had no review and no gate'
+      else if (r.action !== 'rerun') prUnread = "the branch's last push, a repair of what refused the PR, had no review and no gate"
+      ship = await openPr()
+    }
+    const at = prUnread && gateLeft ? reasons.indexOf(gateLeft.goesOn) : -1
+    if (at >= 0) reasons[at] = `the gate had not finished, and its run no longer counts for the branch: the PR's repair ${r ? 'pushed' : 'died, and may have pushed,'} after it started`
+    if (!ship) reasons.push(refused, blocked ? `its repair was blocked: ${r.why}` : `it still did not open after its repair: ${prWhy || 'the step died'}`)
+    if (prUnread) reasons.push(prUnread)
+  }
   if (ship && prBad) reasons.push(prBad)
 }
+// A round that stopped with its PR open still says there what the setting settled since.
+if (ship && !landed && !prUntold && await tellPr()) reasons.push(prUntold)
 // batch-land holds what it doesn't merge; the hold runs again after every land that didn't merge, whatever it said,
 // pinned to the reviewed head. One it couldn't hold, or that it found merged, goes by what it read: a merge after all
 // takes the place of the land's reasons.

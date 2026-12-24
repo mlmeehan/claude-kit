@@ -207,11 +207,15 @@ def scores(route):
 def decisions(its):
     """Each open choice the round's triage or its review found, and what the Decider did with it: settled, escalated,
     unanswered, or died. The last word on each counts: an issue answered in time is triaged again. With Jev off the
-    workflow sends the owner what the Decider settled."""
+    workflow sends the owner what the Decider settled. With BATCH_SETTLE_TOPICS on, its result says what it ruled on
+    each decision the Decider settled (measured, rulings): one the setting settled has it as `setting`, as the owner sets
+    it (BATCH_SETTLE_TOPICS=product_direction), with its topic, and one it sent to the owner was escalated."""
     out, choices, raised = {}, {}, {}
     for run in its:
         measured = run.result.get("measured")
-        no_jev = isinstance(measured, dict) and measured.get("jev") is False
+        measured = measured if isinstance(measured, dict) else {}
+        no_jev = measured.get("jev") is False
+        rulings = {(x.get("number"), short(x.get("id"))): x for x in rounds.dicts(measured.get("rulings"))}
         for label, r in answers(run):
             fix = re.fullmatch(r"fix r(\d+)", label)
             if fix:
@@ -228,8 +232,8 @@ def decisions(its):
                 continue
             settled = {short(d.get("id")): d for d in rounds.dicts((r or {}).get("settled"))}
             sent = {short(d.get("id")): d for d in rounds.dicts((r or {}).get("escalate"))}
-            if no_jev:
-                settled, sent = {}, {**settled, **sent}
+            back = [i for i in settled if no_jev or rulings.get((n, i), {}).get("by") == "owner"]
+            sent = {**{i: settled.pop(i) for i in back}, **sent}
             jev = {short(i): v for i, v in r["jev"].items()} if not no_jev and r and isinstance(r.get("jev"), dict) else {}
             # A review's Decider is asked only what that pass raised, never triage's choices again.
             put = {i: u for k, i, u in raised.get(m.group(3), []) if k == n} if m.group(3) else choices.get(n, {})
@@ -237,18 +241,20 @@ def decisions(its):
                 # A Decider with Jev off may say so here, in words of its own: only a route has a list of why.
                 route = jev.get(i) if isinstance(jev.get(i), dict) and isinstance(jev[i].get("why"), list) else None
                 what = "died" if r is None else "escalated" if i in sent else "settled" if i in settled else "unanswered"
+                setting = rulings.get((n, i), {}).get("setting") if what == "settled" else None
                 if what == "died":
                     topics = ["decider-died"]
                 elif what == "unanswered":
                     topics = ["decider-unanswered"]
-                elif what == "settled":
+                elif what == "settled" and not setting:
                     topics = []
                 else:
                     topics = ["no-jev"] if route is None else [t for t in route["why"] if t in TOPICS] or ["decider"]
                 d = settled.get(i) or {}
                 out[(n, i)] = {"issue": n, "id": str((settled.get(i) or sent.get(i) or {}).get("id") or i), "outcome": what, "topics": topics, "scores": scores(route),
                                "sources_settle": (route or {}).get("sources_settle"), "question": str((put.get(i) or sent.get(i) or {}).get("question") or ""),
-                               "answer": str(d.get("answer") or ""), "sources": [str(s) for s in d.get("sources") or []] if isinstance(d.get("sources"), list) else []}
+                               "answer": str(d.get("answer") or ""), "sources": [str(s) for s in d.get("sources") or []] if isinstance(d.get("sources"), list) else [],
+                               **({"setting": str(setting)} if setting else {})}
     return [out[k] for k in sorted(out)]
 
 

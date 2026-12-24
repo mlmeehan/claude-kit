@@ -90,6 +90,7 @@ check "  Jev's probabilities" f '.escalations[1].scores == {"policy": 0.33, "pro
 check "  an answer in time for the round" f '.escalations[1] | .joined and .outcome == "answered" and .choice == "recommended"'
 check "  the rest open" f '[.escalations[] | select(.outcome == "open")] | length == 7'
 check "  what was settled without the owner, its words and scores" f '.decisions[0] | .outcome == "settled" and .answer == "SECRET yes" and .sources == ["SECRET quote"] and .scores.policy == 0.1'
+check "  with BATCH_SETTLE_TOPICS empty, nothing but that" f '.decisions[0] | keys == ["answer", "id", "issue", "outcome", "question", "scores", "sources", "sources_settle", "topics"] and .topics == []'
 check "  readable by its owner alone" test -z "$(find "$state/history" -perm -040 -o -perm -004)"
 check "the round's telemetry counts them" test "$(jq -rs '.[] | select(.event == "batch_run") | [."asked.question", ."asked.task", ."asked.pr", ."decisions.settled", ."decisions.escalated", ."decisions.died", ."decisions.unanswered"] | join(" ")' "$spool")" = "5 1 1 2 4 1 1"
 check "one that ended is sent" test "$(sent 'map(.escalation) | join(" ")')" = 2.1
@@ -216,6 +217,31 @@ mkdir -p "$BATCH_JOURNALS_DIR/-proj/s1/workflows"
 jq -n --arg b "$B" '{result: {batch: $b, outcome: "escalated", measured: {jev: false}}}' >"$BATCH_JOURNALS_DIR/-proj/s1/workflows/wf_1.json"
 tally --pending --send
 check "with Jev off, what the Decider settled went to the owner" f '[.decisions[] | select(.outcome == "settled")] == [] and ([.decisions[] | select(.id == "SECRET-one")][0] | .outcome == "escalated" and .topics == ["no-jev"] and .answer == "")'
+
+# With BATCH_SETTLE_TOPICS on, the workflow's result says what it ruled on each decision its Decider settled: one the
+# setting settled is told apart from the others, and one Jev's route didn't let settle went to the owner.
+rm -rf "$state/history" "$state/tally" "$spool"
+python3 - "$d/journal.jsonl" <<'EOF'
+import json, sys
+rows = [json.loads(x) for x in open(sys.argv[1])]
+for e in rows:
+    jev = e["result"].get("jev", {}) if e["type"] == "result" else {}
+    if "SECRET-one" in jev:
+        jev["SECRET-one"] = {"owner": True, "why": ["product_direction"], "sources_settle": False, "scores": {"policy": 0.1, "product_direction": 0.9}}
+        e["result"]["settled"].append({"id": "plain", "answer": "SECRET as the doc says", "sources": []})
+        jev["plain"] = {"owner": False, "why": [], "sources_settle": True, "scores": {"policy": 0.1, "product_direction": 0.2}}
+open(sys.argv[1], "w").write("".join(json.dumps(e) + "\n" for e in rows))
+EOF
+jq -n --arg b "$B" '{result: {batch: $b, outcome: "escalated", measured: {jev: true, rulings: [{number: 1, id: "SECRET-one", by: "setting", setting: "BATCH_SETTLE_TOPICS=product_direction"}, {number: 1, id: "plain", by: "decider"},
+  {number: 1, id: "review-\($b)-1-r1", by: "owner"}]}}}' >"$BATCH_JOURNALS_DIR/-proj/s1/workflows/wf_1.json"
+tally --pending --send
+check "a decision BATCH_SETTLE_TOPICS settled says so, with its topic" f '.decisions[] | select(.id == "SECRET-one") | .outcome == "settled" and .setting == "BATCH_SETTLE_TOPICS=product_direction" and .topics == ["product_direction"] and .answer == "SECRET yes" and .scores.product_direction == 0.9'
+check "  one settled as without it doesn't" f '.decisions[] | select(.id == "plain") | .outcome == "settled" and (has("setting") | not) and .topics == []'
+check "  one the workflow sent to the owner all the same was escalated" f '.decisions[] | select(.id == "review-'"$B"'-1-r1") | .outcome == "escalated" and .answer == "" and .topics == ["no-jev"] and (has("setting") | not)'
+jq -nc --arg b "$B" '{event: "differs", uid: null, batch: $b, issue: 1, id: "SECRET-one", note: "SECRET other", on: true, at: 9}' >>"$log"
+tally --pending --send
+check "  the owner's mark on it is kept beside that" f '.decisions[] | select(.id == "SECRET-one") | .setting == "BATCH_SETTLE_TOPICS=product_direction" and .differs.note == "SECRET other"'
+check "  no words are sent" test "$(grep -c SECRET "$spool")" = 0
 
 echo "test escalations: $checks checks, $failures failures"
 [[ $failures == 0 ]]

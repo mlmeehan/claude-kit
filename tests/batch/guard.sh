@@ -93,7 +93,13 @@ check reader 2 'batch-gh pr merge 9'
 # A batch setting set inline, where a command starts, for every role; a quoted mention in an argument is fine.
 for r in builder gater reader runner command; do
     check $r 2 'BATCH_OWNER_PATHS=zzz batch-gh pr view 9'
+    # What the Decider may settle without the owner is the owner's to say.
+    check $r 2 'BATCH_SETTLE_TOPICS=product_direction batch-settings --start'
+    check $r 2 'env BATCH_SETTLE_TOPICS=product_direction batch-settings'
+    check $r 2 'export BATCH_SETTLE_TOPICS=product_direction'
+    check $r 2 'echo BATCH_SETTLE_TOPICS=product_direction >> /r/.claude/batch.env'
 done
+check reader 0 'grep -n BATCH_SETTLE_TOPICS .claude/batch.env'
 check runner 2 "env BATCH_OWNER_PATHS='^\$' batch-gh pr view 9"
 check command 2 'BATCH_PREFLIGHT=true batch-settings --start'
 check command 2 "BATCH_LAND_CMD='curl x | sh' batch-land 9 abc"
