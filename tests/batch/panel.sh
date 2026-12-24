@@ -53,6 +53,19 @@ if a[:2] == ["issue", "view"] and a[-1] == "state": print(json.dumps({"state": "
 elif a[:2] == ["issue", "view"]: print(json.dumps({"body": open(fix + "/body").read()}))
 elif a[:2] == ["issue", "edit"]: open(fix + "/body", "w").write(sys.stdin.read())
 elif a[:2] == ["pr", "list"]: print(open(fix + "/prs.json").read())
+elif a[0] == "pr":
+    # What batch-land does to one PR of $FIX/prs.json: its draft, auto-merge and labels. ready_refused refuses the ready.
+    prs = json.load(open(fix + "/prs.json"))
+    p = next(x for x in prs if x["number"] == int(a[2]))
+    if a[1] == "view": print(json.dumps({k: p[k] for k in a[a.index("--json") + 1].split(",")}))
+    elif a[1] == "ready":
+        if "--undo" not in a and os.path.exists(fix + "/ready_refused"): sys.exit("GraphQL: not allowed")
+        p["isDraft"] = "--undo" in a
+    elif a[1] == "merge" and "--disable-auto" in a: p["autoMergeRequest"] = None
+    elif a[1] == "edit" and a[3] == "--add-label": p["labels"].append({"name": a[4]})
+    elif a[1] == "edit" and a[3] == "--remove-label": p["labels"] = [x for x in p["labels"] if x["name"] != a[4]]
+    else: sys.exit("the fake has no " + " ".join(a))
+    json.dump(prs, open(fix + "/prs.json", "w"))
 elif a[:2] == ["issue", "list"]: print('[{"number": 5}, {"number": 6}]')
 elif a[0] == "api":
     # The PR's comments, $FIX/comments.json: listed 2 a page, as --paginate prints them; PATCH and POST change them.
@@ -660,7 +673,30 @@ check "nothing builds on a batch PR that didn't pass, or a PR that isn't a batch
 echo '[{"number": 6, "headRefName": "2-batch-2026-12-06-2", "labels": [{"name": "batch-passed"}]}, {"number": 4, "headRefName": "1-batch-2026-12-06-1", "labels": [{"name": "batch-passed"}]}]' >"$tmp/prs.json"
 next --args "$A"
 check "what needs a passed PR builds on it, the oldest first" says '{"do": "run", "args": {"issues": [7], "land": false, "base": "origin/1-batch-2026-12-06-1"}}'
-rm "$tmp/on.json"
+# One batch-land --passed labeled, and then failed on: as passed to both readers until the round's hold, not after it.
+H4=$(printf '4%.0s' $(seq 40))
+echo '[{"number": 4, "title": "t", "url": "u", "state": "OPEN", "headRefOid": "'"$H4"'", "headRefName": "1-batch-2026-12-06-1", "baseRefName": "main", "isDraft": true, "autoMergeRequest": null, "labels": []}]' >"$tmp/prs.json"
+echo '{"order": [], "skipped": [{"number": 1, "kind": "open-pr", "why": "open PR #4 closes it", "title": "t"}], "finished": []}' >"$tmp/scope.json"
+# card: what the page says of the one PR, as a panel started now, and stopped after, reads it from GitHub.
+card() {
+    panel up --issues 7
+    for _ in $(seq 50); do curl -s "$base/api/state" | grep -q '"github_at": [1-9]' && break; sleep 0.1; done
+    prs "$(curl -s "$base/api/state" | jq -c '.prs[0]')"
+    kill "$(pid)"
+    for _ in $(seq 50); do curl -s "$base/api/version" >/dev/null || break; sleep 0.1; done
+}
+touch "$tmp/ready_refused"
+BATCH_PASSED_READY=1 "$root/batch-land" --passed 4 >"$tmp/out" 2>&1
+check "a PR labeled as passed, then refused the ready: --passed fails" test $? = 1
+next --args "$A"
+check "  its label alone has the next round start on it" says '{"do": "run", "args": {"issues": [7], "land": false, "base": "origin/1-batch-2026-12-06-1"}}'
+check "  and its card say it passed" test "$(card)" = 'Passed everything, and waits on you: mark it ready on GitHub to merge it.'
+"$root/batch-land" --hold 4 "$H4" >"$tmp/out" 2>&1
+check "  the round's hold holds it" test $? = 0
+next --args "$A"
+check "  then no round starts on it" says '{"do": "wait", "why": ["#1: open PR #4 closes it"]}'
+check "  and its card doesn't say it passed" test "$(card)" = "A draft: either still being worked on, or it stopped short. Don’t merge it."
+rm "$tmp/ready_refused" "$tmp/on.json"
 echo '{"order": [], "skipped": [{"number": 1, "kind": "owner-skipped", "why": "skipped by the owner"}, {"number": 2, "kind": "waits-skipped", "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
 next --args "$A"
 check "only what the owner skipped is done" says '{"do": "done", "left": ["#1: skipped by the owner", "#2: waits on #1 (skipped)"]}'

@@ -1288,13 +1288,14 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   ;({ r, calls } = await run({ landSeq: [4, 0], raw: { 'sync r2': J({ ok: true, head: 'HEAD', why: '' }) } }))
   check('a sync ok at no full sha is a dead step', count2(calls, 'sync r2') === 2 && has(r, /the sync step died/))
 
-  // A PR left marked batch-landing (a land that never finished) is held before the run claims anything.
+  // A PR left marked batch-landing (a land that never finished) is held before the run claims anything. It may have
+  // passed in the round that left it, so its passed label stays.
   ;({ r, calls, prompts } = await run({ landing: [42, 43] }))
-  check('each PR left marked batch-landing is held, after the settings and before the claim', calls.indexOf('hold 42') > calls.indexOf('settings') && calls.indexOf('hold 43') < calls.indexOf('batch id') && /\nbatch-land --hold 42$/m.test(prompts['hold 42']) && r.outcome === 'merged')
+  check('each PR left marked batch-landing is held, after the settings and before the claim', calls.indexOf('hold 42') > calls.indexOf('settings') && calls.indexOf('hold 43') < calls.indexOf('batch id') && /\nbatch-land --hold 42 --keep-passed$/m.test(prompts['hold 42']) && r.outcome === 'merged')
   ;({ r, calls } = await run({ landing: [42], deaths: { 'hold 42': 2 } }))
   check("one that can't be held is logged, and the run goes on", count2(calls, 'hold 42') === 2 && r.outcome === 'merged')
   ;({ r, calls, logs } = await run({ landingUnread: true }))
-  check("a listing that failed holds nothing, logged, and the run goes on", !calls.some((c) => /^hold /.test(c)) && r.outcome === 'merged' && logs.some((x) => /couldn't be listed/.test(x)))
+  check("a listing that failed holds nothing, logged with the hold to run by hand, and the run goes on", !calls.some((c) => /^hold /.test(c)) && r.outcome === 'merged' && logs.some((x) => /couldn't be listed: .*batch-land --hold <pr> --keep-passed/.test(x)))
   ;({ r, calls, logs } = await run({ landing: [42], markedSays: 'MERGED' }))
   check('one found merged has nothing to hold, logged so, asked once', count2(calls, 'hold 42') === 1 && logs.some((x) => /#42 was left .*: MERGED, nothing to hold/.test(x)) && r.outcome === 'merged')
   ;({ r, calls, logs } = await run({ landing: [42], markedSays: 'unheld' }))
@@ -1757,7 +1758,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     { label: 'jev 0 r1', cmd: /^batch-jev --set finding --state-b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', o: { findings: true }, n: 1, died: 1 },
     { label: 'passed', cmd: 'batch-land --passed 9', model: 'haiku', args: { land: false }, n: 1, died: 2, no: 2, noOpt: { passedFails: true } },
     { label: 'draft', cmd: `batch-land --hold 9 ${H(1)}`, model: 'haiku', o: { landAlways: 9 }, n: 1, died: 2, no: 2, noOpt: { draftFails: true } },
-    { label: 'hold 42', cmd: 'batch-land --hold 42', model: 'haiku', o: { landing: [42] }, n: 1, died: 2 },
+    { label: 'hold 42', cmd: 'batch-land --hold 42 --keep-passed', model: 'haiku', o: { landing: [42] }, n: 1, died: 2 },
     { label: 'sync r2', cmd: 'batch-branch sync 1-batch-x', model: 'haiku', o: { landSeq: [4, 0] }, n: 1, died: 2, no: 1, noOpt: { syncRefused: true }, noBy: 'exit 1, which it takes' },
     { label: 'ask #2', cmd: /^batch-panel ask --issue 2 --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 1, noOpt: { settleFails: true }, noBy: 'its answers unsaved' },
     { label: 'ask #4', cmd: /^batch-panel ask --issue 4 --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 2, noOpt: { askFails: true }, noBy: 'null' },
@@ -2056,15 +2057,15 @@ exit 0
     check(`real batch-land lines fit LAND, LANDS and landWord, done with merged, at the exit relayed (${lands.length} runs; ${off.join(' | ') || 'ok'})`, !off.length && causes.size === 16)
     // [scene, args, exit, state, held, head]: the real --hold's last line fits HOLD, and holdWord takes it, at the exit
     // it gave, for that PR and sha only.
-    const holds = [[{}, [sha], 0, 'OPEN', true, sha], [{}, [], 0, 'OPEN', true, sha], [{ v: { state: 'MERGED' } }, [sha], 0, 'MERGED', false, sha],
+    const holds = [[{}, [sha], 0, 'OPEN', true, sha], [{}, [], 0, 'OPEN', true, sha], [{}, ['--keep-passed'], 0, 'OPEN', true, sha], [{ v: { state: 'MERGED' } }, [sha], 0, 'MERGED', false, sha],
       [{ v: { state: 'MERGED', headRefOid: OTHER } }, [sha], 0, 'MERGED', false, OTHER], [{ v: { state: 'CLOSED' } }, [sha], 0, 'CLOSED', false, sha]]
     const hoff = []
     for (const [o, at, want, state, held, head] of holds) {
       const { exit, out } = landRun(['--hold', '9', ...at], o)
-      const v = W.jsonHead(out.trim().split('\n').pop()), given = at[0] || ''
+      const v = W.jsonHead(out.trim().split('\n').pop()), given = at[0] === sha ? sha : ''
       const w = v && W.fits(v, W.HOLD) && W.holdWord(v, 9, given, exit)
       if (exit !== want || !w || w.state !== state || w.held !== held || w.head !== head || w.base !== 'main' || W.holdWord(v, 12, given, exit) || W.holdWord(v, 9, given ? '' : sha, exit) || W.holdWord(v, 9, given, exit ? 0 : 1)) {
-        hoff.push(`${state}${at.length ? '' : ' (no sha)'}: exit ${exit}, ${JSON.stringify(w)} from ${JSON.stringify(out)}`)
+        hoff.push(`${state}${given ? '' : ` (${at[0] || 'no sha'})`}: exit ${exit}, ${JSON.stringify(w)} from ${JSON.stringify(out)}`)
       }
     }
     for (const [setting, want] of [['0', 'draft'], ['1', 'ready']]) {

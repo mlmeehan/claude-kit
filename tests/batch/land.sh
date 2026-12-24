@@ -14,7 +14,8 @@ other=${sha/0/f}
 # served (once a hold has begun, $FIX/final when there is one), with what the calls changed over it ($FIX/ov), cut to
 # the fields asked. pr ready and --undo refuse a PR that isn't open; pr merge compares --match-head-commit and merges
 # a mergeable PR for real (later reads say MERGED); --disable-auto turns auto-merge off. gh api prints the files,
-# $FIX/files, as gh --paginate does: one JSON array a page of 30. Flag files make a call fail or change the PR.
+# $FIX/files, as gh --paginate does: one JSON array a page of 30. pr edit keeps the PR's labels in $FIX/labels, one a
+# line. Flag files make a call fail or change the PR.
 cat >"$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >>"$FIX/calls"
@@ -75,7 +76,14 @@ case "$1 $2" in
     *) [[ " $* " == *" --auto "* ]] || { echo "X Pull request #$3 is not mergeable" >&2; exit 1; }
        setov '.autoMergeRequest = {mergeMethod: "SQUASH"}' ;;
     esac ;;
-"pr edit") [[ -e $FIX/noedit ]] && exit 1; [[ -e $FIX/nolabel && $* == *"--add-label batch-landing"* ]] && exit 1 ;;
+"pr edit")
+    [[ -e $FIX/noedit ]] && exit 1; [[ -e $FIX/nolabel && $* == *"--add-label batch-landing"* ]] && exit 1
+    touch "$FIX/labels"
+    if [[ $4 == --add-label ]]; then
+        echo "$5" >>"$FIX/labels"
+        [[ -e $FIX/dies_labeled ]] && kill -KILL $PPID
+    elif grep -qxF -- "$5" "$FIX/label_stays" 2>/dev/null; then echo "failed to update 1 pull request: '$5' not found" >&2; exit 1
+    else grep -vxF -- "$5" "$FIX/labels" >"$FIX/labels.t"; mv "$FIX/labels.t" "$FIX/labels"; fi ;;
 "repo view") [[ -e $FIX/norepo ]] && exit 1; cat "$FIX/default" 2>/dev/null || echo main ;;
 "api --paginate")
     [[ -e $FIX/slowapi ]] && sleep 3
@@ -109,7 +117,7 @@ view() {
 # The gate's read: a draft at the reviewed head, its checks passed, which GitHub calls BLOCKED, as it calls a draft.
 gate=$(view OPEN $sha BLOCKED false)
 files() { jq -nc '[$ARGS.positional[] | {filename: .}]' --args "$@" >"$tmp/files"; }
-flags=(landexit landsleep landmerge landenv n ov last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi)
+flags=(landexit landsleep landmerge landenv n ov labels label_stays dies_labeled last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi)
 scene() { : >"$tmp/calls"; for f in "${flags[@]}"; do rm -f "${tmp:?}/$f"; done; files src/core/x.rs; printf '%s\n' "$@" >"$tmp/views"; }
 # land ARGS: runs batch-land, killed after 40 s so a wait that never ends fails its check instead of hanging the test.
 land() {
@@ -120,6 +128,8 @@ land() {
     wait "$pid"; rc=$?
     kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
 }
+# labels: the PR's labels as they are now, joined by commas.
+labels() { sort "$tmp/labels" 2>/dev/null | paste -sd, -; }
 called() { grep -q -- "$1" "$tmp/calls"; }
 # nowrite: nothing was written to the PR: no ready, merge, label or edit.
 nowrite() { ! grep -qE '^(pr (ready|merge|edit)|label) ' "$tmp/calls"; }
@@ -525,8 +535,51 @@ for ready in 0 1; do
     ends() { jq -e --argjson d "$1" '.isDraft == $d and .autoMergeRequest == null' "$tmp/ov" >/dev/null; }
     check "the owner's paths, then passed, BATCH_PASSED_READY=$ready: labeled" bash -c "[[ $stopped == 5 && $rc == 0 ]] && grep -q '^pr edit 9 --add-label batch-passed' '$tmp/calls'"
     check "  ends $( ((ready)) && echo ready || echo a draft), auto-merge off" ends "$( ((ready)) && echo false || echo true)"
+    check "  the label still on" test "$(labels)" = batch-passed
 done
 check "the passed label's description holds for a ready PR and a draft" bash -c "grep '^label create batch-passed ' '$tmp/calls' | grep -q 'only the owner merges it' && ! grep '^label create batch-passed ' '$tmp/calls' | grep -qi 'mark it ready'"
+
+# Passed, but the round has no word of it, so it holds the PR: the label comes off, and nothing says it passed.
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/noready"
+BATCH_PASSED_READY=1 land --passed 9
+check "passed, labeled, then refused the ready: 1, the label on" test "$rc/$(labels)" = 1/batch-passed
+land --hold 9 $sha
+check "  the round's hold leaves it a draft with no batch-passed" test "$rc/$(labels)/$(held_now && echo held)" = 0//held
+for ready in 0 1; do
+    scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/dies_labeled"
+    BATCH_PASSED_READY=$ready land --passed 9 2>/dev/null
+    check "--passed killed once the label is on, BATCH_PASSED_READY=$ready: the label is left" test "$rc/$(labels)" = 137/batch-passed
+    land --hold 9 $sha
+    check "  the hold after it: a draft with no batch-passed" test "$rc/$(labels)/$(held_now && echo held)" = 0//held
+done
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"
+BATCH_PASSED_READY=1 land --passed 9
+land --hold 9 $sha
+check "one whose answer was lost, ready: the hold after it, the same" test "$rc/$(labels)/$(held_now && echo held)" = 0//held
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"
+export BATCH_PASSED_LABEL='passed: owner'
+land --passed 9; on=$(labels)
+land --hold 9 $sha
+unset BATCH_PASSED_LABEL
+check "the project's own passed label comes off as well" test "$on/$rc/$(labels)" = 'passed: owner/0/'
+# A label the hold can't take off is said, and changes neither its exit nor its JSON, nor what becomes of the other.
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"
+land --hold 9 $sha; json=$(tail -1 "$tmp/out")
+for l in batch-landing batch-passed; do
+    scene "$(view OPEN $sha CLEAN false SUCCESS false)"; printf '%s\n' batch-landing batch-passed >"$tmp/labels"; echo $l >"$tmp/label_stays"
+    land --hold 9 $sha
+    check "hold that can't take $l off: 0, its JSON as ever, the other label off" test "$rc/$(tail -1 "$tmp/out")/$(labels)" = "0/$json/$l"
+    check "  and says so" grep -q "^land: #9: the $l label couldn't be taken off" "$tmp/out"
+done
+# One that passed with a batch-landing label that wouldn't come off: a later round lists it as left landing, and holds it
+# with --keep-passed, since it knows nothing against the pass.
+scene "$(view OPEN $sha CLEAN false SUCCESS false)"; echo batch-landing >"$tmp/labels"; echo batch-landing >"$tmp/label_stays"
+land --passed 9
+check "passed, its batch-landing label stuck: 0, both labels on" test "$rc/$(labels)" = 0/batch-landing,batch-passed
+rm "$tmp/label_stays"
+land --hold 9 --keep-passed
+check "  hold --keep-passed: a draft, batch-landing off, batch-passed kept" test "$rc/$(labels)/$(held_now && echo held)" = 0/batch-passed/held
+check "  and its JSON is as with no sha" hj ".pr == 9 and .held == true and .state == \"OPEN\" and .head == \"$sha\" and .reviewed == null"
 
 # Usage.
 land 9 abc
@@ -540,6 +593,8 @@ land --hold x
 check "a bad --hold is usage, with no JSON line" bash -c "[[ $rc == 2 ]] && ! grep -q '{' '$tmp/out'"
 land --hold 9 abc
 check "--hold with a short sha is usage" test $rc = 2
+land --hold 9 $sha --keep-passed
+check "--hold with a sha and --keep-passed is usage" test $rc = 2
 (cd "$tmp" && BATCH_SETTINGS=$tmp/none.env "$root/batch-land" 9 $sha >"$tmp/out" 2>&1); rc=$?
 check "no settings to read: 2, and the JSON line" bash -c "[[ $rc == 2 ]] && tail -1 '$tmp/out' | jq -e '.merged == null and .next == \"stop\" and .exit == 2' >/dev/null"
 

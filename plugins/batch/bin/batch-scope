@@ -46,7 +46,7 @@ the owner answers or merges in this run, beside `why`, the words for people: a r
 
 --landing: the open PRs labeled batch-landing, which batch-land puts on a PR before it marks it ready and takes off
 on every exit but one it couldn't hold (or one whose land command still runs): one still labeled was left by a land that never finished (a killed session) and
-may be ready, auto-merge on. The workflow holds each (batch-land --hold) before it starts. Prints {"landing": [n]}.
+may be ready, auto-merge on. The workflow holds each (batch-land --hold <pr> --keep-passed) before it starts. Prints {"landing": [n]}.
 
 --check: whether issue N may still build, asked just before its build starts (batch-capacity --issue), since a label can
 go on after the round chose it: {"number", "ok", "why"}, exit 0, or 3 when it is closed or has a label that skips it.

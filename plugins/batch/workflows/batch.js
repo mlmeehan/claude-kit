@@ -340,11 +340,12 @@ ${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: p
 // (not held, and neither merged nor closed) is asked once more, like a step that died; the last word given stands, so
 // the script still learns an open PR it couldn't hold is open. null: no word at all. Its note, like the owner check's
 // and the label's, says it lands nothing: an owner's "land nothing" reaches the relay, which read batch-land as a land
-// and refused to run it.
-const holdPr = async (label, ph, pr, sha) => {
+// and refused to run it. The hold takes the passed label off too, since a PR its own round holds didn't pass;
+// keepPassed, with no sha, leaves it on, for a PR of another round.
+const holdPr = async (label, ph, pr, sha, keepPassed = false) => {
   let last = null
   const once = async () => {
-    const v = await command(label, ph, `batch-land --hold ${pr}${sha ? ` ${sha}` : ''}`,
+    const v = await command(label, ph, `batch-land --hold ${pr}${sha ? ` ${sha}` : keepPassed ? ' --keep-passed' : ''}`,
       { json: HOLD, exits: [0, 1], retry: false, note: 'It lands and merges nothing: it turns the PR back into a draft, with auto-merge off.', check: (x, r) => !!holdWord(x, pr, sha, r.exit) })
     if (v) last = v
     return v && (v.held || v.state === 'MERGED' || v.state === 'CLOSED') ? v : null
@@ -371,10 +372,11 @@ const SETTLING = JEV && conf.settle_topics === SETTLE_TOPIC ? `BATCH_SETTLE_TOPI
 
 // A PR still labeled batch-landing was left by a land that never finished (a session killed while batch-land watched
 // it): it may be ready, with auto-merge on, so each is held before this run claims anything (the runbook, Landing
-// marker), a step each. One that can't be listed or held is logged: the run goes on.
-if (!conf.landing) log("the PRs left marked batch-landing couldn't be listed: run batch-scope --landing, and batch-land --hold each it names")
+// marker), a step each. It may have passed all the same (batch-land --passed goes on when batch-landing won't come off),
+// so its passed label stays. One that can't be listed or held is logged: the run goes on.
+if (!conf.landing) log("the PRs left marked batch-landing couldn't be listed: run batch-scope --landing, and batch-land --hold <pr> --keep-passed for each it names")
 for (const n of conf.landing || []) {
-  const w = await holdPr(`hold ${n}`, 'Select', n, '')
+  const w = await holdPr(`hold ${n}`, 'Select', n, '', true)
   log(w && (w.held || w.state === 'MERGED' || w.state === 'CLOSED') ? `#${n} was left marked batch-landing by a land that never finished: ${w.held ? 'held, a draft with auto-merge off' : `${w.state}, nothing to hold`}`
     : `#${n} is left marked batch-landing by a land that never finished, and couldn't be held: look at it before it merges`)
 }
