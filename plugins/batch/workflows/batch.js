@@ -1086,6 +1086,9 @@ const UNNAMED = /^exit \d+$/
 // head. gateNames: the names gate repairs gave so far, offered to the next so one failure keeps one name.
 let againAt = ''
 const gateNames = []
+// gateLeft: the gate's run the round stopped without a result from, which may still be going in the integration
+// worktree: its head, its log ('': every ask died, so none is known) and, still pending, the reason that says it goes on.
+let gateLeft = null
 // openPr: the PR, or null: prWhy says why when it was refused (pr 0), and is empty when the step died. prNote carries a
 // refusal, and what was done about it since, into the next try's prompt. prFailed: the round stopped on opening it.
 // prBad: what is wrong with the PR it opened, which batch-pr check reads from GitHub (it must be a draft from the
@@ -1184,8 +1187,11 @@ const green = async ({ dirty = false } = {}) => {
       const again = againAt === reviewedHead
       againAt = ''
       const g = await gateRun(again)
-      if (!g) return { ok: false, why: died('gate') }
-      if (g.state === 'pending') return { ok: false, why: `the gate had not finished: its run goes on, logging to ${g.log}` }
+      if (!g) { gateLeft = { head: reviewedHead, log: '', goesOn: '' }; return { ok: false, why: died('gate') } }
+      if (g.state === 'pending') {
+        gateLeft = { head: reviewedHead, log: g.log, goesOn: `the gate had not finished: its run goes on, logging to ${g.log}` }
+        return { ok: false, why: gateLeft.goesOn }
+      }
       gate = { passed: g.state === 'pass', state: g.state, head: g.head, failed: g.failed, log: g.log }
       if (g.state === 'refused') {
         // The branch moved under the gate: brought to origin's tip and reviewed again, like CI at another head.
@@ -1408,20 +1414,25 @@ for (;;) {
 // A batch that stopped short of CI still gets its PR, a draft, so the owner sees the work: unless opening it is what
 // stopped the round. Refused, it gets one repair and one more try, no loop: with no PR open, a later round builds the
 // same issues again. That repair is no review and no gate, so reviewedHead and gate stay what they were, and the reasons
-// say what it pushed had neither (prUnread; a rerun pushed nothing). A PR step that died, or a PR that isn't the
-// batch's, is nothing a change to the branch can fix.
+// say what it pushed had neither (prUnread; a rerun pushed nothing). A gate's run left going (gateLeft) reads the
+// worktree it works in: batch-gate fails a run whose worktree changed and keys each result by its head, so none passes
+// falsely, but once the repair pushed, that run is no longer the branch's, and the reason that named it says so. A PR
+// step that died, or a PR that isn't the batch's, is nothing a change to the branch can fix.
 if (!ship && !prFailed) {
   ship = await openPr()
   if (!ship && prForeign) reasons.push(`the PR did not open: ${prWhy}`)
   else if (!ship && prWhy) {
     const refused = `the PR did not open: ${prWhy}`
-    const r = await repairPr(' The round has already stopped: nothing reviews or gates what you push, so change only what the refusal names.')
+    const going = gateLeft ? ` The gate's run at ${gateLeft.head} may still be going in that worktree${gateLeft.log ? `, logging to ${gateLeft.log}` : ''}. A change there, committed or not, fails it, which is fine once you push: its result counts for nothing then. Don't stop it or wait for it; with nothing to push, change nothing there, since its result still counts.` : ''
+    const r = await repairPr(` The round has already stopped: nothing reviews or gates what you push, so change only what the refusal names.${going}`)
     const blocked = !!r && r.action === 'blocked'
     if (!blocked) {
       if (!r) prUnread = 'the repair of what refused the PR died, and anything it pushed had no review and no gate'
       else if (r.action !== 'rerun') prUnread = "the branch's last push, a repair of what refused the PR, had no review and no gate"
       ship = await openPr()
     }
+    const at = prUnread && gateLeft ? reasons.indexOf(gateLeft.goesOn) : -1
+    if (at >= 0) reasons[at] = `the gate had not finished, and its run no longer counts for the branch: the PR's repair ${r ? 'pushed' : 'died, and may have pushed,'} after it started`
     if (!ship) reasons.push(refused, blocked ? `its repair was blocked: ${r.why}` : `it still did not open after its repair: ${prWhy || 'the step died'}`)
     if (prUnread) reasons.push(prUnread)
   }

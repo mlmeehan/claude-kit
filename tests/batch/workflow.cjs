@@ -1509,6 +1509,26 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, calls, prompts } = await run({ prSeq: ['refused', 'refused y'], gateSeq: [{}], gateAlways: { failed: ['a'] } }))
     check('a refusal repaired before the round stopped does not use up the one repair after it', r.pr === 9 && count2(calls, 'pr repair') === 2 && count2(calls, 'pr') === 3 && r.reasons[1] === UNREAD
       && /The last try was refused: check_y fails at f2:3/.test(prompts.pr))
+    // The gate had not finished: its run goes on in the worktree the repair works in.
+    const GOING = { gateSeq: [{ pending: 99 }], prSeq: ['refused'] }, STILL = /^the gate had not finished: its run goes on, logging to /
+    ;({ r, calls, prompts } = await run(GOING))
+    check('stopped on a gate still running, the repair is told of its run: where, at which head, and what a change does to it', r.pr === 9 && r.draft && count2(calls, 'gate') === 8 && count2(calls, 'pr repair') === 1
+      && prompts['pr repair'].includes(` The gate's run at ${H(1)} may still be going in that worktree, logging to /state/gate/1-batch-x/${H(1)}.log. A change there, committed or not, fails it, which is fine once you push: its result counts for nothing then. Don't stop it or wait for it; with nothing to push, change nothing there, since its result still counts.`))
+    const OVER = "the gate had not finished, and its run no longer counts for the branch: the PR's repair pushed after it started"
+    check("  once it pushed, no reason reads as if that run's result were the branch's", JSON.stringify(r.reasons) === JSON.stringify([OVER, UNREAD]) && commentOf(prompts.round).includes(`- ${OVER}`) && !/its run goes on/.test(b64(prompts.round)))
+    ;({ r } = await run({ ...GOING, prSeq: ['refused', 'refused y'] }))
+    check('  nor with no PR after it', r.outcome === 'failed' && r.reasons[0] === OVER && !r.reasons.some((x) => STILL.test(x)))
+    ;({ r } = await run({ ...GOING, deaths: { 'pr repair': 1 } }))
+    check('  a repair that died may have pushed: said as that', r.reasons[0] === `${OVER.replace('pushed', 'died, and may have pushed,')}` && r.reasons[1] === DEAD)
+    for (const x of ['rerun', 'blocked']) {
+      ;({ r } = await run({ ...GOING, repairSeq: [x] }))
+      check(`  one that pushed nothing (${x}) leaves the run's result the branch's`, STILL.test(r.reasons[0]))
+    }
+    ;({ r, prompts } = await run({ deaths: { gate: 8 }, prSeq: ['refused'] }))
+    check('a gate step that died may have left a run going: the repair is told, and the reason stays', /The gate's run at [0-9a-f]{40} may still be going in that worktree\. /.test(prompts['pr repair']) && r.reasons[0] === 'the gate step died')
+    ;({ prompts } = await run({ ...STOP, prSeq: ['refused'] }))
+    check('with no run left going, it is told of none', !/may still be going/.test(prompts['pr repair']))
+    check('the runbook tells the repair of it, and the owner whose result it is', /may still be going/.test(section('Repair')) && /no longer counts for the branch/.test(section('Until green')))
     check("the runbook says it where the owner, the gater and the PR step read: one repair, one more try, and no review or gate of what it pushed",
       /stopped before its PR step[^\n]*one repair and one more try[^\n]*no review and no gate/.test(section('Until green')) && /round has already stopped[^\n]*nothing reviews or gates what you push/.test(section('Repair')) && /first line of the body[^\n]*no review and no gate/.test(section('PR')))
   }
