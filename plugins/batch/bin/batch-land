@@ -26,8 +26,10 @@
 #                                    holds it: the PR back into a draft, auto-merge off, the batch-landing label off,
 #                                    and BATCH_PASSED_LABEL too, which a --passed that failed or died may have left on:
 #                                    a PR its round holds didn't pass. --keep-passed leaves that one on, for a PR left
-#                                    labeled batch-landing, which may have passed in the round that left it. A label it
-#                                    can't take off, or that wasn't on, is said and changes nothing else.
+#                                    labeled batch-landing, which may have passed in the round that left it. A PR
+#                                    it couldn't hold loses BATCH_PASSED_LABEL the same way, but not batch-landing: the
+#                                    next round finds a PR still labeled so, and holds it. A label it can't take off,
+#                                    or that wasn't on, is said and changes nothing else.
 #                                    Prints a line or more, then, as its last line, one JSON object:
 #                                      {"pr": N, "held": bool, "state": "OPEN"|"MERGED"|"CLOSED"|null,
 #                                       "head": "<sha>"|null, "base": "<branch>"|null, "reviewed": "<sha>"|null}
@@ -279,8 +281,9 @@ owned() {
 case ${1:-} in
 --hold)
     [[ ${2:-} =~ ^[1-9][0-9]{0,9}$ && (-z ${3:-} || ${3:-} == --keep-passed || ${3:-} =~ ^[0-9a-f]{40}$) && $# -le 3 ]] || usage
-    off=("$LANDING" "$PASSED")
-    [[ ${3:-} == --keep-passed ]] && { off=("$LANDING"); set -- "$1" "$2"; }
+    keep_passed=0
+    # The flag is dropped once read: from here $3 is the reviewed sha or nothing.
+    [[ ${3:-} == --keep-passed ]] && { keep_passed=1; set -- "$1" "$2"; }
     # held EXIT HELD: the JSON line, GitHub's word on the PR as the hold last read it, and the exit.
     held() {
         jq -nc --argjson p "$2" --argjson h "$1" --arg s "$hstate" --arg d "$hhead" --arg b "$hbase" --arg r "${3:-}" \
@@ -289,14 +292,18 @@ case ${1:-} in
              base: (if $s == "" then null else ($b | opt) end), reviewed: ($r | opt)}'
     }
     hold "$2"
-    case $? in
-    0)
-        # One call each: gh takes neither off when the repository hasn't one of them.
-        for label in "${off[@]}"; do
-            ghc "$call_s" pr edit "$2" --remove-label "$label" ||
-                say "#$2: the $label label couldn't be taken off (or it wasn't on)"
-        done
-        say "#$2 is a draft, auto-merge off"; held true "$2" "${3:-}"; exit 0 ;;
+    hold_rc=$?
+    labels_off=()
+    # batch-landing stays on a PR it couldn't hold: the next round finds one still labeled so, and holds it.
+    ((hold_rc == 0)) && labels_off+=("$LANDING")
+    ((hold_rc != 2 && !keep_passed)) && labels_off+=("$PASSED")
+    # One call each: gh takes neither off when the repository hasn't one of them. (bash 3.2 calls an empty array unset.)
+    for label in ${labels_off[@]+"${labels_off[@]}"}; do
+        ghc "$call_s" pr edit "$2" --remove-label "$label" ||
+            say "#$2: the $label label couldn't be taken off (or it wasn't on)"
+    done
+    case $hold_rc in
+    0) say "#$2 is a draft, auto-merge off"; held true "$2" "${3:-}"; exit 0 ;;
     2)
         if [[ $hstate == MERGED && -n ${3:-} && $hhead != "$3" ]]; then
             say "#$2 is MERGED, at $hhead, not the reviewed $3: nothing to hold; look at what merged"

@@ -1947,6 +1947,9 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     const odd = runs.filter((f) => !rule.includes(`\`${f.split('/')[1]}\``)
       || !spawnSync(path.join(__dirname, 'affected.sh'), ['--list', `plugins/batch/${f}`], { encoding: 'utf8' }).stdout.split('\n').some((t) => ['workflow.cjs', 'tests/batch/run.sh'].includes(t)))
     check(`affected.sh and .claude/rules/workflow-scripts.md know each real script this file runs (${runs.length} run; missing: ${odd.join(', ') || 'none'})`, runs.length >= 5 && !odd.length)
+    const panel = [...new Set([...fs.readFileSync(path.join(__dirname, 'panel.sh'), 'utf8').matchAll(/\$root"?\/(batch-[\w-]+)/g)].map((m) => m[1]))]
+    const lost = panel.filter((b) => !spawnSync(path.join(__dirname, 'affected.sh'), ['--list', `plugins/batch/bin/${b}`], { encoding: 'utf8' }).stdout.split('\n').some((t) => ['panel.sh', 'tests/batch/run.sh'].includes(t)))
+    check(`affected.sh knows each real script panel.sh runs (${panel.length} run; missing: ${lost.join(', ') || 'none'})`, panel.length >= 3 && !lost.length)
   }
 
   // The payloads every run above sent: the scripts' own check (lib/common.py, payload) takes each, so the workflow's

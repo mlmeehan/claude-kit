@@ -539,23 +539,31 @@ for ready in 0 1; do
 done
 check "the passed label's description holds for a ready PR and a draft" bash -c "grep '^label create batch-passed ' '$tmp/calls' | grep -q 'only the owner merges it' && ! grep '^label create batch-passed ' '$tmp/calls' | grep -qi 'mark it ready'"
 
+# holds LABELS: --hold exited 0 and left the PR held, with just LABELS on it.
+holds() { [[ $rc == 0 && $(labels) == "$1" ]] && held_now; }
 # Passed, but the round has no word of it, so it holds the PR: the label comes off, and nothing says it passed.
 scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/noready"
 BATCH_PASSED_READY=1 land --passed 9
 check "passed, labeled, then refused the ready: 1, the label on" test "$rc/$(labels)" = 1/batch-passed
 land --hold 9 $sha
-check "  the round's hold leaves it a draft with no batch-passed" test "$rc/$(labels)/$(held_now && echo held)" = 0//held
+check "  the round's hold leaves it a draft with no batch-passed" holds ""
+# Killed so, batch-land leaves its temporary folder behind: made in $tmp, which goes when this test ends (macOS's
+# mktemp -d takes no TMPDIR).
+# shellcheck disable=SC2329 # batch-land calls it
+mktemp() { command mktemp -d "$FIX/left.XXXXXX"; }
+export -f mktemp
 for ready in 0 1; do
     scene "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/dies_labeled"
     BATCH_PASSED_READY=$ready land --passed 9 2>/dev/null
     check "--passed killed once the label is on, BATCH_PASSED_READY=$ready: the label is left" test "$rc/$(labels)" = 137/batch-passed
     land --hold 9 $sha
-    check "  the hold after it: a draft with no batch-passed" test "$rc/$(labels)/$(held_now && echo held)" = 0//held
+    check "  the hold after it: a draft with no batch-passed" holds ""
 done
+unset -f mktemp
 scene "$(view OPEN $sha CLEAN false SUCCESS false)"
 BATCH_PASSED_READY=1 land --passed 9
 land --hold 9 $sha
-check "one whose answer was lost, ready: the hold after it, the same" test "$rc/$(labels)/$(held_now && echo held)" = 0//held
+check "one whose answer was lost, ready: the hold after it, the same" holds ""
 scene "$(view OPEN $sha CLEAN false SUCCESS false)"
 export BATCH_PASSED_LABEL='passed: owner'
 land --passed 9; on=$(labels)
@@ -578,8 +586,26 @@ land --passed 9
 check "passed, its batch-landing label stuck: 0, both labels on" test "$rc/$(labels)" = 0/batch-landing,batch-passed
 rm "$tmp/label_stays"
 land --hold 9 --keep-passed
-check "  hold --keep-passed: a draft, batch-landing off, batch-passed kept" test "$rc/$(labels)/$(held_now && echo held)" = 0/batch-passed/held
+check "  hold --keep-passed: a draft, batch-landing off, batch-passed kept" holds batch-passed
 check "  and its JSON is as with no sha" hj ".pr == 9 and .held == true and .state == \"OPEN\" and .head == \"$sha\" and .reviewed == null"
+# One it can't turn back into a draft: batch-passed comes off all the same, since the round says not to merge it, and
+# batch-landing stays on, since the next round finds a PR still labeled so, and holds it.
+# unheld ARG [LABEL]: holds such a PR, both labels on it, with ARG after its number; LABEL can't be taken off.
+unheld() {
+    scene "$(view OPEN $sha CLEAN false SUCCESS false)"; printf '%s\n' batch-landing batch-passed >"$tmp/labels"
+    touch "$tmp/stuck"; echo "${2:-}" >"$tmp/label_stays"
+    land --hold 9 "$1"
+}
+not_held="{\"pr\":9,\"held\":false,\"state\":\"OPEN\",\"head\":\"$sha\",\"base\":\"main\",\"reviewed\":\"$sha\"}"
+unheld $sha
+check "hold that can't hold it: 1, batch-passed off, batch-landing on" test "$rc/$(labels)" = 1/batch-landing
+check "  its last line the JSON, not held" test "$(tail -1 "$tmp/out")" = "$not_held"
+unheld $sha batch-passed
+check "  a batch-passed that won't come off: 1, the same last line" test "$rc/$(labels)/$(tail -1 "$tmp/out")" = "1/batch-landing,batch-passed/$not_held"
+check "  and says so" grep -q "^land: #9: the batch-passed label couldn't be taken off" "$tmp/out"
+unheld --keep-passed
+check "  --keep-passed: 1, both labels on" test "$rc/$(labels)" = 1/batch-landing,batch-passed
+check "  and its JSON is as with no sha" hj ".pr == 9 and .held == false and .state == \"OPEN\" and .head == \"$sha\" and .reviewed == null"
 
 # Usage.
 land 9 abc

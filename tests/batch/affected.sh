@@ -5,7 +5,8 @@
 #     and tests/batch/affected.sh                                      the scripts it runs
 #   plugins/batch/README.md                                            workflow.cjs and capacity.sh, which read it
 #   bin/batch-<x>, hooks/batch-<x>.sh                                  tests/batch/<x>.sh, else every batch test;
-#                                                                      plus workflow.cjs for the scripts it runs
+#                                                                      plus workflow.cjs for the scripts it runs, and
+#                                                                      panel.sh for batch-land, which it runs
 #   tests/batch/<x>.sh                                                 that test
 #   tests/batch/round.py                                               tally.sh, which writes its whole round with it
 #   lib/*, hooks/hooks.json, env.sh, run.sh, any other batch file       every batch test (tests/batch/run.sh)
@@ -39,6 +40,7 @@ for f in "$@"; do
     plugins/batch/bin/batch-* | plugins/batch/hooks/batch-*.sh)
       b=${f##*/} t=${f##*/batch-} t=${t%.sh}.sh
       if [[ $t != env.sh && $t != run.sh && -f $here/$t ]]; then add "$t"; else add ALL; fi
+      [[ $b == batch-land ]] && add panel.sh
       case $b in batch-land | batch-runbook | batch-jev | batch-panel | batch-guard.sh) add workflow.cjs ;; esac ;;
     plugins/*/.claude-plugin/* | .claude-plugin/* | README.md | tests/manifests.sh) add manifests.sh ;;
     tests/batch/round.py) add tally.sh ;;
