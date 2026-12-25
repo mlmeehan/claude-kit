@@ -694,17 +694,19 @@ if (waitingOn.length) log(`questions on the panel for ${waitingOn.map((x) => '#'
 if (splits.length) log(`split ${splits.map((x) => `#${x.number} into ${x.into.map((k) => '#' + k).join(' ')}`).join('; ')}`)
 
 // lateJoin: the waiting issues the owner has answered on the panel since, triaged again (triage reads the answers in
-// ## Decided) and added to the round where they fit beside what it holds (Owner questions). Returns those added.
+// ## Decided) and added to the round where they fit beside what it holds (Owner questions). Returns those added. last: no
+// build is left. That read says so in its prompt: a resumed round's builds end together, so it reads at other points than
+// it did, and the saved answer of a read made while builds ran must not stand for the last one.
 let joins = 0
-const lateJoin = async (ph) => {
+const lateJoin = async (ph, last = false) => {
   const asked = waitingOn.map((x) => x.number)
   if (!asked.length || chosen.length >= MAX) return []
   joins++
-  const r = await command(`answers r${joins}`, ph, `batch-panel answered --issues ${asked.join(' ')}`, { json: ANSWERED })
+  const r = await command(`answers r${joins}`, ph, `batch-panel answered --issues ${asked.join(' ')}`, { json: ANSWERED, note: last ? 'No build is left: this is the last read before the review.' : '' })
   common.answers_unread = r ? [] : asked
-  // A dead read joins nothing, and says so: at Triage the builds' read asks again; in the build loop, which stops at a
-  // read that adds nobody, an answered issue joins a later round.
-  if (!r) log(`the panel's answers couldn't be read (the answers step died): ${asked.map((n) => '#' + n).join(' ')} ${ph === 'Triage' ? 'stay out for now: they are asked again once the builds start' : 'stay out of this round: they join a later round'}`)
+  // A dead read joins nothing, and says so: at Triage and while builds run a later read asks again; after the last one an
+  // answered issue joins a later round.
+  if (!r) log(`the panel's answers couldn't be read (the answers step died): ${asked.map((n) => '#' + n).join(' ')} ${ph === 'Triage' ? 'stay out for now: they are asked again once the builds start' : last ? 'stay out of this round: they join a later round' : 'stay out for now: they are asked again when another build ends'}`)
   const ready = r ? r.answered.filter((n) => asked.includes(n)) : []
   if (!ready.length) return []
   const again = await parallel(ready.map((n) => () => triageOne(issues.find((x) => x.c.number === n).c)))
@@ -740,6 +742,11 @@ if (!setup) return finish({ ...common, outcome: 'failed', step: 'integration bra
 const mergedOf = {}, settle = {}
 const track = (list) => list.forEach((c) => { mergedOf[c.number] = new Promise((r) => { settle[c.number] = r }) })
 let running = 0
+// Until the review starts, an issue answered meanwhile joins as soon as a build ends and leaves its slot, and the round
+// reviews them all together. One loop, below, reads the panel, so two builds that end together can't add an issue twice:
+// what ends during a read only sets news, for one more read after it. going: the round's issues neither merged nor stuck.
+let going = 0, news = false, wake = () => {}
+const tellReader = () => { news = true; wake() }
 const buildOne = async (t) => {
   const n = t.number
   let merged = false
@@ -773,7 +780,7 @@ Brief:\n${t.brief}
 Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files with ${before.map((k) => '#' + k).join(', ')}, merged into ${setup.branch} before this build: build on their changes there (Build, Shared files).` : ''}${earlierOf(n).length ? `\nAn earlier try at it is on ${earlierOf(n).join(', ')}, local and unreviewed: continue from it where it is sound (Build, An earlier try), and say in your summary what you took.` : ''}`,
           { agentType: 'batch-builder', label: `build #${n}`, phase: 'Build', schema: BUILD })
       } finally { running-- }
-    } finally { release() }
+    } finally { release(); tellReader() }
     if (b) note(n, b.open_notes)
     if (!b || b.status !== 'done') return { number: n, status: 'stuck', why: b ? b.summary : 'the build died' }
     const leaf = `batch-${A.batch}/leaf-${n}`
@@ -790,13 +797,22 @@ Section: Resolve. Merge ${leaf} into ${setup.branch} (worktree ${setup.worktree}
     return { number: n, status: merged ? 'merged' : 'stuck', why: merged ? '' : (m ? m.notes || m.why || 'not merged' : died(`merge #${n}`, 'the merge step')) }
   } finally { settle[n](merged) }
 }
-track(chosen)
-const built = await pipeline([...chosen], buildOne)
-// Until the review starts, an issue answered meanwhile joins and builds; the round reviews them all together.
-for (let more = await lateJoin('Build'); more.length; more = await lateJoin('Build')) {
-  track(more)
-  built.push(...await pipeline(more, buildOne))
+const builds = []
+const startBuilds = (list) => {
+  track(list)
+  going += list.length
+  builds.push(pipeline(list, async (t) => { try { return await buildOne(t) } finally { if (--going === 0) tellReader() } }))
 }
+startBuilds([...chosen])
+// The last read comes once nothing is going, so an answer given during the last build still joins.
+for (let last = false; !last;) {
+  if (!news) await new Promise((r) => { wake = r })
+  news = false
+  last = going === 0
+  const more = await lateJoin('Build', last)
+  if (more.length) { startBuilds(more); last = false }
+}
+const built = (await Promise.all(builds)).flat()
 
 // What merged comes from the branch itself; a leaf left over gives up its worktree but keeps its work.
 const ledger = await command('ledger', 'Build', `batch-ledger ${A.batch} --base ${BASE} --into ${setup.branch}`, { json: LEDGER })

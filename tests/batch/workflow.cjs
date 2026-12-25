@@ -176,12 +176,26 @@ const NOTE = ' Note: the command printed this.'
 
 function fakes(o) {
   const calls = [], prompts = {}, trace = [], refuterAsked = []
+  // Each step's start (its label) and end (its label, ' ended'), in order.
+  const ran = []
+  // o.replay: a resume of an earlier run, { seen: its steps, how }: a finished step gives its saved answer at once: how
+  // 'any', whenever it is called again as it was; 'prefix', only until the first call that isn't the one made then. lag:
+  // ms a saved read of the panel takes, so that saved builds end while it runs and one read stands for several.
+  const saved = o.replay ? o.replay.seen.map((x) => ({ ...x })) : []
+  let cut = false, at = 0
+  const replayed = (prompt) => {
+    const i = o.replay.how === 'prefix' ? (!cut && saved[at] && saved[at].prompt === prompt ? at++ : -1) : saved.findIndex((x) => !x.used && x.prompt === prompt)
+    if (i < 0) { cut = true; return null }
+    saved[i].used = true
+    return saved[i]
+  }
   // Each call's label, prompt and the options the script passed (model, effort, schema, agentType).
   const seen = []
   const died = {}
-  const merged = new Set()
+  const merged = new Set(o.mergedBefore || [])
   // The panel's answers: each `answers r<k>` call takes the next list of o.answerSeq (none by default). An issue answered
-  // there triages again with no question, unless o.askAgain holds it.
+  // there triages again with no question, unless o.askAgain holds it. o.answeredAt: { n: label }: the owner answers #n as
+  // that step starts, and every read begun after that names it, as the real panel does.
   const answerSeq = [...(o.answerSeq || [])], answeredOn = new Set()
   const mainSeq = [...(o.mainSeq || [])], ciSeq = [...(o.ciSeq || [])], gateSeq = [...(o.gateSeq || [])], landSeq = [...(o.landSeq || [])], repairSeq = [...(o.repairSeq || [])], deaths = { ...(o.deaths || {}) }, throws = { ...(o.throws || {}) }
   // The PR step: each call takes the next of o.prSeq ('refused', 'refused y', by another check, 'dies' or 'open'),
@@ -204,12 +218,23 @@ function fakes(o) {
   // stays as it is: a relay that added a note.
   const agent = async (prompt, opts) => {
     let v
-    try { v = await answer(prompt, opts) } catch (e) { if (!e.fake) broken.push(`${opts.label}: ${e.message}`); throw e }
+    ran.push(opts.label)
+    const was = o.replay ? replayed(prompt) : null
+    if (was) {
+      calls.push(opts.label)
+      prompts[opts.label] = prompt
+      if (o.replay.lag && /^answers/.test(opts.label)) await new Promise((res) => setTimeout(res, o.replay.lag))
+      ran.push(`${opts.label} ended`)
+      return was.answer
+    }
+    try { v = await answer(prompt, opts) } catch (e) { if (!e.fake) broken.push(`${opts.label}: ${e.message}`); throw e } finally { ran.push(`${opts.label} ended`) }
     if (o.trail && opts.label in o.trail && v && typeof v.out === 'string') v = { ...v, out: v.out + o.trail[opts.label] }
     if (v !== null && v !== undefined && opts.schema) {
       const bad = conforms(v, opts.schema)
       if (bad.length) drift.push(`${opts.label}: ${bad.join('; ')}`)
     }
+    const step = seen.find((x) => x.label === opts.label && x.prompt === prompt && !('answer' in x))
+    if (step) step.answer = v
     return v
   }
   const answer = async (prompt, opts) => {
@@ -238,6 +263,8 @@ function fakes(o) {
     const n = +((l.match(/#(\d+)/) || [])[1] || 0)
     if (+tag[3] !== n) throw new Error(`${l}: tag issue ${tag[3]}`)
     const blocked = o.blocked || {}
+    // o.takes: { label: ms }, how long a step takes (o.slow: a build, by its issue).
+    if (o.takes && o.takes[l]) await new Promise((res) => setTimeout(res, o.takes[l]))
     if (deaths[l] > 0) { deaths[l]--; return null }
     // o.throws: { label: n }, the first n calls reject, as agent() does when structured output never validates.
     if (throws[l] > 0) { throws[l]--; const e = new Error(`${l}: structured output failed validation five times`); e.fake = true; throw e }
@@ -256,7 +283,8 @@ function fakes(o) {
     if (l.startsWith('answers r')) {
       if (o.answersDie) return null
       const asked = prompt.split('--issues ')[1].split('\n')[0].split(' ').filter((x) => /^\d+$/.test(x)).map(Number)
-      const got = (answerSeq.shift() || []).filter((x) => asked.includes(x))
+      const given = Object.entries(o.answeredAt || {}).filter(([, at]) => ran.includes(at)).map(([x]) => +x)
+      const got = (o.answeredAt ? given : answerSeq.shift() || []).filter((x) => asked.includes(x))
       got.forEach((x) => answeredOn.add(x))
       return J({ answered: got })
     }
@@ -500,7 +528,7 @@ function fakes(o) {
     for (const s of stages) { try { v = await s(v, it, i) } catch { return null } }
     return v
   }))
-  return { agent, parallel, pipeline, calls, prompts, trace, seen, gates, refuterAsked }
+  return { agent, parallel, pipeline, calls, prompts, trace, seen, gates, refuterAsked, ran }
 }
 
 const run = (o, args) => runRaw(o, { batch: '2026-12-05-1', parallel: 2, ...args })
@@ -511,9 +539,12 @@ async function runRaw(o, args) {
   const logs = []
   const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'return (async () => {' + (o.body || body) + '})()')
   const r = await fn(args, f.agent, f.parallel, f.pipeline, () => {}, (m) => logs.push(String(m)))
-  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs, gates: f.gates, refuterAsked: f.refuterAsked }
+  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs, gates: f.gates, refuterAsked: f.refuterAsked, ran: f.ran }
 }
 
+// A run that never ends leaves node nothing to do, and it would exit 0 with no word: that is a failure.
+let ended = false
+process.on('exit', (code) => { if (!ended && !code) { console.error('test_batch_workflow: FAIL a run never ended'); process.exitCode = 1 } })
 let checks = 0, failures = 0
 function check(desc, ok) { checks++; if (!ok) { failures++; console.error('test_batch_workflow: FAIL ' + desc) } }
 const has = (r, re) => re.test(r.reasons.join(' | '))
@@ -761,7 +792,9 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('it no longer waits', !r.waiting.some((x) => x.number === 2) && !r.dropped.some((d) => d.number === 2))
   ;({ r, calls } = await run({ ...boss, answerSeq: [[], [2]] }))
   check('one answered while the rest builds joins after it, before the review', JSON.stringify(r.merged) === '[1,2,3]' && calls.indexOf('build #2') > calls.indexOf('merge #1') && calls.indexOf('slices') > calls.indexOf('merge #2') && calls.filter((c) => c === 'slices').length === 1)
-  check('the panel is asked again until nothing joins', calls.includes('answers r3') && !calls.includes('answers r4'))
+  const reads = calls.filter((c) => c.startsWith('answers r'))
+  check('the panel is asked again until nothing joins, its last read after the last merge', calls.lastIndexOf(reads[reads.length - 1]) > Math.max(...[1, 2, 3].map((n) => calls.indexOf(`merge #${n}`))) && calls.indexOf('build #2') < calls.indexOf(reads[reads.length - 1]))
+  check('  at most once a build, beside the first and the last', reads.length <= 5 && new Set(reads).size === reads.length)
   ;({ r, calls, prompts } = await run({ ...boss, files: { 2: ['shared'] }, answerSeq: [[2]] }))
   check('a joiner sharing a file with the round builds after what it shares with', calls.indexOf('build #2') > calls.indexOf('merge #3') && JSON.stringify(r.merged) === '[1,2,3]' && /Shares files with #1, #3, merged into/.test(prompts['build #2']))
   ;({ r, calls } = await run({ ...boss, answerSeq: [[2]], askAgain: [2] }))
@@ -772,6 +805,62 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check("a panel that can't be read joins nothing, and the round goes on", r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,3]' && !calls.includes('build #2'))
   ;({ calls } = await run({ ...boss, answerSeq: [[2]] }, { max: 1 }))
   check('a full round asks nothing', !calls.some((c) => c.startsWith('answers')))
+
+  // The panel is read as the builds end, so an answered issue starts once a slot is free, not once every build has ended.
+  {
+    const F = { 1: ['a'], 2: ['b'], 3: ['c'], 5: ['e'], 6: ['g'] }
+    // #1 is a long build, #3 a short one, and #2 waits on a question.
+    const late = { ...boss, order: [1, 2, 3], files: F, slow: { 1: 80, 3: 10 } }
+    const before = (ran, x, y) => ran.includes(x) && ran.includes(y) && ran.indexOf(x) < ran.indexOf(y)
+    const times = (ran, x) => ran.filter((y) => y === x).length
+    // most: how many steps of this kind ran at once, at most.
+    const most = (ran, kind) => { let now = 0, top = 0; for (const x of ran) if (kind.test(x)) { now += x.endsWith(' ended') ? -1 : 1; top = Math.max(top, now) } return top }
+    let { r, calls, logs, prompts, ran } = await run({ ...late, answeredAt: { 2: 'build #3' } })
+    check('an issue answered during a short build starts when that ends, while a long one still runs', before(ran, 'build #3 ended', 'build #2') && before(ran, 'build #2 ended', 'build #1 ended') && JSON.stringify(r.merged) === '[1,2,3]')
+    check('  triaged once more, and built and merged once', times(ran, 'triage #2') === 2 && times(ran, 'build #2') === 1 && times(ran, 'merge #2') === 1 && r.measured.built.map((x) => x.number).join() === '1,3,2')
+    check('  before the review, which reads them all together', before(ran, 'merge #2 ended', 'slices') && before(ran, 'merge #1 ended', 'slices') && times(ran, 'slices') === 1)
+    check('  and once nobody waits the panel is asked no more', calls.filter((c) => c.startsWith('answers')).join() === 'answers r1,answers r2')
+    ;({ r, ran } = await run({ ...late, answeredAt: { 2: 'answers r3 ended' } }))
+    check('the panel is read when a build ends and once after the last, not in between', most(ran, /^answers/) === 1 && ran.filter((x) => /^answers r\d+$/.test(x)).length === 4)
+    ;({ r, ran } = await run({ ...late, answeredAt: { 2: 'merge #1' }, takes: { 'merge #1': 30 } }))
+    check('an answer given while the last build merges still joins', JSON.stringify(r.merged) === '[1,2,3]' && before(ran, 'merge #1 ended', 'build #2') && before(ran, 'merge #2 ended', 'slices'))
+    ;({ r, ran } = await run({ ...late, answeredAt: { 2: 'slices' } }))
+    check('one given once the review has started waits for the next round', JSON.stringify(r.merged) === '[1,3]' && !ran.includes('build #2') && r.waiting.some((x) => x.number === 2))
+    // Two builds that end together, their reads slow: one read at a time, and what it finds joins once.
+    ;({ r, ran } = await run({ ...late, slow: { 1: 10, 3: 10 }, takes: { 'answers r2': 20, 'triage #2': 20, 'answers r3': 20 }, answeredAt: { 2: 'build #1' } }))
+    check('two builds that end together add an issue once, by one read at a time', most(ran, /^answers/) === 1 && times(ran, 'triage #2') === 2 && times(ran, 'build #2') === 1 && JSON.stringify(r.merged) === '[1,2,3]')
+    // The limits: as many builds at once as parallel, as many issues as max, each after what it waits on.
+    ;({ r, ran, prompts } = await run({ ...late, order: [1, 2, 3, 5, 6], asks: [2, 6], slow: { 1: 60, 2: 20, 3: 10, 5: 20, 6: 20 }, answeredAt: { 2: 'build #3', 6: 'build #3' } }))
+    check('joined issues take a slot like any other: never more builds at once than parallel', most(ran, /^build/) === 2 && JSON.stringify(r.merged) === '[1,2,3,5,6]' && before(ran, 'build #5', 'build #2'))
+    ;({ r, ran } = await run({ ...late, order: [1, 2, 3, 6], asks: [2, 6], answeredAt: { 2: 'build #3', 6: 'build #3' } }, { max: 3 }))
+    check('  nor more issues than max', JSON.stringify(r.merged) === '[1,2,3]' && !ran.includes('build #6') && r.dropped.some((x) => x.number === 6 && x.kind === 'full'))
+    ;({ r, ran, prompts } = await run({ ...late, files: { ...F, 2: ['a'] }, answeredAt: { 2: 'build #3' } }))
+    check('one that shares a file with a running build waits for its merge', before(ran, 'triage #2 ended', 'build #1 ended') && before(ran, 'merge #1 ended', 'build #2') && /Shares files with #1,/.test(prompts['build #2']) && JSON.stringify(r.merged) === '[1,2,3]')
+    check('  though it was triaged again while that ran', ran.lastIndexOf('triage #2 ended') < ran.indexOf('build #1 ended'))
+    ;({ r, ran } = await run({ ...late, blocked: { 2: [1] }, answeredAt: { 2: 'build #3' }, stuck: 1 }))
+    check('one whose blocker is still building waits for it, and is stuck when that gets stuck', !ran.includes('build #2') && r.stuck.some((x) => x.number === 2 && /blocker #1/.test(x.why)) && JSON.stringify(r.merged) === '[3]')
+    // A build that dies, or whose code throws, gives its slot back and is read after like any other.
+    ;({ r, ran } = await run({ ...late, throws: { 'build #3': 1 }, answeredAt: { 2: 'build #3' } }))
+    check('a build that dies still lets an answered issue start', before(ran, 'build #2 ended', 'build #1 ended') && JSON.stringify(r.merged) === '[1,2]' && r.stuck.some((x) => x.number === 3 && x.why === 'the build died'))
+    const thrower = body.replace('    if (b) note(n, b.open_notes)\n', "    if (n === 3) throw new Error('unforeseen')\n")
+    ;({ r, ran } = await run({ ...late, files: { ...F, 2: ['c'] }, body: thrower, answeredAt: { 2: 'build #3' } }))
+    check('so does one whose script throws, even for an issue that waits on its files', thrower !== body && before(ran, 'build #2 ended', 'build #1 ended') && JSON.stringify(r.merged) === '[1,2]' && r.stuck.some((x) => x.number === 3))
+    // A dead read adds nobody and says so; the next one asks again.
+    ;({ r, ran, logs } = await run({ ...late, answeredAt: { 2: 'build #3' }, deaths: { 'answers r2': 2 } }))
+    check('a dead read while a build still runs says that the panel is asked again', logs.includes("the panel's answers couldn't be read (the answers step died): #2 stay out for now: they are asked again when another build ends"))
+    check('  adds nobody then, and the next read does', before(ran, 'build #1 ended', 'build #2') && JSON.stringify(r.merged) === '[1,2,3]' && JSON.stringify(r.answers_unread) === '[]')
+
+    // A resumed round: the finished steps answer at once, so its builds end together, not one by one as they did. What
+    // joined before joins again, whether Claude Code replays every finished step or only those before the first change.
+    const S = { ...late, order: [1, 2, 3, 6], asks: [2, 6] }
+    for (const [what, o] of [['while a build ran', { answeredAt: { 2: 'build #3' } }], ['after the last build', { answeredAt: { 2: 'answers r3 ended' } }], ['one each time', { answeredAt: { 2: 'build #3', 6: 'answers r3 ended' } }]]) {
+      const first = await run({ ...S, ...o })
+      for (const [how, lag] of [['any', 0], ['any', 5], ['prefix', 0], ['prefix', 5]]) {
+        const again = await run({ ...S, ...o, replay: { seen: first.seen, how, lag }, mergedBefore: first.r.merged, answeredAt: Object.fromEntries(Object.keys(o.answeredAt).map((n) => [n, 'settings'])) })
+        check(`a resumed round takes in what joined ${what} again (${how}${lag ? ', its reads slow' : ''})`, first.r.merged.includes(2) && JSON.stringify([...again.r.merged].sort()) === JSON.stringify([...first.r.merged].sort()) && again.r.outcome === 'merged')
+      }
+    }
+  }
 
   // The owner's list is batch-land's to match, on the PR's files: batch-land --owner before a PR passes without a land,
   // and batch-land itself, first of all, when it lands (its next: owner), so a land runs no check of its own.
@@ -2374,8 +2463,8 @@ exit 0
   check('a round of only questions whose read died records the unread, not as a reason', r.outcome === 'nothing' && JSON.stringify(r.answers_unread) === '[2]' && JSON.stringify(JSON.parse(b64(prompts.round)).answers_unread) === '[2]' && JSON.parse(b64(prompts.round)).reasons.length === 0 && logs.some((x) => /^the panel's answers couldn't be read .*: #2 stay out for now/.test(x)))
   ;({ r, calls, logs } = await run({ ...boss, answerSeq: [[]] }))
   check('a read that works, with nobody answered, logs nothing of it and records nothing', !logs.some((x) => /answers couldn't be read/.test(x)) && JSON.stringify(r.answers_unread) === '[]' && calls.includes('answers r2'))
-  ;({ r, calls, logs, prompts } = await run({ ...boss, answerSeq: [[]], deaths: { 'answers r2': 2 } }))
-  check('a dead read in the build loop logs that they join a later round, and asks no more', logs.includes("the panel's answers couldn't be read (the answers step died): #2 #4 stay out of this round: they join a later round") && !calls.includes('answers r3') && count2(calls, 'answers r2') === 2)
+  ;({ r, calls, logs, prompts } = await run({ ...boss, order: [1, 2, 4], answerSeq: [[], []], deaths: { 'answers r3': 2 } }))
+  check('a dead read once no build is left logs that they join a later round, and asks no more', logs.includes("the panel's answers couldn't be read (the answers step died): #2 #4 stay out of this round: they join a later round") && !calls.includes('answers r4') && count2(calls, 'answers r3') === 2)
   check('its issues are in the result and the round record, and the PR still lands', JSON.stringify(r.answers_unread) === '[2,4]' && JSON.stringify(JSON.parse(b64(prompts.round)).answers_unread) === '[2,4]' && r.outcome === 'merged' && !r.reasons.length && !r.draft)
 
   // After a land that merged at the reviewed head, the integration worktree and branch go, by batch-branch remove
@@ -2406,6 +2495,7 @@ exit 0
     conforms({ s: 'a', h: 'a'.repeat(40), n: [] }, probe).length === 1 && conforms({}, { type: 'object', additionalProperties: false }).length === 1)
 
   check(`no fake threw what no scenario asked for: an unmocked step, a bad tag, a loop (${[...new Set(broken)].slice(0, 4).join(' | ') || 'none'})`, !broken.length)
+  ended = true
   console.log(`test_batch_workflow: ${checks} checks, ${failures} failures`)
   process.exit(failures ? 1 : 0)
 })().catch((e) => { console.error(`test_batch_workflow: FAIL the run stopped: ${e.message}`); process.exit(1) })
