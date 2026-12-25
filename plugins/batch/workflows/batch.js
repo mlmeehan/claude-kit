@@ -69,7 +69,7 @@ const MAX_FINDINGS = 20 // per lens and round; a lens at it reads the branch aga
 const CAP_TRIES = 7 // capacity waits of up to 480 s each (batch-capacity --wait)
 const CI_TRIES = 12 // CI waits of up to 480 s each (batch-ci --wait)
 const GATE_TRIES = 8 // gate waits of BATCH_GATE_WAIT_S (480 s by default) each: about an hour of gate
-const FIX_ROUNDS = 3 // rounds of fixing one failure: the next time it fails, the batch stops
+const FIX_ROUNDS = 3 // rounds of fixing one failure: the next time it fails, the batch stops, unless an owner's answer is owed one more (goesOn)
 const ANSWER_TRIES = 12 // waits of up to 480 s each (batch-panel answered --wait) for the owner's answer to a review's question
 // Raised by one in a copy of a run's script, to resume a round that ended before the owner answered (the runbook,
 // Stopping and resuming): the reads of the panel run again, and all before them replays.
@@ -154,7 +154,7 @@ const SLICES = S({ head: STR, slices: ARR(S({ id: STR, paths: ARR(STR), issues: 
 const FINDINGS = S({ findings: ARR(S({ file: STR, line: INT, issue: INT, finding: STR, why: STR })) })
 // A refuter's answer: one verdict per finding it was given, by id. A finding it gives none for is not refuted.
 const VERDICTS = S({ verdicts: ARR(S({ id: STR, refuted: BOOL, why: STR })) })
-// The same while a finding waits on the owner: repeats, only on a finding that is one of those again, has its id.
+// The same while one is set aside for the owner's answer: repeats, only on a finding that is one of those again, has its id.
 const VERDICTS_WAITING = S({ verdicts: ARR(S({ id: STR, refuted: BOOL, why: STR, repeats: STR }, ['id', 'refuted', 'why'])) })
 const JEVF = S({ answers: { type: 'object' }, route: S({ keep: { type: 'string', enum: ['yes', 'no', 'unsettled'] }, kind: STR }) })
 // undecided: findings whose fix turns on a decision the fixer may not make (Fix), each with the decision; issue is the
@@ -499,17 +499,22 @@ const finish = async ({ report = null, ...result }) => {
   const ask = unasked.length ? ` --unasked ${A.batch}` : ''
   // An answer finishes the round only where its question alone stopped it. Stopped for more (a limit, a dead step), a
   // resume still brings the answer to a fixer, since every stop with a question open came after a read of the panel
-  // (reviewClean, green), and may stop there again. A question the panel didn't get has no read to answer it.
-  const unread = onOwner.filter((f) => !f.asked).length, more = measured.held.includes('problem')
-  const but = [more ? 'it also stopped for another reason (its reasons)' : '', unread ? `${unread < onOwner.length ? 'not every question reached' : `the question${unread === 1 ? '' : 's'} didn't reach`} the panel while it ran` : ''].filter(Boolean).join(', and ')
-  const later = !onOwner.length ? '' : `Tell the owner that ${waitsWhy()}, ${!but ? "and that once it is answered you can finish this round from where it stopped (batch-runbook 'Stopping and resuming')"
-    : `but that an answer alone ${unread ? "won't" : 'may not'} finish this round: ${but}${unread < onOwner.length ? ". Once it is answered, a resume still brings the answer to a fixer and goes on from there (batch-runbook 'Stopping and resuming')" : ''}`}. `
+  // (goesOn, green), and may stop there again. A question the panel didn't get has no answer to read: a resume asks it
+  // only where the ask step died, since that runs again, while a command that failed replays its failure.
+  const neverAsked = onOwner.filter((f) => !f.asked).length, asked = onOwner.length - neverAsked, otherStop = measured.held.includes('problem')
+  const RESUMING = "(batch-runbook 'Stopping and resuming')"
+  const mayNot = ['but that an answer alone may not finish this round.',
+    otherStop && 'It also stopped for another reason (its reasons).',
+    neverAsked && `${asked ? 'Not every question reached' : `The question${neverAsked === 1 ? '' : 's'} didn't reach`} the panel while it ran: a resume asks ${onOwner.length === 1 ? 'it' : 'one'} again only where the step that asks it died${asked ? '' : ` ${RESUMING}`}.`,
+    asked && `Once ${onOwner.length === 1 ? 'it' : 'one'} is answered, a resume still brings the answer to a fixer and goes on from there ${RESUMING}.`].filter(Boolean).join(' ')
+  const later = !onOwner.length ? '' : `Tell the owner that ${waitsWhy()}, ${otherStop || neverAsked ? mayNot : `and that once it is answered you can finish this round from where it stopped ${RESUMING}.`} `
   const then = result.outcome === 'failed' ? `${ask ? `Run batch-next${ask} (it puts the questions that didn't reach the panel there). ` : ''}Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
     : `Now run batch-next${ask} --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
   return { ...result, ...(noted.length ? { builder_notes: noted } : {}), ...(ignoredBranches.length ? { ignored_branches: ignoredBranches } : {}), measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${noted.length ? 'Tell the owner what the builders noted (builder_notes). ' : ''}${ignoredBranches.length ? 'Tell the owner of the old empty branches on origin that no longer keep an issue out, which they may delete (ignored_branches). ' : ''}${later}${then}` }
 }
 
-// The queue is read as far down as the triage waves reach (batch-scope gives --max + 2).
+// The queue is read as far down as the triage waves reach when they pass over none (batch-scope gives --max + 2). Past the
+// end of the order nothing replaces an issue passed over for a blocker: a later round takes what comes after it.
 const sel = GIVEN
   ? await command('scope', 'Select', `batch-scope ${GIVEN}${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max 98`,
     { json: SCOPE, model: 'sonnet', retry: false })
@@ -658,8 +663,10 @@ const GENERATED = patternOf('BATCH_GENERATED', conf.generated), SHARED_OK = patt
 const unshared = (f) => [LOCKFILE, GENERATED, SHARED_OK].some((p) => p !== null && p.test(f))
 const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: 0 })
 const numbersIn = (p) => new Set(p.chosen.map((x) => x.number))
+const blank = (c) => ({ c, t: null, d: null, open: [], split: false }) // an issue with no triage
 const missingFor = (n, held) => blockersOf[n].filter((b) => !held.has(b))
 const waitsFor = (n, missing) => ({ number: n, kind: 'blocker', why: `waits on ${missing.map((b) => '#' + b).join(', ')}, not in this round` })
+const noRoom = (n) => ({ number: n, kind: 'full', why: 'round full' })
 const admitMore = (p) => {
   const added = [], dropped = []
   const inRound = numbersIn(p)
@@ -671,7 +678,7 @@ const admitMore = (p) => {
     if (open.length) { dropped.push({ number: n, kind: 'owner-answer', why: "waits on the owner's answer" }); continue }
     const waitsOn = blockersOf[n], missing = missingFor(n, inRound)
     if (missing.length) { dropped.push(waitsFor(n, missing)); continue }
-    if (p.chosen.length >= MAX) { dropped.push({ number: n, kind: 'full', why: 'round full' }); continue }
+    if (p.chosen.length >= MAX) { dropped.push(noRoom(n)); continue }
     if (t.migration && p.migrations >= 1) { dropped.push({ number: n, kind: 'migration', why: 'second migration' }); continue }
     const shared = t.files.filter((f) => !unshared(f))
     const after = [...new Set(shared.flatMap((f) => p.fileOwners[f] || []))].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
@@ -682,10 +689,10 @@ const admitMore = (p) => {
   }
   // Those left untriaged, by what the round holds now. One with nothing missing and room for it is triaged next
   // (triageDue): it keeps this reason only in a round that fails before.
-  for (const { c } of issues.filter((s) => s.untriaged)) {
-    const missing = missingFor(c.number, inRound)
-    dropped.push(missing.length ? waitsFor(c.number, missing) : p.chosen.length >= MAX ? { number: c.number, kind: 'full', why: 'round full' }
-      : { number: c.number, kind: 'blocker', why: 'what it waits on joined late, and the round ended before its triage' })
+  for (const { c: { number: n } } of issues.filter((s) => s.untriaged)) {
+    const missing = missingFor(n, inRound)
+    dropped.push(missing.length ? waitsFor(n, missing) : p.chosen.length >= MAX ? noRoom(n)
+      : { number: n, kind: 'blocker', why: 'what it waits on joined late, and the round ended before its triage' })
   }
   return { added, dropped }
 }
@@ -693,14 +700,14 @@ const choose = () => { const p = freshPick(); const { dropped } = admitMore(p); 
 
 // triageAll: these issues triaged at once. place: what came back, each in its issue's place in issues.
 const triageAll = (list) => parallel(list.map((c) => () => triageOne(c)))
-const place = (list, got) => list.forEach((c, i) => { issues[issues.findIndex((s) => s.c.number === c.number)] = got[i] || { c, t: null, d: null, open: [], split: false } })
+const place = (list, got) => list.forEach((c, i) => { issues[issues.findIndex((s) => s.c.number === c.number)] = got[i] || blank(c) })
 
 // Triage goes on down the order until the round is full: questions and blockers can empty a first wave. A later wave
 // takes twice what is missing, since some of its own will wait too, and never more than the first. At most TRIAGE_WAVES
 // waves: what is left untriaged is still in the run's scope, and a later round (batch-next) triages it then.
-// A wave takes an issue only when each of its blockers is chosen, or is in the wave itself, where only triage can tell
-// whether it builds. One whose blocker an earlier wave left out can't build now whatever its triage says: it is left out
-// untriaged, and the wave takes the next in the order.
+// A triage wave takes an issue only when each of its blockers is chosen, or is in the wave itself, where only triage can
+// tell whether it builds. One whose blocker an earlier wave left out can't build now whatever its triage says: it is left
+// out untriaged, and the wave takes the next in the order, while there is one.
 let picked = { p: freshPick(), chosen: [], dropped: [] }
 let at = 0
 for (let waves = 0; at < sel.order.length && picked.chosen.length < MAX && waves < TRIAGE_WAVES; waves++) {
@@ -708,7 +715,7 @@ for (let waves = 0; at < sel.order.length && picked.chosen.length < MAX && waves
   const wave = [], held = numbersIn(picked.p)
   for (; at < sel.order.length && wave.length < size; at++) {
     const c = sel.order[at]
-    issues.push({ c, t: null, d: null, open: [], split: false, untriaged: true })
+    issues.push({ ...blank(c), untriaged: true })
     if (!missingFor(c.number, held).length) { wave.push(c); held.add(c.number) }
   }
   if (wave.length) place(wave, await triageAll(wave))
@@ -718,7 +725,7 @@ const passedOver = issues.filter((s) => s.untriaged).map((s) => '#' + s.c.number
 if (passedOver.length) log(`left untriaged, waiting on what isn't in the round: ${passedOver.join(' ')}`)
 if (at < sel.order.length && picked.chosen.length < MAX) log(`triage stopped after ${TRIAGE_WAVES} waves with ${picked.chosen.length} of ${MAX} places filled: ${sel.order.length - at}${passedOver.length ? ' more' : ''} in the order left untriaged, for a later round to go on from`)
 const pick = picked.p
-const chosen = pick.chosen // grows as answered issues join (lateJoin); what is in it stays
+const chosen = pick.chosen // grows as answered issues join (lateJoin), and what waited on them (triageDue); what is in it stays
 measured.chosen = chosen
 const dropped = [...picked.dropped]
 const waitingOf = () => issues.filter((s) => s.t && !s.split && s.open.length).map((s) => ({ number: s.c.number, title: s.c.title, questions: s.open.length }))
@@ -924,14 +931,16 @@ const sharedBy = (x) => {
 
 // verifyAll: the round's findings, each tagged with its id, checked together. One refuter reads them all; a second, also
 // one agent, reads again only those the first refuted; Jev routes each. Refuting is one job, so one agent does it for the
-// whole round, never one per finding. While findings wait on the owner (setAside), each refuter is told of them, and says
-// which of the round's is one of those again: a lens words one afresh each time, so only an agent that read both can tell,
-// and the script takes its word only for the id of a finding that does wait.
+// whole round, never one per finding. While findings are set aside for the owner's answer (setAside), each refuter is told
+// of them, and says which of the round's is one of those again: a lens words one afresh each time, so only an agent that
+// read both can tell, and the script takes its word only for the id of a finding that is set aside.
 const setAside = () => [...onOwner, ...answered]
+// shown: a finding as a refuter is given it.
+const shown = ({ id, file, line, issue, finding, why }) => ({ id, file, line, issue, finding, why })
 const refuteAll = (fs, label, sha, extra) => step(`${ctx()}
 Section: Refute. Try to refute each of these findings on ${setup.branch} at ${sha}${extra}; one verdict per finding, by its id; default to refuted=true when unsure. ${readAt(sha)}${setAside().length ? `
-Set aside for the owner's answer, from earlier rounds: ${JSON.stringify(setAside().map(({ id, file, line, issue, finding, why, q }) => ({ id, file, line, issue, finding, why, ...(q ? { question: q.question } : {}) })))}. Where one of the findings below is one of these again, in whatever words, give the id it has here as repeats (Refute, A finding that already waits); when unsure, leave repeats out.` : ''}
-Findings: ${JSON.stringify(fs.map(({ id, file, line, issue, finding, why }) => ({ id, file, line, issue, finding, why })))}`, { agentType: 'batch-reader', label, phase: 'Review', schema: setAside().length ? VERDICTS_WAITING : VERDICTS, effort: 'medium' })
+Set aside for the owner's answer, from earlier review passes: ${JSON.stringify(setAside().map((f) => ({ ...shown(f), ...(f.q ? { question: f.q.question } : {}) })))}. Where one of the findings below is one of these again, in whatever words, give the id it has here as repeats (Refute, A finding that already waits); when unsure, leave repeats out.` : ''}
+Findings: ${JSON.stringify(fs.map(shown))}`, { agentType: 'batch-reader', label, phase: 'Review', schema: setAside().length ? VERDICTS_WAITING : VERDICTS, effort: 'medium' })
 // refutedIds: the ids an answer refuted, of those asked; a dead refuter refutes nothing.
 const refutedIds = (v, fs) => new Set(v ? v.verdicts.filter((x) => x.refuted && fs.some((f) => f.id === x.id)).map((x) => x.id) : [])
 const verifyAll = async (fs, rtag, sha) => {
@@ -963,7 +972,7 @@ const verifyAll = async (fs, rtag, sha) => {
 const seenOf = measured.failures
 const giveUp = (kind, ids) => {
   const over = [...new Set(ids.length ? ids : ['it'])].filter((x) => (seenOf[`${kind} ${x}`] = (seenOf[`${kind} ${x}`] || 0) + 1) > FIX_ROUNDS)
-  // Each has had one round fewer than the times it came back: FIX_ROUNDS, or more where an answer got it one past the limit (reviewClean).
+  // Each has had one round fewer than the times it came back: FIX_ROUNDS, or more where an answer got it one past the limit (goesOn).
   const had = (x) => seenOf[`${kind} ${x}`] - 1
   return over.length ? `${kind}: ${[...new Set(over.map(had))].map((n) => `${over.filter((x) => had(x) === n).join(', ')} still failed after ${n} rounds of fixing`).join('; ')}` : ''
 }
@@ -1044,10 +1053,11 @@ Paths builds may share (BATCH_SHARED_OK) that two or more of these issues had, m
   totals.found += all.length
   totals.confirmed += confirmed.length
   log(`review round ${round}: ${all.length} findings, ${confirmed.length} confirmed`)
-  // One that waits already is set aside with it: confirmed, so counted as found, but no fixer has had the answer yet.
+  // One set aside already takes it along: confirmed, so counted as found, but no fixer has had the answer yet. Its place
+  // and words are logged: unanswered, the result has neither, and one named a repeat by mistake would leave no record.
   for (const { repeats, ...f } of confirmed.filter((x) => x.repeats)) {
     repeats.again = [...(repeats.again || []), f]
-    log(`review round ${round}: ${f.id} is ${repeats.id} again, which waits on the owner: set aside with it`)
+    log(`review round ${round}: ${f.id} is ${repeats.id} again, set aside with it for the owner's answer: ${f.file}:${f.line}: ${short(f.finding)}`)
   }
   return { confirmed: confirmed.filter((f) => !f.repeats), head: at }
 }
@@ -1087,7 +1097,7 @@ const answersIn = async (wait) => {
     const back = onOwner.filter((f) => f.asked && got.includes(f.issue))
     if (!back.length) continue
     onOwner.splice(0, onOwner.length, ...onOwner.filter((f) => !back.includes(f)))
-    answered.push(...back.map(({ q, asked: _, ...f }) => ({ ...f, answer: `the owner's, in #${f.issue}'s ## Decided section under \`${q.id}\``, fresh: true })))
+    answered.push(...back.map(({ q, asked: _, ...f }) => ({ ...f, answer: `the owner's, in #${f.issue}'s ## Decided section under \`${q.id}\``, fresh: true, owed: ['pass', 'fix'] })))
     log(`answered on the panel: ${[...new Set(back.map((f) => '#' + f.issue))].join(' ')}; the next fix applies it`)
     return true
   }
@@ -1095,13 +1105,21 @@ const answersIn = async (wait) => {
 }
 const waitsWhy = () => `the review's question${onOwner.length === 1 ? '' : 's'} on ${[...new Set(onOwner.map((f) => '#' + f.issue))].join(' ')} wait${onOwner.length === 1 ? 's' : ''} on your answer (the batch panel)`
 
+// goesOn: whether the review, about to give up with these findings open, goes on for an owner's answer no fixer has had.
+// It reads the panel first: on a resume all before that read replays, so without it an answer given since would never be
+// seen. Whenever it was read, each answer is owed one more review pass, where the last couldn't be done or was at the
+// findings limit, and one more round of fixing past the limit (owed: 'pass', 'fix'), until a fixer has said what became
+// of its finding (reviewClean). The counts stay as they are, so a file that comes back after that stops the review. Each
+// time uses up what an answer of the owner's was owed, so no agent can keep it going.
+const goesOn = async (open, what) => {
+  await answersIn(false)
+  const owed = [...open, ...answered].filter((f) => f.owed && f.owed.includes(what))
+  for (const f of owed) f.owed = f.owed.filter((x) => x !== what)
+  return owed.length > 0
+}
 // reviewClean: review and fix until a round leaves nothing open but what waits on the owner, moving reviewedHead to each
 // tip a round read. Returns { ok }, or { ok: false, why } when it can't get there.
 // What it leaves open then is in stillOpen, for the owner.
-// Wherever it would give up with a question open, it reads the panel first: on a resume all before that read replays, so
-// without it an answer given since would never be seen. An answer then carries it on, past the limit too, for one round of
-// fixing: the counts stay as they are, so a file that comes back once more stops it. Each such round uses up an answer the
-// owner gave, so no agent can keep it going.
 const reviewClean = async () => {
   stillOpen = []
   let open = []
@@ -1109,7 +1127,7 @@ const reviewClean = async () => {
   for (;;) {
     const r = await reviewOnce()
     if (!r.confirmed) {
-      if (await answersIn(false)) continue
+      if (await goesOn(open, 'pass')) continue
       stillOpen = [...open, ...claimed, ...takeAnswered()]
       return { ok: false, why: r.why }
     }
@@ -1124,14 +1142,14 @@ const reviewClean = async () => {
     if (!open.length) {
       if (!redo) return { ok: true, why: '' }
       const stop = giveUp('review', ['the findings limit'])
-      if (stop && !await answersIn(false)) return { ok: false, why: stop }
+      if (stop && !await goesOn(open, 'pass')) return { ok: false, why: stop }
       continue
     }
     // A finding back with its decision (fresh) is no failed fix: its file isn't counted for it.
     const counted = open.filter((f) => !f.fresh).map((f) => f.file)
     const stop = counted.length ? giveUp('review', counted) : ''
     if (stop) {
-      if (!await answersIn(false)) { stillOpen = open; return { ok: false, why: stop } }
+      if (!await goesOn(open, 'fix')) { stillOpen = open; return { ok: false, why: stop } }
       open.push(...takeAnswered())
     }
     // One fixer for the round: every open finding, each with its issue, one commit per issue, one push. They share one
@@ -1146,6 +1164,7 @@ Findings: ${JSON.stringify(open.map(({ id, file, line, issue, finding, why, answ
       // Every finding needs an answer: one the fixer's leaves out is still open, and counts as a failed fix.
       const said = new Set([...fix.fixed, ...fix.not_fixed.map((x) => x.id), ...fix.undecided.map((x) => x.id)])
       const omitted = open.filter((f) => !said.has(f.id))
+      for (const f of open) if (said.has(f.id)) f.owed = [] // had, whatever the fixer made of it
       if (omitted.length) log(`fix r${round} left out ${omitted.map((f) => f.id).join(', ')}: back to the next fixer`)
       left.push(...omitted.map((f) => ({ ...f, why: `${f.why} The last fixer's answer left it out.` })))
       claimed = open.filter((f) => fix.fixed.includes(f.id) && !f.answer)

@@ -887,11 +887,11 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
       }
     }
 
-    // An issue the second wave left untriaged for a blocker, #7 for #2 and #8 for #7: triaged once its blocker has joined.
-    // The first wave is 1, 2, 3, 5, 6 and 9 with max 4, and only #1 has no question.
+    // An issue the second triage wave left untriaged for a blocker, #7 for #2 and #8 for #7: triaged once its blocker has
+    // joined. The first wave is 1, 2, 3, 5, 6 and 9 with max 4, and only #1 has no question.
     const chain = { ...boss, order: [1, 2, 3, 5, 6, 9, 7, 8], asks: [2, 3, 5, 6, 9], blocked: { 7: [2], 8: [7] }, files: { 1: ['a'], 3: ['c'] } }
     const four = { max: 4 }
-    // once: every issue the waves reached is in the result once, built or left.
+    // once: every issue the triage waves reached is in the result once, built or left.
     const once = (r, order = chain.order) => JSON.stringify([...r.dropped, ...r.measured.built].map((x) => x.number).sort()) === JSON.stringify([...order].sort())
     const why = (r, n) => (r.dropped.find((x) => x.number === n) || {}).why
     ;({ r, ran } = await run(chain, four))
@@ -1088,17 +1088,17 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('  a round its first wave fills triages no more', triaged() === 12 && r.merged.length === 10 && r.dropped.filter((d) => d.why === 'round full').length === 2)
   ;({ r, calls, prompts } = await run({ order: many, asks: many.slice(0, 1) }, { max: 4 }))
   check('  max is the places to fill', triaged() === 6 && r.merged.length === 4 && /\nbatch-scope --queue --max 10$/.test(prompts.select))
-  // The second wave leaves out an issue whose blocker the first one left out, and takes the next in the order instead.
+  // The second triage wave leaves out an issue whose blocker the first one left out, and takes the next in the order instead.
   const leftOf = (n) => JSON.stringify(r.dropped.filter((d) => d.number === n))
   const waitsOn = (n, b) => JSON.stringify([{ number: n, kind: 'blocker', why: `waits on #${b}, not in this round` }])
   ;({ r, calls } = await run({ ...boss, order: many, asks: many.slice(0, 4), blocked: { 22: [10], 23: [22], 24: [14], 25: [24] } }))
-  check("  one whose blocker the first wave left out isn't triaged, nor is one that waits on that", !calls.includes('triage #22') && !calls.includes('triage #23') && leftOf(22) === waitsOn(22, 10) && leftOf(23) === waitsOn(23, 22))
-  check('  one whose blocker the round holds, or the same wave, is', calls.includes('triage #24') && calls.includes('triage #25') && r.merged.includes(25))
-  check('  and the wave is as large as ever, filled from further down the order', triaged() === 16 && calls.includes('triage #27') && !calls.includes('triage #28') && r.merged.length === 10)
+  check("  one whose blocker the first triage wave left out isn't triaged, nor is one that waits on that", !calls.includes('triage #22') && !calls.includes('triage #23') && leftOf(22) === waitsOn(22, 10) && leftOf(23) === waitsOn(23, 22))
+  check('  one whose blocker the round holds, or the same triage wave, is', calls.includes('triage #24') && calls.includes('triage #25') && r.merged.includes(25))
+  check('  and that triage wave is as large as ever, filled from further down the order', triaged() === 16 && calls.includes('triage #27') && !calls.includes('triage #28') && r.merged.length === 10)
   for (const [what, o] of [['a question', { asks: [10] }], ['a dead triage', { triageDies: 10 }], ['a split', { parts: { 10: ['a', 'b'] } }]]) {
     ;({ r, calls, logs } = await run({ ...boss, order: [10, 11, 12, 13, 14, 15], blocked: { 15: [10] }, ...o, asks: [11, 12, 13, 14, ...(o.asks || [])] }, { max: 3 }))
     check(`  whatever left the blocker out: ${what}`, !calls.includes('triage #15') && leftOf(15) === waitsOn(15, 10) && r.outcome === 'nothing')
-    check(`    the log names it, and says nothing of waves when the order ran out (${what})`, logs.includes("left untriaged, waiting on what isn't in the round: #15") && logs.includes(`chosen none; ${r.dropped.length} left for a later round`) && !logs.some((l) => /triage stopped/.test(l)))
+    check(`    the log names it, and says nothing of triage waves when the order ran out (${what})`, logs.includes("left untriaged, waiting on what isn't in the round: #15") && logs.includes(`chosen none; ${r.dropped.length} left for a later round`) && !logs.some((l) => /triage stopped/.test(l)))
   }
   ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many.slice(0, 20), blocked: { 22: [10], 23: [11] } }))
   check('  the rest of the order is counted apart from it', triaged() === 24 && r.merged.length === 6 && logs.includes("left untriaged, waiting on what isn't in the round: #22 #23")
@@ -1312,6 +1312,9 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     check('  the fixer gets both with the answer, each under its own id, in its own words', JSON.stringify(back.map((f) => [f.id, f.line, f.finding])) === '[["1 r3",9,"the rule breaks the spec"],["0 r4",8,"spec and rule disagree"]]'
       && back.every((f) => f.answer === `the owner's, in #1's ## Decided section under \`review-${r.batch}-1-r3\``))
     check('  it counts as found and confirmed, and the log says what it repeats', r.review.found === 5 && r.review.confirmed === 5 && logs.some((x) => /0 r4 is 1 r3 again/.test(x)))
+    const words = 'a repeat named by mistake leaves its words here. '.repeat(12)
+    ;({ r, logs } = await run({ ...W, found: { ...W.found, 4: [f1(8, words)] } }))
+    check('  unanswered, its place and its own words, cut short, are in the log, so one named so by mistake leaves a record', r.outcome === 'escalated' && logs.some((x) => /0 r4 is 1 r3 again/.test(x) && /\bf1:8\b/.test(x) && x.includes(words.slice(0, 200)) && x.length < 500))
     const refute = (n) => seen.find((x) => x.label === `refute r${n}`)
     check('  the refuter is told what waits, and may name it; its answer still holds without', /\nSet aside for the owner's answer[^\n]*"id":"1 r3"[^\n]*"question":"SECRET keep or change\?"/.test(refute(4).prompt)
       && 'repeats' in refute(4).opts.schema.properties.verdicts.items.properties && !refute(4).opts.schema.properties.verdicts.items.required.includes('repeats'))
@@ -1386,9 +1389,49 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, prompts } = await run({ ...W, found: { ...W.found, 4: [], 5: W.found[4] }, repeats: { '0 r5': '1 r3' }, deaths: { 'spec r4': 2 }, answerSeq: [[1]] }))
     check('one raised again once its answer is in, before a fixer had it, is set aside with it still', r.outcome === 'merged' && r.measured.failures['review f1'] === 3 && JSON.stringify(given(prompts, 'fix r5').map((f) => [f.id, !!f.answer])) === '[["1 r3",true],["0 r5",true]]')
 
+    // An answer read before the pass that finds the file once more is owed its round of fixing too: at the limit the review
+    // goes on for it, as for one read there.
+    const owed = (trace) => trace.filter((t) => t.startsWith('fix r') && /"answer":"the owner's/.test(t)).map((t) => t.split('\n')[0])
+    const late = { ...W, repeats: {}, found: { ...W.found, 4: [], 5: [f1(20, 'four')] } }
+    ;({ r, trace } = await run({ ...late, deaths: { 'spec r4': 2 }, answerSeq: [[1]] }))
+    check('an answer read after a pass that failed reaches a fixer, though the next pass finds its file past the limit', r.outcome === 'merged' && owed(trace).join() === 'fix r5')
+    const lateSlices = { ...late, raw: { 'slices r4': { exit: 1, out: '{"error": "a bad object"}' } } }
+    const lateFirst = await run(lateSlices)
+    for (const how of ['any', 'prefix']) {
+      ;({ r, trace } = await run({ ...lateSlices, answerSeq: [[1]], body: again(1), replay: { seen: lateFirst.seen, how, state: lateFirst.state }, mergedBefore: lateFirst.r.merged }))
+      check(`  the same on a resume (${how})`, has(lateFirst.r, /could not slice the diff/) && r.outcome === 'merged' && owed(trace).join() === 'fix r5')
+    }
+
+    // However the review got there: a pass that fails after the answer was read (green's reads too), the findings limit, a
+    // fixer that died with the answer in hand or left its finding out.
+    const quiet = { ...W, repeats: {}, found: { ...W.found, 4: [] }, answerSeq: [[1]] }
+    const badPass = { exit: 1, out: '{"error": "a bad object"}' }
+    const paths = {
+      'the pass after it was read fails': [{ ...quiet, raw: { 'slices r5': badPass } }, 'fix r6'],
+      'the findings limit was where it was read': [{ ...quiet, refuted: true, refuteIds: { includes: (id) => /^(again\.)?\d+ r[4-7]$/.test(id) }, found: { ...W.found, 4: full, 5: full, 6: full, 7: full, 8: [f1(20, 'four')] } }, 'fix r8'],
+      'the fixer given it died': [{ ...quiet, deaths: { 'fix r5': 1 } }, 'fix r5,fix r6'],
+      'the fixer given it left it out': [{ ...quiet, fixOmits: ['1 r3'] }, 'fix r5,fix r6'],
+    }
+    for (const [what, [o, at]] of Object.entries(paths)) {
+      ;({ r, trace } = await run(o))
+      check(`an answer gets its round of fixing when ${what}`, r.outcome === 'merged' && owed(trace).join() === at)
+    }
+
+    // Once: nothing is owed after a fixer that had the answer, whatever it said of it, or after the round past the limit.
+    const had = { ...quiet, found: { 1: [f1(1, 'one', 2)], 2: [f1(2, 'two', 2)], 3: [f1(3, 'three', 2), f1(9, 'the rule breaks the spec')] } }
+    const spent = {
+      'the fixer that had it says it is still undecided': [{ ...had, undecides: 'always' }, 'fix r5'],
+      'the fixer given it past the limit leaves it out': [{ ...W, repeats: {}, fixOmits: ['1 r3'], answerSeq: [[1]] }, 'fix r4'],
+      'two fixers given it die': [{ ...quiet, deaths: { 'fix r5': 1, 'fix r6': 1 } }, 'fix r5,fix r6'],
+    }
+    for (const [what, [o, at]] of Object.entries(spent)) {
+      ;({ r, trace } = await run(o))
+      check(`an answer buys no second round past the limit when ${what}`, r.outcome === 'escalated' && has(r, /^review: f1 still failed after \d rounds of fixing$/) && owed(trace).join() === at)
+    }
+
     // What the result tells the session: that an answer finishes the round only where nothing else stopped it.
     const finishes = /once it is answered you can finish this round from where it stopped \(batch-runbook 'Stopping and resuming'\)/
-    const only = /an answer alone may not finish this round: it also stopped for another reason \(its reasons\)\. Once it is answered, a resume still brings the answer to a fixer and goes on from there \(batch-runbook 'Stopping and resuming'\)/
+    const only = /an answer alone may not finish this round\. It also stopped for another reason \(its reasons\)\. Once it is answered, a resume still brings the answer to a fixer and goes on from there \(batch-runbook 'Stopping and resuming'\)\. /
     const gateFails = { ...W, gateAlways: { failed: ['a'] } }
     const others = {
       'the review limit': [Limit, /f1 still failed after 3 rounds/],
@@ -1408,10 +1451,20 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
         check(`  and that a resume brings the answer to a fixer is true (${how})`, trace.some((t) => t.startsWith('fix r') && /"answer":"the owner's/.test(t)))
       }
     }
-    ;({ r } = await run({ ...W, deaths: { 'ask #1 r3': 2 } }))
-    check("  a question the panel didn't get while the round ran is no question a resume reads the answer to, and it says so", r.unasked.length === 1 && /an answer alone won't finish this round: the question didn't reach the panel while it ran\. /.test(r.next) && !/a fixer/.test(r.next) && !finishes.test(r.next))
+    // A question that never reached the panel: a resume runs the ask step again where it died, not where its command failed.
+    const unread = /an answer alone may not finish this round\. The question didn't reach the panel while it ran: a resume asks it again only where the step that asks it died \(batch-runbook 'Stopping and resuming'\)\. /
+    for (const [what, o, asked] of [['died', { ...W, deaths: { 'ask #1 r3': 2 } }, true], ['failed', { ...W, raw: { 'ask #1 r3': { exit: 1, out: '{"error": "no panel"}' } } }, false]]) {
+      const first = await run(o)
+      check(`  a question that didn't reach the panel, its ask step having ${what}, says what a resume does with it`, first.r.unasked.length === 1 && unread.test(first.r.next) && !/a fixer/.test(first.r.next) && !finishes.test(first.r.next))
+      for (const how of ['any', 'prefix']) {
+        ;({ r, trace } = await run({ ...o, deaths: {}, answerSeq: [[1]], body: again(1), replay: { seen: first.seen, how, state: first.state }, mergedBefore: first.r.merged }))
+        check(`    and that is what it does (${how})`, asked ? r.outcome === 'merged' && owed(trace).length === 1 : r.outcome === 'escalated' && !owed(trace).length && unread.test(r.next))
+      }
+    }
+    ;({ r } = await run({ ...W, found: { 1: [f1(1, 'one'), f1(9, 'two', 2)] }, undecides: ['0 r1', '1 r1'], repeats: {}, deaths: { 'ask #2 r1': 2 } }))
+    check('  with one of two questions there, it says both what a resume asks again and what the answer to the other does', /an answer alone may not finish this round\. Not every question reached the panel while it ran: a resume asks one again only where the step that asks it died\. Once one is answered, a resume still brings the answer to a fixer/.test(r.next))
     const resuming = section('Stopping and resuming')
-    check('the runbook says there what an answer does for each', /When only the question stopped it/.test(resuming) && /When something else stopped it too[^\n]*brings the answer to a fixer[^\n]*one more round of fixing/.test(resuming) && /didn't reach the panel[^\n]*won't finish the round/.test(resuming))
+    check('the runbook says there what an answer does for each', /When only the question stopped it/.test(resuming) && /When something else stopped it too[^\n]*brings the answer to a fixer[^\n]*one more round of fixing/.test(resuming) && /didn't reach the panel[^\n]*step that asks it died[^\n]*asked then/.test(resuming))
     check("  and tells the fixer that findings under one id of the owner's answers are one problem, each answered for", /`answer` names the same id[^\n]*each by its own `id`/.test(section('Fix')))
   }
   // One fixer per round, whatever issues its findings are for; its disputes go to one refuter.
