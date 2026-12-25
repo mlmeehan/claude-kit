@@ -492,6 +492,8 @@ function fakes(o) {
       const ok = !o.keepMerged && /\nbatch-branch remove 1-batch-x --merged 9$/.test(prompt)
       return J({ removed: ok, why: ok ? '' : o.keepMerged || "PR #9 didn't merge from 1-batch-x at its tip: left as it is" })
     }
+    // batch-branch free <branch>: its JSON, exit 0, whether it freed or not. o.freeFails: why it didn't.
+    if (l === 'free worktree') return J({ freed: !o.freeFails, why: o.freeFails || '' })
     throw new Error('unmocked agent ' + l)
   }
   const parallel = (ts) => Promise.all(ts.map((t) => t().catch(() => null)))
@@ -1760,6 +1762,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   // to any of these changes this table in plain sight.
   // args/o: the scenario; n: its calls; died: calls when the first one dies; no: calls when each answers what noOpt
   // makes it answer (noBy names it; by default an exit it doesn't take).
+  const FREES = { settings: { wt_free: 'make clean' } }
   const CMD_STEPS = [
     { label: 'batch id', cmd: 'batch-id --claim 2026-12-05-1', model: 'haiku', n: 1, died: 1, no: 1, noOpt: { id: { exit: 1, out: "can't read origin" } }, noBy: 'exit 1, which it takes' },
     { label: 'settings', cmd: 'batch-settings --start', model: 'haiku', n: 1, died: 2 },
@@ -1791,6 +1794,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     { label: 'round', cmd: /^batch-panel round --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2 },
     { label: 'answers r1', cmd: 'batch-panel answered --issues 2 4', model: 'haiku', o: { escalate: true }, n: 1, died: 2 },
     { label: 'remove merged', cmd: 'batch-branch remove 1-batch-x --merged 9', model: 'haiku', n: 1, died: 1, no: 1, noOpt: { keepMerged: 'the worktree holds untracked files' }, noBy: 'a refusal' },
+    { label: 'free worktree', cmd: 'batch-branch free 1-batch-x', model: 'haiku', o: FREES, args: { land: false }, n: 1, died: 1, no: 1, noOpt: { freeFails: 'BATCH_WT_FREE failed (exit 4)' }, noBy: 'a failure' },
     { label: 'slices', cmd: 'batch-slices 1-batch-x --base origin/main', model: 'sonnet', n: 1, died: 2, no: 2, noOpt: { badCrc: true }, noBy: 'a crc a character off' },
     { label: 'slices r2', cmd: `batch-slices 1-batch-x --base origin/main --since ${H(1)}`, model: 'sonnet', o: { findings: true }, n: 1, died: 2 },
     { label: 'slices r2', cmd: `batch-slices 1-batch-x --base origin/main --since ${H(1)} --at ${H(2)}`, model: 'sonnet', o: { landSeq: [4, 0] }, n: 1, died: 2, no: 2, noOpt: { staleSlice: true }, noBy: 'a head not the synced one' },
@@ -1852,7 +1856,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     const lines = new Map()
     for (const [o, args] of [[{}, {}], [{ parts: { 1: ['a', 'b'] } }, {}], [{ order: [1], stuck: 1 }, {}], [{ escalate: true, answerSeq: [[2]] }, {}],
       [{ findings: true }, {}], [{}, { issues: [100] }], [{}, { land: false }], [{ landAlways: 9 }, {}], [{ landAlways: { exit: 9, out: 'no JSON' } }, {}], [{ landSeq: [4, 0], landing: [42] }, {}],
-      [{ gateSeq: [{ failed: ['a'] }], repairSeq: ['rerun'] }, {}]]) {
+      [{ gateSeq: [{ failed: ['a'] }], repairSeq: ['rerun'] }, {}], [FREES, { land: false }]]) {
       const res = await run(o, args)
       for (const x of res.seen) if (x.opts.agentType === 'batch:batch-command') lines.set(commandOf(x.prompt), x.label)
     }
@@ -2255,13 +2259,13 @@ exit 0
 
   // Through the script: a note after any command step's JSON (or its id) changes nothing, not even
   // the number of calls, and the lenient read is logged.
-  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'round', 'slices', 'slices r', 'gate', 'pr check', 'pr hold', 'owner check'])
+  const JSON_STEPS = new Set(['settings', 'select', 'scope', 'leftovers', 'answers r', 'ask #', 'split #', 'integration branch', 'merge #', 'ledger', 'remove branch', 'remove merged', 'free worktree', 'sync r', 'merge main', 'ci', 'land', 'parents', 'jev', 'batch id', 'draft', 'hold', 'round', 'slices', 'slices r', 'gate', 'pr check', 'pr hold', 'owner check'])
   const kindOf = (l) => l.replace(/#\d+$/, '#').replace(/ r\d+$/, ' r').replace(/^jev (?!check).*/, 'jev').replace(/^hold \d+$/, 'hold')
   {
     const off = [], logged = new Set(), jsonLabels = new Set(), tried = new Set()
     const sig = (x) => JSON.stringify([x.r.outcome, x.r.merged, x.r.reasons, x.r.cleanup, x.r.answers_unread, x.calls])
     for (const [o, args] of [[{}, {}], [{ ...boss, answerSeq: [[2]] }, {}], [{ landSeq: [4, 0], landing: [42], findings: true }, {}], [{ deaths: { land: 1 }, holdSays: 'MERGED' }, {}],
-      [{}, { issues: [100] }], [{ parts: { 1: ['a', 'b'] }, conflict: 2 }, {}], [{ order: [1], stuck: 1 }, {}], [{ landAlways: 9 }, {}], [{}, { land: false }], [{ mainSeq: ['conflict'], ciSeq: ['pending', 'pass'] }, {}], [{ prCheckSeq: [{ ok: false, draft: false, why: "it isn't a draft" }] }, {}]]) {
+      [{}, { issues: [100] }], [{ parts: { 1: ['a', 'b'] }, conflict: 2 }, {}], [{ order: [1], stuck: 1 }, {}], [{ landAlways: 9 }, {}], [{}, { land: false }], [{ mainSeq: ['conflict'], ciSeq: ['pending', 'pass'] }, {}], [{ prCheckSeq: [{ ok: false, draft: false, why: "it isn't a draft" }] }, {}], [FREES, { land: false }]]) {
       const base = await run(o, args)
       const labels = [...new Set(base.seen.filter((x) => x.opts.agentType === 'batch:batch-command').map((x) => x.label))]
       for (const l of labels) {
@@ -2386,6 +2390,30 @@ exit 0
   check('a dead remove step is cleanup too, not tried again', /stay: the remove merged step died/.test(r.cleanup))
   ;({ r } = await run({ deaths: { land: 1 }, holdSays: 'MERGED', keepMerged: 'a tip past the merged head' }))
   check("a refusal after a merge the merge check found keeps the check's word beside it", /^the PR merged, but the Land step said the step died; the integration worktree and branch 1-batch-x stay: a tip past the merged head/.test(r.cleanup))
+
+  // A round that ends with its PR open runs the project's BATCH_WT_FREE in its worktree, by batch-branch free, once and
+  // after its last step that could need a build; one that merged doesn't, nor one with no PR, nor any with it unset.
+  {
+    const frees = { settings: { wt_free: 'make clean' } }
+    for (const [why, o, args] of [['a clean one, land off', {}, { land: false }], ['one that stopped on a failed land', { landAlways: 9 }, {}], ['one the land sent back until it stopped', { landSeq: [4, 4, 4, 4, 4, 4] }, {}],
+      ["one whose CI won't pass", { ciSeq: Array(12).fill('fail') }, {}], ['one that leaves an issue waiting on an answer', { escalate: true }, { land: false }], ['one stopped by its gate, with a draft PR', { gateSeq: Array(12).fill({ failed: ['a'] }) }, {}]]) {
+      const plain = await run(o, args)
+      const { r, calls, prompts } = await run({ ...o, ...frees }, args)
+      check(`${why}: the worktree is freed once, as the last step before the round's record, waiting (${r.outcome})`, r.pr === 9 && r.outcome !== 'merged' && count2(calls, 'free worktree') === 1 && calls[calls.length - 2] === 'free worktree' && calls[calls.length - 1] === 'round' && cmdLine(prompts['free worktree']) === 'batch-branch free 1-batch-x' && /Bash timeout of 600000 ms/.test(prompts['free worktree']))
+      check('  and nothing else of the round differs, nor is the step run with the setting empty', JSON.stringify([r.outcome, r.reasons, r.cleanup, calls.filter((c) => c !== 'free worktree')]) === JSON.stringify([plain.r.outcome, plain.r.reasons, plain.r.cleanup, plain.calls]))
+    }
+    for (const [why, o, args] of [['merged', {}, {}], ['merged at a head that was not reviewed', { landAlways: 11 }, {}], ['found merged by the hold', { deaths: { land: 1 }, holdSays: 'MERGED' }, {}], ['ended with nothing merged into its branch', { order: [1], stuck: 1 }, {}]]) {
+      const { calls } = await run({ ...o, ...frees }, args)
+      check(`a round that ${why} frees nothing`, !calls.includes('free worktree'))
+    }
+    const ok = await run(frees, { land: false })
+    const bad = await run({ ...frees, freeFails: 'BATCH_WT_FREE failed (exit 4): its log is ~/x.log' }, { land: false })
+    check('a failure is cleanup, and on the round record, and changes no outcome', bad.r.outcome === ok.r.outcome && ok.r.outcome === 'clean' && ok.r.cleanup === '' && /^the build output of 1-batch-x's worktree stays: BATCH_WT_FREE failed \(exit 4\): its log is ~\/x\.log; /.test(bad.r.cleanup) && JSON.stringify(bad.r.reasons) === JSON.stringify(ok.r.reasons) && JSON.parse(b64(bad.prompts.round)).outcome === 'clean' && JSON.parse(b64(bad.prompts.round)).reasons.some((x) => /BATCH_WT_FREE failed/.test(x)))
+    const dead = await run({ ...frees, deaths: { 'free worktree': 1 } }, { land: false })
+    check('  so is a dead step, not tried again', dead.r.outcome === 'clean' && /stays: the free worktree step died/.test(dead.r.cleanup) && count2(dead.calls, 'free worktree') === 1)
+    check('  and the command itself is on no command line', !Object.values(ok.prompts).some((p) => /make clean/.test(p)))
+    check('the runbook says when it runs and what stays', /`BATCH_WT_FREE`/.test(section('Merged branch')) && /batch-branch free/.test(section('Merged branch')))
+  }
 
   // 65, the scripts' exit for a payload that doesn't match its sum, is no step's answer: such a step is dead.
   check('no command step takes exit 65 as an answer', ![...src.matchAll(/exits: \[([^\]]*)\]/g)].some((m) => /\b65\b/.test(m[1])))

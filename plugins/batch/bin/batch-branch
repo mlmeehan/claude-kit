@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """The batch's integration branch: made or reused at the start, brought to origin's tip before a review of a head that
-moved there, removed when nothing merged (the runbook, Integration branch, Sync and Nothing merged).
+moved there, removed when nothing merged (the runbook, Integration branch, Sync and Nothing merged), its worktree's
+build output freed when its PR waits (Merged branch).
 
   batch-branch setup LEAD BATCH BASE [--worktrees DIR]
   batch-branch sync BRANCH
   batch-branch remove BRANCH BASE
   batch-branch remove BRANCH --merged PR
+  batch-branch free BRANCH
 
 setup: fetches origin, then makes <LEAD>-batch-<BATCH> from BASE (origin/main, or a batch's origin branch) in its own
 worktree, <DIR>/<branch>, with no upstream. DIR is BATCH_WORKTREES, else <the project's parent>/<project>-worktrees.
@@ -35,6 +37,16 @@ is never touched. A branch and worktree already gone print {"removed": true, "wh
 run, or one after a run that died halfway, says removed. Prints {"removed": bool, "why": "<why not, or empty>"} and
 exits 0 either way, a failed GitHub read or git command included.
 
+free: runs the project's BATCH_WT_FREE (such as `make clean`) once, from the root of the worktree that has BRANCH
+checked out, as `bash -c`, for a round that ended with its PR open. The command says what is safe to delete; the
+worktree, the branch and what git doesn't ignore are to stay, and a command that changed any of that is said to have
+failed. It comes from the settings alone, never from an argument. It is refused, and nothing runs, in the main checkout,
+in a worktree outside the worktrees folder, in a folder that hasn't BRANCH checked out, and while a run of the gate
+(batch-gate) is still going there, since its result still counts. Its output is logged to
+<BATCH_STATE>/wt-free/<the worktree's folder>.log, and it is cut off, with all it started, after FREE_S seconds: run
+it in the foreground with a Bash timeout of 600000 ms. Prints {"freed": bool, "why": "<why not, or empty>"} and exits 0
+either way; with BATCH_WT_FREE unset it runs nothing.
+
 setup and remove BASE exit 0, 1 when git or the setup command fails ({"error": why} is printed); every mode exits 2 on
 usage.
 """
@@ -42,17 +54,20 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, BIN, GH, PROJECT, ROOT, branch_name, setting  # noqa: E402
+from common import BATCH_BRANCH, BIN, GH, PROJECT, ROOT, STATE, branch_name, setting  # noqa: E402
+from gate import alive  # noqa: E402
 
 ID = re.compile(r"\d{4}-\d{2}-\d{2}-[1-9]\d*")
 REF = re.compile(r"[\w./-]+")
 PR = re.compile(r"[1-9][0-9]*")
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+FREE_S = 540  # BATCH_WT_FREE's limit: under the command role's Bash timeout, 600 s, with time left to say so
 
 
 class Failed(Exception):
@@ -215,6 +230,63 @@ def remove_merged(a):
     return {"removed": True, "why": ""}
 
 
+def gate_going(branch):
+    """Whether a run of the gate (lib/gate.py) is still going in branch's worktree."""
+    for p in (STATE / "gate" / branch.replace("/", "_")).glob("*.json"):
+        try:
+            rec = json.loads(p.read_text())
+        except (OSError, ValueError) as e:
+            raise Failed(f"can't tell whether the gate still runs there: {p}: {e}") from None
+        if rec.get("state") == "running" and alive(rec):
+            return True
+    return False
+
+
+def left(at):
+    """What BATCH_WT_FREE must leave of the worktree at: its branch, its head, and what git status says of its files."""
+    return (git("rev-parse", "--symbolic-full-name", "HEAD", at=at).strip(), git("rev-parse", "HEAD", at=at).strip(),
+            git("status", "--porcelain", "--untracked-files=all", at=at))
+
+
+def free(a):
+    """{"freed", "why"}: BATCH_WT_FREE run in BRANCH's worktree, or why not; raises Failed when git fails."""
+    cmd = setting("BATCH_WT_FREE")
+    if not cmd:
+        return {"freed": False, "why": "BATCH_WT_FREE isn't set: nothing to run"}
+    trees, main_at = worktrees(main=True)
+    at = trees.get(a.branch)
+    if not at or not os.path.isdir(at):
+        return {"freed": False, "why": f"no worktree has {a.branch} checked out"}
+    if os.path.realpath(at) in {os.path.realpath(x) for x in (main_at, ROOT) if x}:
+        return {"freed": False, "why": f"{a.branch} is checked out in the main checkout, {at}: left as it is"}
+    if not inside(at, worktrees_dir()):
+        return {"freed": False, "why": f"{a.branch}'s worktree {at} isn't in the worktrees folder {worktrees_dir()}: left as it is"}
+    before = left(at)
+    if before[0] != f"refs/heads/{a.branch}":
+        return {"freed": False, "why": f"{at} hasn't {a.branch} checked out: left as it is"}
+    if gate_going(a.branch):
+        return {"freed": False, "why": "the gate is still running there, and its result still counts"}
+    log = STATE / "wt-free" / f"{Path(at).name}.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "wb") as f:
+            run = subprocess.Popen(["bash", "-c", cmd], cwd=at, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                rc = run.wait(timeout=FREE_S)
+            except subprocess.TimeoutExpired:
+                # Its own process group, so what it started goes with it.
+                os.killpg(run.pid, signal.SIGKILL)
+                run.wait()
+                return {"freed": False, "why": f"BATCH_WT_FREE was cut off after {FREE_S} s: its log is {log}"}
+    except OSError as e:
+        raise Failed(f"can't run BATCH_WT_FREE: {e}") from None
+    if rc != 0:
+        return {"freed": False, "why": f"BATCH_WT_FREE failed (exit {rc}): its log is {log}"}
+    if left(at) != before:
+        return {"freed": False, "why": f"BATCH_WT_FREE changed the branch or files git doesn't ignore, which it must leave: its log is {log}"}
+    return {"freed": True, "why": ""}
+
+
 def main():
     ap = argparse.ArgumentParser(prog="batch-branch")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -229,6 +301,8 @@ def main():
     p.add_argument("branch")
     p.add_argument("base", nargs="?")
     p.add_argument("--merged", metavar="PR")
+    p = sub.add_parser("free")
+    p.add_argument("branch")
     a = ap.parse_args()
     if a.cmd == "setup":
         if a.lead < 1:
@@ -237,6 +311,17 @@ def main():
             ap.error(f"{a.batch} isn't a batch id")
     elif not BATCH_BRANCH.match(a.branch):
         ap.error(f"{a.branch} isn't a batch's branch")
+    if a.cmd == "free":
+        try:
+            out = free(a)
+        except Failed as e:
+            out = {"freed": False, "why": str(e)}
+        # It reaches the PR's verdict comment: no home folder in it.
+        out["why"] = out["why"].replace(str(Path.home()), "~")
+        if out["why"]:
+            sys.stderr.write(f"branch: {out['why']}\n")
+        print(json.dumps(out))
+        sys.exit(0)
     merged = a.cmd == "remove" and a.merged is not None
     if merged:
         if a.base is not None:

@@ -138,6 +138,7 @@ const DECIDE = S({
 })
 const SETUP = S({ branch: STR, worktree: STR, head: STR }) // batch-branch setup's JSON
 const REMOVED = S({ removed: BOOL, why: STR }) // batch-branch remove's JSON
+const FREED = S({ freed: BOOL, why: STR }) // batch-branch free's JSON
 const BUILD = S({
   number: INT, status: { type: 'string', enum: ['done', 'stuck'] }, leaf_branch: STR, worktree: STR,
   tests_run: ARR(STR), self_review_fixed: INT, open_notes: ARR(STR), summary: STR,
@@ -1492,6 +1493,12 @@ if (landed) {
     const rm = await command('remove merged', 'Ship', `batch-branch remove ${setup.branch} --merged ${ship.pr}`, { json: REMOVED, retry: false, wait: true })
     if (!rm || !rm.removed) cleanup = [cleanup, `the integration worktree and branch ${setup.branch} stay: ${rm ? rm.why || 'batch-branch gave no reason' : died('remove merged')}; remove them by hand (the runbook's After the run)`].filter(Boolean).join('; ')
   }
+} else if (ship && conf.wt_free) {
+  // A PR that waits keeps its worktree, and with BATCH_WT_FREE set not its build output: here, after the last step that
+  // could need a build. The settings say what it runs, so no command line holds it. A failure, or a dead step, is
+  // cleanup's: outcome is said already.
+  const f = await command('free worktree', 'Ship', `batch-branch free ${setup.branch}`, { json: FREED, retry: false, wait: true })
+  if (!f || !f.freed) cleanup = [cleanup, `the build output of ${setup.branch}'s worktree stays: ${f ? f.why || 'batch-branch gave no reason' : died('free worktree')}; free it by hand (batch-branch free ${setup.branch}, from the main checkout)`].filter(Boolean).join('; ')
 }
 
 return finish({

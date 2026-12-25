@@ -57,6 +57,12 @@ settings --check
 check "--check passes good settings, quietly" bash -c "[[ $rc == 0 && ! -s '$tmp/out' ]]"
 settings
 check "and the JSON lists no problem" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .gate == \"make check\"' '$tmp/out' >/dev/null"
+check "  and with no BATCH_WT_FREE set, its wt_free is empty" bash -c "jq -e '.wt_free == \"\"' '$tmp/out' >/dev/null"
+printf '%s\n' 'BATCH_GATE=make check' "BATCH_WT_FREE=rm -rf 'build out' \"dist\"" >"$file"
+settings
+check "  one set is there as it is written" bash -c "jq -e --arg f \"rm -rf 'build out' \\\"dist\\\"\" '.wt_free == \$f and .problems == [] and .gate == \"make check\"' '$tmp/out' >/dev/null"
+printf 'BATCH_GATE=make check\n' >"$file"
+settings
 check "with no generated paths set, the JSON's generated is empty" bash -c "jq -e '.generated == \"\"' '$tmp/out' >/dev/null"
 printf 'BATCH_GATE=make check\nBATCH_GENERATED=^openapi/.*\\.json$\n' >"$file"
 settings

@@ -5,6 +5,7 @@
 #   batch-settings           prints one JSON object, and exits 0 whatever its problems, since agents call it mid-round:
 #     owner_paths  BATCH_OWNER_PATHS        jev         whether BATCH_JEV is 1
 #     worktrees    BATCH_WORKTREES          wt_setup    BATCH_WT_SETUP (empty: none)
+#     wt_free      BATCH_WT_FREE (empty: none)
 #     gate         BATCH_GATE (empty: unset) land       BATCH_LAND
 #     preflight    BATCH_PREFLIGHT (empty: none)  pr_title  BATCH_PR_TITLE (empty: none)
 #     land_asks    BATCH_LAND_ASKS (12): how many times a land command still running is asked again
@@ -102,6 +103,7 @@ settings=$(jq -nc --arg o "$BATCH_OWNER_PATHS" --arg j "${BATCH_JEV:-0}" --arg w
     --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" --arg p "${BATCH_PREFLIGHT:-}" --arg t "${BATCH_PR_TITLE:-}" --arg a "$BATCH_LAND_ASKS" --arg gen "${BATCH_GENERATED:-}" --arg st "${BATCH_SETTLE_TOPICS:-}" \
     '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l, preflight: $p, pr_title: $t, land_asks: ($a | tonumber? // 12), generated: $gen, settle_topics: $st, problems: $ARGS.positional}' \
     --args ${problems[@]+"${problems[@]}"}) || exit 2
+settings=$(jq -c --arg f "${BATCH_WT_FREE:-}" '.wt_free = $f' <<<"$settings") || exit 2
 ((start)) || { echo "$settings"; exit 0; }
 # The start's other parts, each its own result: none decides whether another runs.
 jev_ok=null
