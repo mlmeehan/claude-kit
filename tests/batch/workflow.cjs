@@ -66,9 +66,9 @@ const L = (x, over = {}) => ({ land: x, over })
 // batch-land --owner's answer for PR 9 touching these of the owner's files: the first 50, and the count of all.
 const owned = (fs) => ({ exit: fs.length ? 5 : 0, out: JSON.stringify({ pr: 9, count: fs.length, paths: fs.slice(0, 50) }) })
 
-// Whether the plugin's guard lets the command role, which runs the command steps, run cmd.
-const guardPasses = (cmd) => spawnSync(path.join(__dirname, '..', '..', 'plugins', 'batch', 'hooks', 'batch-guard.sh'), {
-  input: JSON.stringify({ agent_type: 'batch:batch-command', tool_input: { command: cmd } }), encoding: 'utf8',
+// Whether the plugin's guard lets the command role, which runs the command steps, or the role given, run cmd.
+const guardPasses = (cmd, role = 'command') => spawnSync(path.join(__dirname, '..', '..', 'plugins', 'batch', 'hooks', 'batch-guard.sh'), {
+  input: JSON.stringify({ agent_type: `batch:batch-${role}`, tool_input: { command: cmd } }), encoding: 'utf8',
 }).status === 0
 
 // The JSON a --b64 (or --state-b64) argument carries, as a string: one single-quoted standard base64 argument, then its
@@ -1932,6 +1932,27 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     const miss = RULES.filter((x) => !new RegExp(x).test(cmdDef) || !new RegExp(x).test(cmdSec))
     const reading = ['batch-reader', 'batch-builder', 'batch-gater', 'batch-runner'].filter((r) => !/batch-runbook '<section>'/.test(def(r)))
     check(`the command role's definition holds the Command section's rules and reads no runbook; the other roles read theirs (missing: ${[...miss, ...reading.map((r) => `${r} reads none`)].join(', ') || 'none'})`, !miss.length && !reading.length && !/batch-runbook|Section:/.test(cmdDef) && /owner's copy/.test(cmdSec))
+  }
+
+  // A long command goes in the background and is checked on before the prompt cache lapses: the sections and the agents
+  // that build, fix and repair say so, and Build says how, with commands that work and the guard passes.
+  {
+    const def = (r) => fs.readFileSync(path.join(plugin, 'agents', `${r}.md`), 'utf8')
+    const build = section('Build'), texts = { Build: build, Fix: section('Fix'), Repair: section('Repair'), 'batch-builder.md': def('batch-builder'), 'batch-gater.md': def('batch-gater') }
+    const RULE = [/may run over three minutes/, /in the background/, /at least every four minutes until it ends/, /isn't finished until the command has ended and you have read its result/, /[Nn]ever commit, push or return on a run you haven't read/]
+    const miss = Object.entries(texts).flatMap(([k, t]) => [...RULE, ...(k === 'Build' ? [] : [/Build[^\n]*, A long command,/])].filter((x) => !x.test(t)).map((x) => `${k}: ${x.source}`))
+    check(`the Build, Fix and Repair sections and the builder's and gater's agent files say how a long command is run (${miss.length} missing${miss.length ? ': ' + miss.slice(0, 3).join(' | ') : ''})`, !miss.length)
+    const how = (/\*\*A long command:\*\*[\s\S]*/.exec(build) || [''])[0]
+    const [start, look] = [/`(<command>;[^`]*)`/, /`(for [^`]*<output file>[^`]*)`/].map((x) => (x.exec(how) || [])[1] || '')
+    check('  Build says how: with run_in_background, and no tool the two agents lack', /`run_in_background`/.test(how) && ['batch-builder', 'batch-gater'].every((r) => /^tools: Bash,/m.test(def(r))) && !/Monitor|TaskOutput|BashOutput/.test(how))
+    check('  its commands pass the guard, for both', !!start && !!look && ['builder', 'gater'].every((r) => [start.replace('<command>', 'cargo test -p engine'), look.replaceAll('<output file>', '/x/tasks/b1.output')].every((c) => guardPasses(c, r))))
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'batch-long-')), out = path.join(dir, 'out')
+    try {
+      const ran = start ? spawnSync('bash', ['-c', start.replace('<command>', '(printf "no newline"; exit 3)')], { encoding: 'utf8' }) : { stdout: '' }
+      fs.writeFileSync(out, `${ran.stdout}\n[a line the tool adds]\n`)
+      const saw = look ? spawnSync('bash', ['-c', look.replaceAll('<output file>', out)], { encoding: 'utf8', timeout: 5000 }) : { stdout: '' }
+      check("  and they work: the command's own exit is kept, and the check sees it at once", ran.status === 3 && saw.status === 0 && /ended: exit 3\n/.test(saw.stdout))
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   }
 
   // The README's commands list is the plugin's bin/, both ways.
