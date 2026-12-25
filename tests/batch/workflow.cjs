@@ -835,6 +835,29 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('one sharing a path that is not generated still builds after', calls.indexOf('build #3') > calls.indexOf('merge #1') && /Shares files with #1,/.test(prompts['build #3']))
   ;({ r, calls, prompts } = await run({ par: 4, slow: { 1: 30 }, asks: [], order: [1, 2], settings: { generated: '(' }, files: { 1: ['openapi/x.json'], 2: ['openapi/x.json'] } }, { parallel: 4 }))
   check("a generated pattern the script can't read counts every path as shared", calls.indexOf('build #2') > calls.indexOf('merge #1'))
+  // A path that may be shared (BATCH_SHARED_OK, read as BATCH_GENERATED is) orders nothing either, and is nothing more: a
+  // conflict in it is a builder's to resolve by hand, and the review is told which of them two issues had.
+  {
+    const files = { 1: ['Docs/rules.md', 'a'], 2: ['docs/rules.md', 'b'], 3: ['docs/rules.md', 'a'] }
+    const o = { par: 4, slow: { 1: 30 }, asks: [], order: [1, 2, 3], files: { ...files, 1: ['docs/rules.md', 'a'] }, conflict: 2, moreSlices: true, slicePaths: ['docs/rules.md'] }
+    ;({ r, calls, prompts } = await run({ ...o, settings: { shared_ok: '\\.md$' } }, { parallel: 4 }))
+    check('issues sharing only a path that may be shared build side by side', JSON.stringify(r.merged) === '[1,2,3]' && calls.indexOf('build #2') < calls.indexOf('merge #1') && !/Shares files/.test(prompts['build #2']) && !r.measured.built.find((x) => x.number === 2).after.length)
+    check('  two that share another file too still build in turn', calls.indexOf('build #3') > calls.indexOf('merge #1') && /Shares files with #1,/.test(prompts['build #3']))
+    check('  a conflict in it is resolved by hand: the Resolve step is told of no more generated paths', /a generated file, a lockfile, is regenerated/.test(prompts['resolve #2']) && !/\.md/.test(prompts['resolve #2']))
+    const said = /BATCH_SHARED_OK[^\n]*/
+    check('  the review of how the issues interact is told which one two of them had', /docs\/rules\.md \(#1, #2, #3\)/.test((said.exec(prompts['standards r1']) || [''])[0]) && !said.test(prompts['spec r1']))
+    ;({ r, calls, prompts } = await run({ ...o, slicePaths: [], settings: { shared_ok: '\\.md$' } }, { parallel: 4 }))
+    check('  not of one the branch never changed', !said.test(prompts['standards r1']))
+    ;({ r, calls, prompts } = await run({ ...o, slicePaths: ['docs/'], files: { ...files, 1: ['a'] }, settings: { shared_ok: '\\.md$' } }, { parallel: 4 }))
+    check('  one under a folder a slice names is told too, with the two issues that had it', /docs\/rules\.md \(#2, #3\)/.test((said.exec(prompts['standards r1']) || [''])[0]))
+    ;({ r, calls, prompts } = await run({ ...o, files, settings: { shared_ok: '^DOCS/' } }, { parallel: 4 }))
+    check('  its case is ignored', calls.indexOf('build #2') < calls.indexOf('merge #1'))
+    ;({ r, calls, prompts } = await run(o, { parallel: 4 }))
+    check('unset, the build order and the review are what they were', calls.indexOf('build #2') > calls.indexOf('merge #1') && /Shares files with #1,/.test(prompts['build #2']) && /Shares files with #1, #2,/.test(prompts['build #3']) && !said.test(prompts['standards r1']))
+    ;({ r, calls, prompts, logs } = await run({ ...o, settings: { shared_ok: '(' } }, { parallel: 4 }))
+    check('the runbook tells the builder, the resolver and the review what such a path means', /`BATCH_SHARED_OK`/.test(section('Build')) && /`BATCH_SHARED_OK`/.test(section('Review')) && /A path `BATCH_SHARED_OK` matches is not one of them: merge it by hand/.test(section('Resolve')))
+    check("a pattern the script can't read leaves nothing out, and is logged", calls.indexOf('build #2') > calls.indexOf('merge #1') && logs.some((x) => /^BATCH_SHARED_OK \(\(\) isn't a pattern this script reads/.test(x)))
+  }
   ;({ r, calls } = await run({ asks: [], order: [1, 5], blocked: { 5: [1] }, stuck: 1, files: { 1: ['x'], 5: ['x'] } }))
   check('a blocker that shares a file still sticks what it blocks', r.stuck.some((s) => s.number === 5 && /blocker #1/.test(s.why)) && !calls.includes('build #5'))
 

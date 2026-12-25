@@ -628,16 +628,18 @@ Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its cla
 // sharing a file with one chosen before it builds after it (after), from the integration tip that holds its change:
 // built side by side, edits to a hub file often conflict at the merge, and a later round costs its own triage, review,
 // gate and CI. Lockfiles aren't shared files: a merge regenerates them. Nor is a path the project calls generated
-// (BATCH_GENERATED, matched ignoring case): it is regenerated from both sides' sources, never merged by hand.
+// (BATCH_GENERATED, matched ignoring case): it is regenerated from both sides' sources, never merged by hand. Nor is one
+// it lets builds share (BATCH_SHARED_OK, matched alike), and that is all this one does: a conflict there is resolved by
+// hand like any other, and the review is told which of these files two issues had (sharedBy).
 // admitMore adds to a pick and never takes back what it holds, so an issue answered while the round builds (lateJoin)
 // joins without moving one already building. Each issue left out carries its reason's kind, which the round's record
 // counts by, beside the words.
 const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/
-let GENERATED = null
-if (conf.generated) {
-  try { GENERATED = new RegExp(conf.generated, 'i') } catch (e) { log(`BATCH_GENERATED (${conf.generated}) isn't a pattern this script reads, so every path counts as shared: ${e.message}`) }
+const patternOf = (name, text) => {
+  try { return text ? new RegExp(text, 'i') : null } catch (e) { log(`${name} (${text}) isn't a pattern this script reads, so no path it names is left out: ${e.message}`); return null }
 }
-const unshared = (f) => LOCKFILE.test(f) || (GENERATED !== null && GENERATED.test(f))
+const GENERATED = patternOf('BATCH_GENERATED', conf.generated), SHARED_OK = patternOf('BATCH_SHARED_OK', conf.shared_ok)
+const unshared = (f) => [LOCKFILE, GENERATED, SHARED_OK].some((p) => p !== null && p.test(f))
 const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: 0 })
 const admitMore = (p) => {
   const added = [], dropped = []
@@ -825,6 +827,15 @@ const issuesById = Object.fromEntries(chosen.map((c) => [c.number, c]))
 // may hold another commit (origin's head moves while a land is held), and the session's own checkout is another branch.
 const readAt = (sha) => `Read the code at ${sha} only: git show ${sha}:<path> for a file, git grep <pattern> ${sha} to search, and diff or log ranges that end at ${sha}; never the worktree's files, a branch name, HEAD or the session's checkout, which may hold another commit.`
 const jevDropped = []
+// sharedBy: the BATCH_SHARED_OK files the review's read x changed that triage listed for two or more of its issues, each
+// with those issues. Built side by side, neither builder saw the other's edit, so a merge can leave two rules at odds.
+const sharedBy = (x) => {
+  if (!SHARED_OK) return ''
+  const had = {}
+  for (const n of x.issues) for (const f of new Set(issuesById[n] ? issuesById[n].files : [])) if (SHARED_OK.test(f)) (had[f] = had[f] || []).push(n)
+  const changed = (f) => !x.paths || x.paths.some((p) => p === f || (p.endsWith('/') && f.startsWith(p)))
+  return Object.keys(had).filter((f) => had[f].length > 1 && changed(f)).map((f) => `${f} (${had[f].map((n) => '#' + n).join(', ')})`).join('; ')
+}
 
 // verifyAll: the round's findings, each tagged with its id, checked together. One refuter reads them all; a second, also
 // one agent, reads again only those the first refuted; Jev routes each. Refuting is one job, so one agent does it for the
@@ -916,7 +927,8 @@ const reviewOnce = async () => {
   const found = await pipeline(
     reads,
     (x) => parallel(['spec', 'standards'].map((lens) => () => twice(() => step(`${ctx()}
-Section: Review, the ${lens} lens. Review ${setup.branch} at ${at}, the whole of it, ${x.since ? `since ${x.since} (git diff ${x.since}..${at})` : `against ${BASE} (git diff ${BASE}...${at})`}${x.paths ? `: paths ${JSON.stringify(x.paths)}` : ''}; issues ${JSON.stringify(x.issues.map((n) => ({ n, title: issuesById[n] ? issuesById[n].title : '' })))}. Round ${round}. Report at most ${MAX_FINDINGS} findings, the most severe first. ${readAt(at)}`,
+Section: Review, the ${lens} lens. Review ${setup.branch} at ${at}, the whole of it, ${x.since ? `since ${x.since} (git diff ${x.since}..${at})` : `against ${BASE} (git diff ${BASE}...${at})`}${x.paths ? `: paths ${JSON.stringify(x.paths)}` : ''}; issues ${JSON.stringify(x.issues.map((n) => ({ n, title: issuesById[n] ? issuesById[n].title : '' })))}. Round ${round}. Report at most ${MAX_FINDINGS} findings, the most severe first. ${readAt(at)}${lens === 'standards' && sharedBy(x) ? `
+Paths builds may share (BATCH_SHARED_OK) that two or more of these issues had, maybe side by side: ${sharedBy(x)}. Read each whole for rules that contradict each other (Review, Standards).` : ''}`,
       { agentType: 'batch-reader', label: `${lens}${x.tag} r${round}`, phase: ph, schema: FINDINGS })))),
     (rs) => {
       if (!rs || rs.some((r) => !r)) { dead = true; return [] }
