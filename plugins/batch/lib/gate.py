@@ -17,7 +17,9 @@ finished record first, and is refused while SHA's run is still going), it checks
 Then a run still going for another SHA of BRANCH is stopped (its process group killed, its record "superseded"), the
 worktree is checked again (a killed gate can leave it changed: refused, dirty or head-moved), and a new run starts,
 detached in the worktree (a session of its own, so it outlives the call): BATCH_PR_GATE first when set, then
-BATCH_GATE, each through `bash -c`, logged under a "== <setting>: <command>" line, as the no-argument mode does.
+BATCH_GATE, each through `bash -c`, logged under a "== <setting>: <command>" line, as the no-argument mode does. When
+BATCH_PR_GATE fails, the run can't pass any more: BATCH_GATE isn't started, a line of the log says so and why, and only
+the check of the worktree below follows.
 
 Then it waits: it reads the record every BATCH_GATE_POLL_S (15) seconds until the run is finished or BATCH_GATE_WAIT_S
 (480, at most 540) seconds have passed since it began, and prints the last state: pass, fail, or pending. A call for a
@@ -368,10 +370,12 @@ def runner(run, d, sha, wt):
             if code:
                 ok = False
                 failed += ["BATCH_PR_GATE"] + found
-        code, found = one("BATCH_GATE")
-        if code:
-            ok = False
-            failed += found or [f"exit {code}"]
+                os.write(fd, f"== BATCH_GATE not run: BATCH_PR_GATE failed (exit {code})\n".encode("utf-8"))
+        if ok:
+            code, found = one("BATCH_GATE")
+            if code:
+                ok = False
+                failed += found or [f"exit {code}"]
         try:
             head, status = head_and_status(wt)
             changed = head != sha or bool(status)

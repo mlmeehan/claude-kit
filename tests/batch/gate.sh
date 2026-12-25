@@ -33,8 +33,11 @@ check "no gate set: 2" test $rc = 2
 gate 'BATCH_PR_GATE=echo "pr-check: pass"; echo pr >>order' 'BATCH_GATE=echo gate >>order; echo "unit: pass"'
 check "BATCH_PR_GATE runs first, then BATCH_GATE: 0" bash -c "[[ $rc == 0 ]] && [[ \$(cat '$tmp/repo/order') == \$'pr\ngate' ]]"
 check "both logged, each under its name" bash -c "grep -q '^== BATCH_PR_GATE: ' '$log' && grep -q '^== BATCH_GATE: ' '$log' && grep -qx 'pr-check: pass' '$log' && grep -qx 'unit: pass' '$log'"
+rm -f "$tmp/repo/order"
 gate 'BATCH_PR_GATE=echo "check_x: fail"; exit 4' 'BATCH_GATE=echo gate >order; echo "unit: pass"'
-check "a failed BATCH_PR_GATE fails the gate, named, and BATCH_GATE still runs" bash -c "[[ $rc == 1 ]] && grep -qx 'gate: BATCH_PR_GATE fail (exit 4)' '$tmp/out' && grep -qx 'check_x: fail' '$tmp/out' && ! grep -qx 'gate: pass' '$tmp/out' && grep -qx gate '$tmp/repo/order'"
+check "a failed BATCH_PR_GATE fails the gate, named" bash -c "[[ $rc == 1 ]] && grep -qx 'gate: BATCH_PR_GATE fail (exit 4)' '$tmp/out' && grep -qx 'check_x: fail' '$tmp/out' && ! grep -qx 'gate: pass' '$tmp/out'"
+check "  and ends it: BATCH_GATE isn't started" test ! -e "$tmp/repo/order"
+check "  which the output says, and the log in one line, with why" bash -c "grep -qx 'gate: BATCH_GATE not run' '$tmp/out' && [[ \$(grep -cx '== BATCH_GATE not run: BATCH_PR_GATE failed (exit 4)' '$log') == 1 ]] && ! grep -q '^== BATCH_GATE: ' '$log'"
 gate 'BATCH_PR_GATE=' 'BATCH_GATE=true'
 check "an empty BATCH_PR_GATE is none" bash -c "[[ $rc == 0 ]] && ! grep -q BATCH_PR_GATE '$log'"
 
@@ -138,12 +141,24 @@ cfg 'BATCH_PR_GATE=echo "pr-x: fail"; exit 5' "BATCH_GATE=echo gate >>$tmp/order
 rm -f "$tmp/order"
 next
 into "$sha"
-check "a failed BATCH_PR_GATE: named, with its checks, and BATCH_GATE still ran" bash -c "jq -e '.state == \"fail\" and .failed == [\"BATCH_PR_GATE\", \"pr-x\"]' '$tmp/line' >/dev/null && grep -qx gate '$tmp/order'"
-check "both logged, each under its name" bash -c "grep -q '^== BATCH_PR_GATE: ' '$dir/$sha.log' && grep -q '^== BATCH_GATE: ' '$dir/$sha.log'"
+check "a failed BATCH_PR_GATE: named, with its checks" is '.state == "fail" and .failed == ["BATCH_PR_GATE", "pr-x"]'
+check "  and the run ends there: BATCH_GATE isn't started" test ! -e "$tmp/order"
+check "  which the log says in one line, with why" bash -c "grep -q '^== BATCH_PR_GATE: ' '$dir/$sha.log' && [[ \$(grep -cx '== BATCH_GATE not run: BATCH_PR_GATE failed (exit 5)' '$dir/$sha.log') == 1 ]] && ! grep -q '^== BATCH_GATE: ' '$dir/$sha.log'"
 cfg 'BATCH_PR_GATE=exit 5' 'BATCH_GATE=exit 6'
 next
 into "$sha"
-check "both failing, the gate naming nothing: BATCH_PR_GATE and its exit" is '.failed == ["BATCH_PR_GATE", "exit 6"]'
+check "one that names no check: BATCH_PR_GATE alone, and no exit of a gate that didn't run" is '.failed == ["BATCH_PR_GATE"]'
+cfg 'BATCH_PR_GATE=touch untracked.out; exit 5' 'BATCH_GATE=true'
+next
+into "$sha"
+check "the worktree is still checked after a failed BATCH_PR_GATE" is '.failed == ["BATCH_PR_GATE", "the gate changed the worktree"]'
+rm -f "$w/untracked.out"
+cfg "BATCH_PR_GATE=echo pr >>$tmp/order; echo \"pr-x: pass\"" "BATCH_GATE=echo gate >>$tmp/order; echo \"unit: fail\"; exit 1"
+rm -f "$tmp/order"
+next
+into "$sha"
+check "a BATCH_PR_GATE that passes is followed by BATCH_GATE, whose failure alone is named" bash -c "jq -e '.state == \"fail\" and .failed == [\"unit\"]' '$tmp/line' >/dev/null && [[ \$(cat '$tmp/order') == \$'pr\ngate' ]]"
+check "  both logged, each under its name" bash -c "grep -q '^== BATCH_PR_GATE: ' '$dir/$sha.log' && grep -q '^== BATCH_GATE: ' '$dir/$sha.log' && ! grep -q 'not run' '$dir/$sha.log'"
 cfg 'BATCH_GATE=printf "\033[31mürt ✓\033[0m: fail\r\n"; exit 1'
 next
 into "$sha"

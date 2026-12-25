@@ -66,9 +66,9 @@ const L = (x, over = {}) => ({ land: x, over })
 // batch-land --owner's answer for PR 9 touching these of the owner's files: the first 50, and the count of all.
 const owned = (fs) => ({ exit: fs.length ? 5 : 0, out: JSON.stringify({ pr: 9, count: fs.length, paths: fs.slice(0, 50) }) })
 
-// Whether the plugin's guard lets the command role, which runs the command steps, run cmd.
-const guardPasses = (cmd) => spawnSync(path.join(__dirname, '..', '..', 'plugins', 'batch', 'hooks', 'batch-guard.sh'), {
-  input: JSON.stringify({ agent_type: 'batch:batch-command', tool_input: { command: cmd } }), encoding: 'utf8',
+// Whether the plugin's guard lets the command role, which runs the command steps, or the role given, run cmd.
+const guardPasses = (cmd, role = 'command') => spawnSync(path.join(__dirname, '..', '..', 'plugins', 'batch', 'hooks', 'batch-guard.sh'), {
+  input: JSON.stringify({ agent_type: `batch:batch-${role}`, tool_input: { command: cmd } }), encoding: 'utf8',
 }).status === 0
 
 // The JSON a --b64 (or --state-b64) argument carries, as a string: one single-quoted standard base64 argument, then its
@@ -1152,6 +1152,10 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     check('what a repair pushed is reviewed first: no confirm run before the review', calls.indexOf('slices r2') > calls.indexOf('gate repair') && calls.indexOf('gate', calls.indexOf('gate repair')) > calls.indexOf('slices r2'))
     const gr = seen.find((x) => x.label === 'gate repair')
     check('the gate repair is the gater, by the Repair section, told the head, the names and the log, in the Gate phase', gr.opts.agentType === 'batch:batch-gater' && gr.opts.phase === 'Gate' && /\nSection: Repair\./.test(gr.prompt) && gr.prompt.includes(`the gate failed at ${H(1)}, the reviewed head: a.`) && gr.prompt.includes(`Its log: /state/gate/1-batch-x/${H(1)}.log.`) && Object.keys(gr.opts.schema.properties).sort().join() === 'action,names,why')
+    // A failed BATCH_PR_GATE ended the run before BATCH_GATE: the repair hears what failed, and nothing of the rest.
+    ;({ r, calls, prompts } = await run({ gateSeq: [{ failed: ['BATCH_PR_GATE', 'pr-x'] }] }))
+    check('a run BATCH_PR_GATE ended is repaired by its names, never told the rest passed', r.outcome === 'merged' && count2(calls, 'gate repair') === 1 && prompts['gate repair'].includes('the reviewed head: BATCH_PR_GATE, pr-x. Its log:') && !/pass/i.test(prompts['gate repair'].split('\nSection: Repair.')[1]))
+    check("  and the runbook says there that BATCH_GATE didn't run", /When `BATCH_PR_GATE` is among them, `BATCH_GATE` didn't run/.test(section('Repair')) && /`BATCH_GATE` isn't started/.test(section('Gate')))
     ;({ r, calls, prompts, gates } = await run({ gateSeq: [{ failed: ['a'] }, {}], repairSeq: ['rerun'] }))
     check('a flake (rerun) is gated again with --again at the same head, with no review', r.outcome === 'merged' && !calls.includes('slices r2') && count2(calls, 'gate') === 2 && JSON.stringify(gates.starts) === JSON.stringify([H(1), `${H(1)} again`]) && cmdLine(prompts.gate) === `batch-gate --into 1-batch-x --at ${H(1)} --again` && r.reviewed_head === H(1))
     ;({ r, calls, seen, gates } = await run({ gateSeq: [{ failed: ['a'] }, { pending: 2 }], repairSeq: ['rerun'] }))
@@ -1928,6 +1932,27 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     const miss = RULES.filter((x) => !new RegExp(x).test(cmdDef) || !new RegExp(x).test(cmdSec))
     const reading = ['batch-reader', 'batch-builder', 'batch-gater', 'batch-runner'].filter((r) => !/batch-runbook '<section>'/.test(def(r)))
     check(`the command role's definition holds the Command section's rules and reads no runbook; the other roles read theirs (missing: ${[...miss, ...reading.map((r) => `${r} reads none`)].join(', ') || 'none'})`, !miss.length && !reading.length && !/batch-runbook|Section:/.test(cmdDef) && /owner's copy/.test(cmdSec))
+  }
+
+  // A long command goes in the background and is checked on before the prompt cache lapses: the sections and the agents
+  // that build, fix and repair say so, and Build says how, with commands that work and the guard passes.
+  {
+    const def = (r) => fs.readFileSync(path.join(plugin, 'agents', `${r}.md`), 'utf8')
+    const build = section('Build'), texts = { Build: build, Fix: section('Fix'), Repair: section('Repair'), 'batch-builder.md': def('batch-builder'), 'batch-gater.md': def('batch-gater') }
+    const RULE = [/may run over three minutes/, /in the background/, /at least every four minutes until it ends/, /isn't finished until the command has ended and you have read its result/, /[Nn]ever commit, push or return on a run you haven't read/]
+    const miss = Object.entries(texts).flatMap(([k, t]) => [...RULE, ...(k === 'Build' ? [] : [/Build[^\n]*, A long command,/])].filter((x) => !x.test(t)).map((x) => `${k}: ${x.source}`))
+    check(`the Build, Fix and Repair sections and the builder's and gater's agent files say how a long command is run (${miss.length} missing${miss.length ? ': ' + miss.slice(0, 3).join(' | ') : ''})`, !miss.length)
+    const how = (/\*\*A long command:\*\*[\s\S]*/.exec(build) || [''])[0]
+    const [start, look] = [/`(<command>;[^`]*)`/, /`(for [^`]*<output file>[^`]*)`/].map((x) => (x.exec(how) || [])[1] || '')
+    check('  Build says how: with run_in_background, and no tool the two agents lack', /`run_in_background`/.test(how) && ['batch-builder', 'batch-gater'].every((r) => /^tools: Bash,/m.test(def(r))) && !/Monitor|TaskOutput|BashOutput/.test(how))
+    check('  its commands pass the guard, for both', !!start && !!look && ['builder', 'gater'].every((r) => [start.replace('<command>', 'cargo test -p engine'), look.replaceAll('<output file>', '/x/tasks/b1.output')].every((c) => guardPasses(c, r))))
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'batch-long-')), out = path.join(dir, 'out')
+    try {
+      const ran = start ? spawnSync('bash', ['-c', start.replace('<command>', '(printf "no newline"; exit 3)')], { encoding: 'utf8' }) : { stdout: '' }
+      fs.writeFileSync(out, `${ran.stdout}\n[a line the tool adds]\n`)
+      const saw = look ? spawnSync('bash', ['-c', look.replaceAll('<output file>', out)], { encoding: 'utf8', timeout: 5000 }) : { stdout: '' }
+      check("  and they work: the command's own exit is kept, and the check sees it at once", ran.status === 3 && saw.status === 0 && /ended: exit 3\n/.test(saw.stdout))
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   }
 
   // The README's commands list is the plugin's bin/, both ways.
