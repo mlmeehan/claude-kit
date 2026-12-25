@@ -12,8 +12,9 @@
 # BATCH_GATE is a shell command: what the project's CI runs, such as `make check` or `scripts/ci.sh`. A script of its
 # own can print one "<check>: pass|fail" line per check, which the Gate step reads to name what failed.
 # BATCH_PR_GATE, optional, is a command run first, for a project whose own hooks check a PR before it opens (the checks
-# its `gh pr create` runs): a failure there fails the gate as well, and BATCH_GATE still runs. Both go to the one log,
-# each under a "== <setting>: <command>" line; a failed BATCH_PR_GATE prints "gate: BATCH_PR_GATE fail (exit N)".
+# its `gh pr create` runs): a failure there fails the gate and ends the run, BATCH_GATE not started. Both go to the one
+# log, each under a "== <setting>: <command>" line; a failed BATCH_PR_GATE prints "gate: BATCH_PR_GATE fail (exit N)" and
+# "gate: BATCH_GATE not run", which a line of the log says too, with why.
 # With no argument: exits 0 when the gate passed, 1 when it failed, 2 when no gate is set or the folder is in no
 # repository.
 set -uo pipefail
@@ -34,14 +35,20 @@ run() {
     echo "== $1: ${!1}" >>"$log"
     bash -c "${!1}" >>"$log" 2>&1
 }
-failed=0
+code=0
 if [[ -n ${BATCH_PR_GATE:-} ]]; then
-    run BATCH_PR_GATE || { echo "gate: BATCH_PR_GATE fail (exit $?)"; failed=1; }
+    run BATCH_PR_GATE
+    code=$?
 fi
-run BATCH_GATE
-code=$?
-((code)) && echo "gate: fail (exit $code)"
-if ((code || failed)); then
+if ((code)); then
+    echo "== BATCH_GATE not run: BATCH_PR_GATE failed (exit $code)" >>"$log"
+    printf '%s\n' "gate: BATCH_PR_GATE fail (exit $code)" "gate: BATCH_GATE not run"
+else
+    run BATCH_GATE
+    code=$?
+    ((code)) && echo "gate: fail (exit $code)"
+fi
+if ((code)); then
     grep -E '^[^[:space:]].*: (pass|fail)$' "$log" | tail -40
     rc=1
 else

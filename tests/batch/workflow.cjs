@@ -1152,6 +1152,10 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     check('what a repair pushed is reviewed first: no confirm run before the review', calls.indexOf('slices r2') > calls.indexOf('gate repair') && calls.indexOf('gate', calls.indexOf('gate repair')) > calls.indexOf('slices r2'))
     const gr = seen.find((x) => x.label === 'gate repair')
     check('the gate repair is the gater, by the Repair section, told the head, the names and the log, in the Gate phase', gr.opts.agentType === 'batch:batch-gater' && gr.opts.phase === 'Gate' && /\nSection: Repair\./.test(gr.prompt) && gr.prompt.includes(`the gate failed at ${H(1)}, the reviewed head: a.`) && gr.prompt.includes(`Its log: /state/gate/1-batch-x/${H(1)}.log.`) && Object.keys(gr.opts.schema.properties).sort().join() === 'action,names,why')
+    // A failed BATCH_PR_GATE ended the run before BATCH_GATE: the repair hears what failed, and nothing of the rest.
+    ;({ r, calls, prompts } = await run({ gateSeq: [{ failed: ['BATCH_PR_GATE', 'pr-x'] }] }))
+    check('a run BATCH_PR_GATE ended is repaired by its names, never told the rest passed', r.outcome === 'merged' && count2(calls, 'gate repair') === 1 && prompts['gate repair'].includes('the reviewed head: BATCH_PR_GATE, pr-x. Its log:') && !/pass/i.test(prompts['gate repair'].split('\nSection: Repair.')[1]))
+    check("  and the runbook says there that BATCH_GATE didn't run", /When `BATCH_PR_GATE` is among them, `BATCH_GATE` didn't run/.test(section('Repair')) && /`BATCH_GATE` isn't started/.test(section('Gate')))
     ;({ r, calls, prompts, gates } = await run({ gateSeq: [{ failed: ['a'] }, {}], repairSeq: ['rerun'] }))
     check('a flake (rerun) is gated again with --again at the same head, with no review', r.outcome === 'merged' && !calls.includes('slices r2') && count2(calls, 'gate') === 2 && JSON.stringify(gates.starts) === JSON.stringify([H(1), `${H(1)} again`]) && cmdLine(prompts.gate) === `batch-gate --into 1-batch-x --at ${H(1)} --again` && r.reviewed_head === H(1))
     ;({ r, calls, seen, gates } = await run({ gateSeq: [{ failed: ['a'] }, { pending: 2 }], repairSeq: ['rerun'] }))
