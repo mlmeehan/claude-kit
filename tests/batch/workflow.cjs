@@ -180,8 +180,11 @@ function fakes(o) {
   const ran = []
   // o.replay: a resume of an earlier run, { seen: its steps, how }: a finished step gives its saved answer at once: how
   // 'any', whenever it is called again as it was; 'prefix', only until the first call that isn't the one made then. lag:
-  // ms a saved read of the panel takes, so that saved builds end while it runs and one read stands for several.
-  const saved = o.replay ? o.replay.seen.map((x) => ({ ...x })) : []
+  // ms a saved read of the panel takes, so that saved builds end while it runs and one read stands for several. A step
+  // that died has no saved answer: it runs again. state: the branch and the gate's runs as the earlier run left them
+  // (run's state), for steps that run anew after saved ones that pushed.
+  const saved = o.replay ? o.replay.seen.filter((x) => x.answer !== null && x.answer !== undefined).map((x) => ({ ...x })) : []
+  const left = (o.replay && o.replay.state) || { k: 1, kinds: {}, runs: {} }
   let cut = false, at = 0
   const replayed = (prompt) => {
     const i = o.replay.how === 'prefix' ? (!cut && saved[at] && saved[at].prompt === prompt ? at++ : -1) : saved.findIndex((x) => !x.used && x.prompt === prompt)
@@ -204,13 +207,13 @@ function fakes(o) {
   const prCheckSeq = [...(o.prCheckSeq || [])]
   // The gate's runs by sha, each run started (its sha, " again" for --again), the gate's calls, the pushes it found, and
   // the gate repairs.
-  const gates = { runs: {}, starts: [], calls: 0, moves: 0, repairs: 0 }
+  const gates = { runs: { ...left.runs }, starts: [], calls: 0, moves: 0, repairs: 0 }
   // The integration branch's tip, which each step that pushes moves.
-  let k = 1
+  let k = left.k
   const tip = () => H(k)
   // kinds[j]: what the push that made H(j) was, which batch-slices reads: 'main' a merge of origin/main that resolved
   // cleanly (it adds nothing to review), anything else a change.
-  const kinds = {}
+  const kinds = { ...left.kinds }
   const push = (kind) => { k++; kinds[k] = kind }
   let lastMain = 'same' // what the last merge main met: a 'main conflict' step resolves it, or (blocked) can't
   // Every answer, the overrides a scenario passes in included, is checked against opts.schema. o.trail: { label: text },
@@ -387,6 +390,8 @@ function fakes(o) {
     if (l.startsWith('spec') || l.startsWith('standards')) {
       if (o.lensDies && l.startsWith('spec')) return null
       const round = +l.split(' r').pop()
+      // o.found: { pass: its findings }, what that pass's lenses find, and no other pass's.
+      if (o.found) return { findings: o.found[round] || [] }
       // o.findIn: the rounds that find something, else the first o.findRounds (1).
       if (!o.findings || !((o.findIn ? o.findIn.includes(round) : round <= (o.findRounds || 1)) || o.sticky)) return { findings: [] }
       // o.long: each finding's file and text far past what a round record carries.
@@ -400,9 +405,12 @@ function fakes(o) {
       const ids = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1).replace(/^(Findings|Disputes): /, '')).map((f) => f.id)
       refuterAsked.push([l, ids])
       // o.refuteIds: only these ids refuted (by both refuters), in place of o.refuted's all or none.
-      const say = (refuted) => ({ verdicts: ids.map((id) => ({ id, refuted: o.refuteIds && !l.startsWith('refute dispute') ? o.refuteIds.includes(id) : refuted, why: '' })) })
+      // o.repeats: { id: the id it names as the waiting finding that one repeats }; o.repeats2, the second refuter's.
+      // o.refuted2: whether the second refuter refutes, when not as the first.
+      const same = (l.startsWith('refute2') && o.repeats2) || o.repeats || {}
+      const say = (refuted) => ({ verdicts: ids.map((id) => ({ id, refuted: o.refuteIds && !l.startsWith('refute dispute') ? o.refuteIds.includes(id) : refuted, why: '', ...(id in same ? { repeats: same[id] } : {}) })) })
       if (l.startsWith('refute dispute')) return say(!!o.fixerRight)
-      if (l.startsWith('refute2')) return say(!!o.refuted)
+      if (l.startsWith('refute2')) return say(o.refuted2 !== undefined ? o.refuted2 : !!o.refuted)
       return o.refuterDies ? null : say(!!o.refuted)
     }
     if (l.startsWith('jev')) return J({ answers: { more_than_nit: { noul: 0.9 } }, route: { keep: o.jevKeep || 'yes', kind: 'defect' } })
@@ -411,7 +419,8 @@ function fakes(o) {
       const fs_ = JSON.parse(prompt.split('Findings: ')[1]), ids = fs_.map((x) => x.id)
       if (o.disputes) return { fixed: [], not_fixed: ids.map((id) => ({ id, why: 'it is fine' })), undecided: [] }
       // o.undecides: issue 1's findings turn on a decision until they come back with its answer ('always': then too).
-      const un = fs_.filter((f) => o.undecides && f.issue === 1 && (o.undecides === 'always' || !f.answer))
+      // A list: only the findings of these ids.
+      const un = fs_.filter((f) => o.undecides && (Array.isArray(o.undecides) ? o.undecides.includes(f.id) && !f.answer : f.issue === 1 && (o.undecides === 'always' || !f.answer)))
       const did = ids.filter((id) => !un.some((f) => f.id === id))
       // o.fixOmits: findings the fixer's answer leaves out: 'all', or those of the ids it lists, the first time each.
       const out = o.fixOmits === 'all' ? did : did.filter((id) => (o.fixOmits || []).includes(id) && !died[`omit ${id}`] && (died[`omit ${id}`] = 1))
@@ -530,7 +539,7 @@ function fakes(o) {
     for (const s of stages) { try { v = await s(v, it, i) } catch { return null } }
     return v
   }))
-  return { agent, parallel, pipeline, calls, prompts, trace, seen, gates, refuterAsked, ran }
+  return { agent, parallel, pipeline, calls, prompts, trace, seen, gates, refuterAsked, ran, state: () => ({ k, kinds, runs: gates.runs }) }
 }
 
 const run = (o, args) => runRaw(o, { batch: '2026-12-05-1', parallel: 2, ...args })
@@ -541,7 +550,7 @@ async function runRaw(o, args) {
   const logs = []
   const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'return (async () => {' + (o.body || body) + '})()')
   const r = await fn(args, f.agent, f.parallel, f.pipeline, () => {}, (m) => logs.push(String(m)))
-  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs, gates: f.gates, refuterAsked: f.refuterAsked, ran: f.ran }
+  return { r, calls: f.calls, prompts: f.prompts, trace: f.trace, seen: f.seen, logs, gates: f.gates, refuterAsked: f.refuterAsked, ran: f.ran, state: f.state() }
 }
 
 // A run that never ends leaves node nothing to do, and it would exit 0 with no word: that is a failure.
@@ -1218,6 +1227,123 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, calls, prompts } = await run({ ...U, strangeId: true }))
     check('one under an unknown id is asked of nobody, and goes back to the fixer with the finding it left out', !calls.some((c) => c.startsWith('decide #1')) && given(prompts, 'fix r2').some((f) => f.id === '9 r9' && f.finding === 'SECRET keep or change?')
       && given(prompts, 'fix r2').some((f) => f.id === '0 r1' && /left it out/.test(f.why)))
+  }
+  // A finding that waits on the owner, raised again in other words: three passes each find another problem in one file,
+  // the third also one that goes to the owner, and the fourth finds that one again.
+  {
+    const given = (prompts, l) => (prompts[l] ? JSON.parse(prompts[l].split('Findings: ')[1]) : [])
+    const f1 = (line, finding, issue = 1) => ({ file: 'f1', line, issue, finding, why: 'w' })
+    const W = { order: [1, 2, 3], reviewAsks: true, undecides: ['1 r3'], repeats: { '0 r4': '1 r3' },
+      found: { 1: [f1(1, 'one')], 2: [f1(2, 'two')], 3: [f1(3, 'three'), f1(9, 'the rule breaks the spec')], 4: [f1(8, 'spec and rule disagree')] } }
+    let { r, calls, prompts, seen, logs } = await run({ ...W, answerSeq: [[], [1]] })
+    check('a finding confirmed again while it waits on the owner is no failed fix: the round goes on to the gate, and lands once answered', r.outcome === 'merged' && r.measured.failures['review f1'] === 3
+      && calls.indexOf('gate') > calls.indexOf('refute r4') && !calls.includes('fix r4'))
+    check('  it is asked of the owner once', calls.filter((c) => /^(ask|decide) #\d+ r\d+$/.test(c)).join() === 'decide #1 r3,ask #1 r3')
+    const back = given(prompts, 'fix r5')
+    check('  the fixer gets both with the answer, each under its own id, in its own words', JSON.stringify(back.map((f) => [f.id, f.line, f.finding])) === '[["1 r3",9,"the rule breaks the spec"],["0 r4",8,"spec and rule disagree"]]'
+      && back.every((f) => f.answer === `the owner's, in #1's ## Decided section under \`review-${r.batch}-1-r3\``))
+    check('  it counts as found and confirmed, and the log says what it repeats', r.review.found === 5 && r.review.confirmed === 5 && logs.some((x) => /0 r4 is 1 r3 again/.test(x)))
+    const refute = (n) => seen.find((x) => x.label === `refute r${n}`)
+    check('  the refuter is told what waits, and may name it; its answer still holds without', /\nSet aside for the owner's answer[^\n]*"id":"1 r3"[^\n]*"question":"SECRET keep or change\?"/.test(refute(4).prompt)
+      && 'repeats' in refute(4).opts.schema.properties.verdicts.items.properties && !refute(4).opts.schema.properties.verdicts.items.required.includes('repeats'))
+    check('  while nothing waits its prompt and schema say nothing of it', [1, 2, 3].every((n) => !/Set aside|repeats/.test(refute(n).prompt) && JSON.stringify(Object.keys(refute(n).opts.schema.properties.verdicts.items.properties)) === '["id","refuted","why"]'))
+    check('  the runbook tells the refuter what repeats is, and to leave it out when unsure', /`repeats`/.test(section('Refute')) && /unsure/.test(section('Refute').split('A finding that already waits')[1] || ''))
+    check('  with no answer the round waits on one question, not two, and nothing else holds it', await (async () => {
+      const { r } = await run(W)
+      return JSON.stringify(r.reasons) === JSON.stringify(["the review's question on #1 waits on your answer (the batch panel)"]) && JSON.stringify(r.measured.held) === '["question"]'
+    })())
+    // Only the id of a finding that waits is taken: the same file and issue say nothing, nor does an id that isn't one.
+    for (const [what, repeats] of [['the refuter names none', {}], ['the id it names was fixed', { '0 r4': '0 r3' }], ['it names the finding itself', { '0 r4': '0 r4' }], ['it names no id', { '0 r4': 'f1' }]]) {
+      ;({ r, calls } = await run({ ...W, repeats }))
+      check(`a finding in the same file and issue is one of its own when ${what}: it counts`, r.measured.failures['review f1'] === 4)
+    }
+    // The first refuter refutes, the second keeps: the one that kept the finding says whether it repeats another.
+    ;({ r, calls } = await run({ ...W, refuted: true, refuted2: false, repeats2: {} }))
+    check('one the second refuter keeps, naming none, is one of its own', calls.includes('refute2 r4') && r.measured.failures['review f1'] === 4)
+    ;({ r, calls } = await run({ ...W, refuted: true, refuted2: false, repeats: {}, repeats2: W.repeats }))
+    check('  one it keeps as a repeat is set aside', calls.includes('refute2 r4') && r.measured.failures['review f1'] === 3)
+    ;({ r, calls } = await run({ ...W, refuteIds: ['0 r4'] }))
+    check('one both refuters refute is dropped, whatever it repeats', calls.includes('refute2 r4') && r.review.confirmed === 4 && r.measured.failures['review f1'] === 3)
+    // The same problem laid to another issue: the answer is still the one its question got.
+    ;({ r, prompts } = await run({ ...W, found: { ...W.found, 4: [f1(8, 'spec and rule disagree', 2)] }, answerSeq: [[1]] }))
+    check('one laid to another issue is read by its own question, on the issue it was asked on', r.outcome === 'merged' && /--issues 1$/.test(prompts['answers r1'].trim()) && (given(prompts, 'fix r5').find((f) => f.id === '0 r4') || {}).answer === `the owner's, in #1's ## Decided section under \`review-${r.batch}-1-r3\``)
+
+    // At the limit with a question open the panel is read before the round gives up, so a resume reads it anew.
+    const again = (n) => body.replace('const ANSWERS_AGAIN = 0', `const ANSWERS_AGAIN = ${n}`)
+    const Limit = { ...W, repeats: {}, found: { ...W.found, 4: [f1(20, 'four')] } }
+    const stopped = await run(Limit)
+    check('a file back past the limit stops the round, a draft, once the panel was read for the question still open', stopped.r.outcome === 'escalated' && stopped.r.draft && has(stopped.r, /^review: f1 still failed after 3 rounds of fixing \|/) && has(stopped.r, /waits on your answer/)
+      && stopped.calls.indexOf('answers r1') > stopped.calls.indexOf('refute r4') && /--issues 1$/.test((stopped.prompts['answers r1'] || '').trim()) && !stopped.calls.includes('fix r4') && !stopped.calls.includes('gate'))
+    for (const how of ['any', 'prefix']) {
+      ;({ r, calls, prompts, seen } = await run({ ...Limit, answerSeq: [[1]], body: again(1), replay: { seen: stopped.seen, how, state: stopped.state }, mergedBefore: stopped.r.merged }))
+      // seen: the steps that ran, not those that gave a saved answer.
+      check(`resumed with ANSWERS_AGAIN raised, all before the read of the panel replays (${how})`, seen[0].label === 'answers r1' && calls.indexOf('answers r1') === stopped.calls.indexOf('answers r1'))
+      check(`resumed after the answer with ANSWERS_AGAIN raised, the answer reaches a fixer, with what stopped the round (${how})`, JSON.stringify(given(prompts, 'fix r4').map((f) => [f.id, !!f.answer])) === '[["0 r4",false],["1 r3",true]]')
+      check(`  and the round goes on from there to its merge (${how})`, r.outcome === 'merged' && calls.includes('spec r5') && calls.indexOf('gate') > calls.indexOf('spec r5'))
+    }
+    // An answer gets one round past the limit, no more: the file back again after it stops the round, in words that count it.
+    const more = { ...Limit, found: { ...Limit.found, 5: [f1(21, 'five')] } }
+    ;({ r, calls } = await run({ ...more, answerSeq: [[1]] }))
+    check('an answer in by then gets one more round of fixing: a file back after that stops the round', r.outcome === 'escalated' && calls.includes('fix r4') && !calls.includes('fix r5') && JSON.stringify(r.reasons) === '["review: f1 still failed after 4 rounds of fixing"]' && r.measured.failures['review f1'] === 5)
+    check('  the panel is asked no more once nothing waits', calls.filter((c) => c.startsWith('answers')).join() === 'answers r1')
+    // That round may raise a question of its own, which another answer, and another resume, carry on from.
+    const twoAsks = { ...more, undecides: ['1 r3', '0 r4'] }
+    const first = await run({ ...twoAsks, answerSeq: [[1], []] })
+    check('a question that round raises waits like the first', first.r.outcome === 'escalated' && first.calls.includes('ask #1 r4') && first.calls.includes('answers r2') && first.r.reasons.some((x) => /still failed after 4 rounds/.test(x)) && first.r.reasons.some((x) => /waits on your answer/.test(x)))
+    for (const how of ['any', 'prefix']) {
+      ;({ r, prompts } = await run({ ...twoAsks, answerSeq: [[1], [1]], body: again(1), replay: { seen: first.seen, how, state: first.state }, mergedBefore: first.r.merged }))
+      check(`  and a resume brings its answer to a fixer too (${how})`, r.outcome === 'merged' && given(prompts, 'fix r5').some((f) => f.id === '0 r4' && /-0-r4`$/.test(f.answer || '')))
+    }
+    // Every way the review gives up reads the panel first: a lens at its findings limit each time, a lens that died (it runs
+    // again on a resume), slices that came back wrong (a saved answer, wrong again on a resume).
+    const full = Array.from({ length: 20 }, (_, i) => f1(i, `full ${i}`))
+    const ways = {
+      'at the findings limit': [{ ...W, undecides: ['0 r1'], repeats: {}, refuteIds: { includes: (id) => id !== '0 r1' }, refuted: true, found: { 1: full, 2: full, 3: full, 4: full, 5: full } }, /the findings limit still failed after 3 rounds/],
+      'with a lens dead': [{ ...W, deaths: { 'spec r4': 2 } }, /review round 4 lost a reviewer twice/, { deaths: {} }],
+      'with no slices to be had': [{ ...W, raw: { 'slices r4': { exit: 1, out: '{"error": "a bad object"}' } } }, /review round 4 could not slice the diff/],
+    }
+    for (const [what, [o, why, then = {}]] of Object.entries(ways)) {
+      const first = await run(o)
+      check(`a review that gives up ${what} has read the panel for the open question`, first.r.outcome === 'escalated' && has(first.r, why) && has(first.r, /waits on your answer/) && first.calls.includes('answers r1') && !first.calls.includes('gate'))
+      for (const how of ['any', 'prefix']) {
+        ;({ r, trace } = await run({ ...o, answerSeq: [[1]], ...then, body: again(1), replay: { seen: first.seen, how, state: first.state }, mergedBefore: first.r.merged }))
+        check(`  so a resume after the answer brings it to a fixer, and goes on to the merge (${how})`, r.outcome === 'merged' && trace.some((t) => t.startsWith('fix r') && /"answer":"the owner's/.test(t)))
+      }
+    }
+    ;({ r } = await run({ ...W, deaths: { 'spec r4': 2, 'spec r5': 2 }, answerSeq: [[1]] }))
+    check("a finding whose answer came in, but no fixer had yet, is still open in the verdict", r.outcome === 'escalated' && has(r, /review round 5 lost a reviewer twice/) && !has(r, /waits on your answer/) && r.open_findings.some((f) => f.finding === 'the rule breaks the spec'))
+    ;({ r, calls } = await run({ ...W, undecides: ['0 r1'], repeats: {}, refuteIds: { includes: (id) => id !== '0 r1' }, refuted: true, found: { 1: full }, deaths: { 'spec again r2': 2 }, answerSeq: [[1]] }))
+    check('a whole-branch read that lost a reviewer is made whole again after an answer, not dropped', r.outcome === 'merged' && calls.includes('spec again r3') && calls.includes('standards again r3'))
+    ;({ r, prompts } = await run({ ...W, found: { ...W.found, 4: [], 5: W.found[4] }, repeats: { '0 r5': '1 r3' }, deaths: { 'spec r4': 2 }, answerSeq: [[1]] }))
+    check('one raised again once its answer is in, before a fixer had it, is set aside with it still', r.outcome === 'merged' && r.measured.failures['review f1'] === 3 && JSON.stringify(given(prompts, 'fix r5').map((f) => [f.id, !!f.answer])) === '[["1 r3",true],["0 r5",true]]')
+
+    // What the result tells the session: that an answer finishes the round only where nothing else stopped it.
+    const finishes = /once it is answered you can finish this round from where it stopped \(batch-runbook 'Stopping and resuming'\)/
+    const only = /an answer alone may not finish this round: it also stopped for another reason \(its reasons\)\. Once it is answered, a resume still brings the answer to a fixer and goes on from there \(batch-runbook 'Stopping and resuming'\)/
+    const gateFails = { ...W, gateAlways: { failed: ['a'] } }
+    const others = {
+      'the review limit': [Limit, /f1 still failed after 3 rounds/],
+      'a lens that died': [{ ...W, deaths: { 'spec r4': 2 } }, /lost a reviewer twice/],
+      'the gate': [gateFails, /^gate: a still failed after 3 rounds/],
+      'a gate step that died': [{ ...W, deaths: { gate: 9 } }, /^the gate step died/],
+      'a merge of main': [{ ...W, mainSeq: ['blocked', 'blocked'] }, /main could not be merged in: too tangled/],
+      'a question raised after CI failed, and the gate after that': [{ ...W, found: { 2: [f1(9, 'the rule breaks the spec')] }, undecides: ['0 r2'], ciSeq: ['fail'], gateSeq: [{}, { failed: ['a'] }, { failed: ['a'] }, { failed: ['a'] }, { failed: ['a'] }] }, /^gate: a still failed after 3 rounds/],
+    }
+    ;({ r } = await run(W))
+    check('a round only its question stopped can be finished by an answer, and says so', finishes.test(r.next) && !only.test(r.next))
+    for (const [what, [o, why]] of Object.entries(others)) {
+      const first = await run(o)
+      check(`stopped by ${what} with a question open, it says an answer alone may not be enough`, has(first.r, why) && has(first.r, /waits on your answer/) && only.test(first.r.next) && !finishes.test(first.r.next))
+      for (const how of ['any', 'prefix']) {
+        const { trace } = await run({ ...o, deaths: {}, answerSeq: [[1]], body: again(1), replay: { seen: first.seen, how, state: first.state }, mergedBefore: first.r.merged })
+        check(`  and that a resume brings the answer to a fixer is true (${how})`, trace.some((t) => t.startsWith('fix r') && /"answer":"the owner's/.test(t)))
+      }
+    }
+    ;({ r } = await run({ ...W, deaths: { 'ask #1 r3': 2 } }))
+    check("  a question the panel didn't get while the round ran is no question a resume reads the answer to, and it says so", r.unasked.length === 1 && /an answer alone won't finish this round: the question didn't reach the panel while it ran\. /.test(r.next) && !/a fixer/.test(r.next) && !finishes.test(r.next))
+    const resuming = section('Stopping and resuming')
+    check('the runbook says there what an answer does for each', /When only the question stopped it/.test(resuming) && /When something else stopped it too[^\n]*brings the answer to a fixer[^\n]*one more round of fixing/.test(resuming) && /didn't reach the panel[^\n]*won't finish the round/.test(resuming))
+    check("  and tells the fixer that findings under one id of the owner's answers are one problem, each answered for", /`answer` names the same id[^\n]*each by its own `id`/.test(section('Fix')))
   }
   // One fixer per round, whatever issues its findings are for; its disputes go to one refuter.
   {

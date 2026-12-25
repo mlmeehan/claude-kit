@@ -154,6 +154,8 @@ const SLICES = S({ head: STR, slices: ARR(S({ id: STR, paths: ARR(STR), issues: 
 const FINDINGS = S({ findings: ARR(S({ file: STR, line: INT, issue: INT, finding: STR, why: STR })) })
 // A refuter's answer: one verdict per finding it was given, by id. A finding it gives none for is not refuted.
 const VERDICTS = S({ verdicts: ARR(S({ id: STR, refuted: BOOL, why: STR })) })
+// The same while a finding waits on the owner: repeats, only on a finding that is one of those again, has its id.
+const VERDICTS_WAITING = S({ verdicts: ARR(S({ id: STR, refuted: BOOL, why: STR, repeats: STR }, ['id', 'refuted', 'why'])) })
 const JEVF = S({ answers: { type: 'object' }, route: S({ keep: { type: 'string', enum: ['yes', 'no', 'unsettled'] }, kind: STR }) })
 // undecided: findings whose fix turns on a decision the fixer may not make (Fix), each with the decision; issue is the
 // finding's, which the round's record reads.
@@ -447,7 +449,8 @@ log(pn ? `panel: ${pn.out.trim()}` : "the panel didn't start: run batch-panel up
 // The findings in it are capped (FINDINGS_SENT each, their file and text cut), since the relay retypes the payload; a round
 // step that dies twice with them is sent once more without them, their count kept.
 const unasked = [], failing = []
-// onOwner: the review's confirmed findings whose fix waits on the owner's answer, each with its question, q (decideOpen).
+// onOwner: the review's confirmed findings whose fix waits on the owner's answer, each with its question, q (decideOpen),
+// and again, the findings of later passes that are the same one in other words (reviewOnce).
 const onOwner = []
 // A reason kept to 300 characters ends where a sentence or clause does, else at a word, and says it goes on (…).
 const SHORT = 300
@@ -494,7 +497,13 @@ const finish = async ({ report = null, ...result }) => {
   const unsaid = report && base.pr && !commented ? `The verdict didn't reach PR #${base.pr} as a comment (${rec ? rec.why || rec.comment : died('round')}): tell the owner its outcome and reasons yourself. ` : ''
   // batch-next takes them word for word from this run's own file: sending them again here would be the same retyping.
   const ask = unasked.length ? ` --unasked ${A.batch}` : ''
-  const later = onOwner.length ? `Tell the owner that ${waitsWhy()}, and that once it is answered you can finish this round from where it stopped (batch-runbook 'Stopping and resuming'). ` : ''
+  // An answer finishes the round only where its question alone stopped it. Stopped for more (a limit, a dead step), a
+  // resume still brings the answer to a fixer, since every stop with a question open came after a read of the panel
+  // (reviewClean, green), and may stop there again. A question the panel didn't get has no read to answer it.
+  const unread = onOwner.filter((f) => !f.asked).length, more = measured.held.includes('problem')
+  const but = [more ? 'it also stopped for another reason (its reasons)' : '', unread ? `${unread < onOwner.length ? 'not every question reached' : `the question${unread === 1 ? '' : 's'} didn't reach`} the panel while it ran` : ''].filter(Boolean).join(', and ')
+  const later = !onOwner.length ? '' : `Tell the owner that ${waitsWhy()}, ${!but ? "and that once it is answered you can finish this round from where it stopped (batch-runbook 'Stopping and resuming')"
+    : `but that an answer alone ${unread ? "won't" : 'may not'} finish this round: ${but}${unread < onOwner.length ? ". Once it is answered, a resume still brings the answer to a fixer and goes on from there (batch-runbook 'Stopping and resuming')" : ''}`}. `
   const then = result.outcome === 'failed' ? `${ask ? `Run batch-next${ask} (it puts the questions that didn't reach the panel there). ` : ''}Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
     : `Now run batch-next${ask} --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
   return { ...result, ...(noted.length ? { builder_notes: noted } : {}), ...(ignoredBranches.length ? { ignored_branches: ignoredBranches } : {}), measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${noted.length ? 'Tell the owner what the builders noted (builder_notes). ' : ''}${ignoredBranches.length ? 'Tell the owner of the old empty branches on origin that no longer keep an issue out, which they may delete (ignored_branches). ' : ''}${later}${then}` }
@@ -861,10 +870,14 @@ const sharedBy = (x) => {
 
 // verifyAll: the round's findings, each tagged with its id, checked together. One refuter reads them all; a second, also
 // one agent, reads again only those the first refuted; Jev routes each. Refuting is one job, so one agent does it for the
-// whole round, never one per finding.
+// whole round, never one per finding. While findings wait on the owner (setAside), each refuter is told of them, and says
+// which of the round's is one of those again: a lens words one afresh each time, so only an agent that read both can tell,
+// and the script takes its word only for the id of a finding that does wait.
+const setAside = () => [...onOwner, ...answered]
 const refuteAll = (fs, label, sha, extra) => step(`${ctx()}
-Section: Refute. Try to refute each of these findings on ${setup.branch} at ${sha}${extra}; one verdict per finding, by its id; default to refuted=true when unsure. ${readAt(sha)}
-Findings: ${JSON.stringify(fs.map(({ id, file, line, issue, finding, why }) => ({ id, file, line, issue, finding, why })))}`, { agentType: 'batch-reader', label, phase: 'Review', schema: VERDICTS, effort: 'medium' })
+Section: Refute. Try to refute each of these findings on ${setup.branch} at ${sha}${extra}; one verdict per finding, by its id; default to refuted=true when unsure. ${readAt(sha)}${setAside().length ? `
+Set aside for the owner's answer, from earlier rounds: ${JSON.stringify(setAside().map(({ id, file, line, issue, finding, why, q }) => ({ id, file, line, issue, finding, why, ...(q ? { question: q.question } : {}) })))}. Where one of the findings below is one of these again, in whatever words, give the id it has here as repeats (Refute, A finding that already waits); when unsure, leave repeats out.` : ''}
+Findings: ${JSON.stringify(fs.map(({ id, file, line, issue, finding, why }) => ({ id, file, line, issue, finding, why })))}`, { agentType: 'batch-reader', label, phase: 'Review', schema: setAside().length ? VERDICTS_WAITING : VERDICTS, effort: 'medium' })
 // refutedIds: the ids an answer refuted, of those asked; a dead refuter refutes nothing.
 const refutedIds = (v, fs) => new Set(v ? v.verdicts.filter((x) => x.refuted && fs.some((f) => f.id === x.id)).map((x) => x.id) : [])
 const verifyAll = async (fs, rtag, sha) => {
@@ -877,13 +890,16 @@ const verifyAll = async (fs, rtag, sha) => {
   // A finding stands when either refuter fails to refute it; the second runs only over what the first refuted.
   const once = refutedIds(v1, fs)
   const asked = fs.filter((f) => once.has(f.id))
-  const twice2 = asked.length ? refutedIds(await refuteAll(asked, `refute2 ${rtag}`, sha, '; read the code at each line yourself'), asked) : new Set()
+  const v2 = asked.length ? await refuteAll(asked, `refute2 ${rtag}`, sha, '; read the code at each line yourself') : null
+  const twice2 = refutedIds(v2, asked)
+  // The last refuter to judge a finding says whether it is a waiting one again: a first that refuted it was overruled.
+  const repeats = (f) => { const v = [v2, v1].map((x) => x && x.verdicts.find((y) => y.id === f.id)).find(Boolean); return v ? setAside().find((w) => w.id === v.repeats) : undefined }
   return fs.map((f, i) => {
     const real = !twice2.has(f.id)
     const j = js[i]
     const keep = j ? j.keep : 'unsettled'
     if (real && keep === 'no') jevDropped.push(f)
-    return { ...f, confirmed: real && keep !== 'no', jev: j }
+    return { ...f, confirmed: real && keep !== 'no', jev: j, repeats: repeats(f) }
   })
 }
 
@@ -893,11 +909,15 @@ const verifyAll = async (fs, rtag, sha) => {
 const seenOf = measured.failures
 const giveUp = (kind, ids) => {
   const over = [...new Set(ids.length ? ids : ['it'])].filter((x) => (seenOf[`${kind} ${x}`] = (seenOf[`${kind} ${x}`] || 0) + 1) > FIX_ROUNDS)
-  return over.length ? `${kind}: ${over.join(', ')} still failed after ${FIX_ROUNDS} rounds of fixing` : ''
+  // Each has had one round fewer than the times it came back: FIX_ROUNDS, or more where an answer got it one past the limit (reviewClean).
+  const had = (x) => seenOf[`${kind} ${x}`] - 1
+  return over.length ? `${kind}: ${[...new Set(over.map(had))].map((n) => `${over.filter((x) => had(x) === n).join(', ')} still failed after ${n} rounds of fixing`).join('; ')}` : ''
 }
 const totals = { rounds: 0, found: 0, confirmed: 0 }
 const disputed = [] // findings a fixer disputed and a refuter then refuted
 const answered = [] // findings the owner has answered since: the next fix gets them
+// takeAnswered: those, and with each the ones set aside as it again, which its answer decides too.
+const takeAnswered = () => answered.splice(0).flatMap(({ again = [], ...f }) => [f, ...again.map((x) => ({ ...x, answer: f.answer, fresh: true }))])
 let reviewedHead = null // the tip the last review read
 let round = 0
 let stillOpen = [] // the findings open when the review gave up
@@ -944,6 +964,7 @@ const reviewOnce = async () => {
   // A lens at its limit last round: the branch against the base, read again in full, which covers what came since.
   const reads = redo ? [{ paths: null, issues: merged, tag: ' again', since: null }]
     : scope.slices.length ? [join(scope.slices, { tag: '', since })] : []
+  const whole = redo
   redo = false
   let dead = false
   const found = await pipeline(
@@ -961,14 +982,20 @@ Paths builds may share (BATCH_SHARED_OK) that two or more of these issues had, m
     },
     (fs, x) => verifyAll(fs.map((f, i) => ({ ...f, id: `${x.tag ? 'again.' : ''}${i} r${round}` })), `${x.tag ? 'again ' : ''}r${round}`, at),
   )
-  if (dead || found.some((x) => !x)) return { why: `review round ${round} lost a reviewer twice, so part of the branch is unreviewed` }
+  // What it didn't read, the next round still has to (one runs when an answer came in): the change since the same head.
+  if (dead || found.some((x) => !x)) { redo = whole; return { why: `review round ${round} lost a reviewer twice, so part of the branch is unreviewed` } }
   const all = found.flat().filter(Boolean)
   const confirmed = all.filter((f) => f.confirmed)
   totals.rounds = round
   totals.found += all.length
   totals.confirmed += confirmed.length
   log(`review round ${round}: ${all.length} findings, ${confirmed.length} confirmed`)
-  return { confirmed, head: at }
+  // One that waits already is set aside with it: confirmed, so counted as found, but no fixer has had the answer yet.
+  for (const { repeats, ...f } of confirmed.filter((x) => x.repeats)) {
+    repeats.again = [...(repeats.again || []), f]
+    log(`review round ${round}: ${f.id} is ${repeats.id} again, which waits on the owner: set aside with it`)
+  }
+  return { confirmed: confirmed.filter((f) => !f.repeats), head: at }
 }
 
 // decideOpen: the decisions a fixer may not make, each { f: its finding, u: the fixer's word }: one Decider for each
@@ -1017,13 +1044,21 @@ const waitsWhy = () => `the review's question${onOwner.length === 1 ? '' : 's'} 
 // reviewClean: review and fix until a round leaves nothing open but what waits on the owner, moving reviewedHead to each
 // tip a round read. Returns { ok }, or { ok: false, why } when it can't get there.
 // What it leaves open then is in stillOpen, for the owner.
+// Wherever it would give up with a question open, it reads the panel first: on a resume all before that read replays, so
+// without it an answer given since would never be seen. An answer then carries it on, past the limit too, for one round of
+// fixing: the counts stay as they are, so a file that comes back once more stops it. Each such round uses up an answer the
+// owner gave, so no agent can keep it going.
 const reviewClean = async () => {
   stillOpen = []
   let open = []
   let claimed = [] // what the last fixer called fixed, but for a finding with an answer, which may need no change
   for (;;) {
     const r = await reviewOnce()
-    if (!r.confirmed) { stillOpen = [...open, ...claimed]; return { ok: false, why: r.why } }
+    if (!r.confirmed) {
+      if (await answersIn(false)) continue
+      stillOpen = [...open, ...claimed, ...takeAnswered()]
+      return { ok: false, why: r.why }
+    }
     // Called fixed, yet the tip is the one the fixer was given: nothing was pushed, so those findings are still open.
     if (claimed.length && same(r.head, reviewedHead)) {
       log(`review round ${round}: ${claimed.length} called fixed with nothing pushed, so back to the next fixer: ${claimed.map((f) => f.id).join(', ')}`)
@@ -1031,17 +1066,20 @@ const reviewClean = async () => {
     }
     claimed = []
     reviewedHead = r.head
-    open = [...open, ...answered.splice(0), ...r.confirmed]
+    open = [...open, ...takeAnswered(), ...r.confirmed]
     if (!open.length) {
       if (!redo) return { ok: true, why: '' }
       const stop = giveUp('review', ['the findings limit'])
-      if (stop) return { ok: false, why: stop }
+      if (stop && !await answersIn(false)) return { ok: false, why: stop }
       continue
     }
     // A finding back with its decision (fresh) is no failed fix: its file isn't counted for it.
     const counted = open.filter((f) => !f.fresh).map((f) => f.file)
     const stop = counted.length ? giveUp('review', counted) : ''
-    if (stop) { stillOpen = open; return { ok: false, why: stop } }
+    if (stop) {
+      if (!await answersIn(false)) { stillOpen = open; return { ok: false, why: stop } }
+      open.push(...takeAnswered())
+    }
     // One fixer for the round: every open finding, each with its issue, one commit per issue, one push. They share one
     // worktree, so fixers per issue could only run in turn, each loading the project again.
     const left = [], back = [] // what the next round fixes: what this one didn't, and what came back with a decision
