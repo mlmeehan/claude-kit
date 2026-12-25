@@ -466,6 +466,9 @@ const note = (n, xs) => {
   for (const x of said.slice(0, NOTES_KEPT)) { noted.push({ number: n, note: x }); log(`#${n}'s builder noted: ${x}`) }
   if (said.length > NOTES_KEPT) log(`#${n}'s builder had ${said.length - NOTES_KEPT} more notes, left out`)
 }
+// ignoredBranches: the empty branches too old to keep an issue out (batch-scope's `ignored`), for the owner to delete:
+// { number, branch }. Nothing here deletes one.
+const ignoredBranches = []
 const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
@@ -493,7 +496,7 @@ const finish = async ({ report = null, ...result }) => {
   const later = onOwner.length ? `Tell the owner that ${waitsWhy()}, and that once it is answered you can finish this round from where it stopped (batch-runbook 'Stopping and resuming'). ` : ''
   const then = result.outcome === 'failed' ? `${ask ? `Run batch-next${ask} (it puts the questions that didn't reach the panel there). ` : ''}Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
     : `Now run batch-next${ask} --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
-  return { ...result, ...(noted.length ? { builder_notes: noted } : {}), measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${noted.length ? 'Tell the owner what the builders noted (builder_notes). ' : ''}${later}${then}` }
+  return { ...result, ...(noted.length ? { builder_notes: noted } : {}), ...(ignoredBranches.length ? { ignored_branches: ignoredBranches } : {}), measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${noted.length ? 'Tell the owner what the builders noted (builder_notes). ' : ''}${ignoredBranches.length ? 'Tell the owner of the old empty branches on origin that no longer keep an issue out, which they may delete (ignored_branches). ' : ''}${later}${then}` }
 }
 
 // The queue is read as far down as the triage waves reach (batch-scope gives --max + 2).
@@ -503,6 +506,8 @@ const sel = GIVEN
   : await command('select', 'Select', `batch-scope --queue${(A.exclude || []).length ? ` --exclude ${A.exclude.join(' ')}` : ''}${ON} --max ${TRIAGE_WAVES * WAVE - 2}`,
     { json: SCOPE, model: 'sonnet', retry: false })
 if (!sel) return finish({ batch: A.batch, outcome: 'failed', step: GIVEN ? 'scope' : 'select', reasons: [died(GIVEN ? 'scope' : 'select')] })
+ignoredBranches.push(...(Array.isArray(sel.ignored) ? sel.ignored : []).filter((x) => x && Number.isInteger(x.number) && typeof x.branch === 'string').map(({ number, branch }) => ({ number, branch })))
+if (ignoredBranches.length) log(`empty branches on origin, too old to keep their issues out: ${ignoredBranches.map((x) => x.branch).join(', ')}`)
 if (!sel.order.length) return finish({ batch: A.batch, outcome: 'nothing', queue_empty: sel.queue_empty, skipped: sel.skipped, parents: sel.parents })
 log(`${sel.order.length} in build order; ${sel.skipped.length} skipped${GIVEN && ` (scope of ${NAMED ? A.issues.map((n) => '#' + n).join(' ') : `milestone ${A.milestone}`})`}`)
 const blockersOf = Object.fromEntries(sel.order.map((c) => [c.number, c.blocked_by || []]))

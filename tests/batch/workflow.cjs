@@ -277,7 +277,7 @@ function fakes(o) {
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
     if (l === 'scope' || l === 'select') {
-      const v = { order: (o.order || [1, 2, 3, 4]).map((k) => ({ number: k, title: (o.titles || {})[k] || 't' + k, blocked_by: blocked[k] || [] })), parents: [], skipped: [], queue_empty: !!o.queueEmpty }
+      const v = { order: (o.order || [1, 2, 3, 4]).map((k) => ({ number: k, title: (o.titles || {})[k] || 't' + k, blocked_by: blocked[k] || [] })), parents: [], skipped: [], queue_empty: !!o.queueEmpty, ...(o.ignored ? { ignored: o.ignored } : {}) }
       return J(v)
     }
     if (l.startsWith('triage')) {
@@ -577,6 +577,21 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
     ;({ r } = await run({}))
     check('with none, the result says nothing of them', !('builder_notes' in r) && !/builder_notes/.test(r.next))
     check('the runbook tells the builder what a note is for, and the owner\'s session what to do with it', /`open_notes`/.test(section('Build')) && /contradicts the code/.test(section('Build')) && /`builder_notes`/.test(section('Rounds')))
+  }
+  // A branch batch-scope ignored, empty and long unused, is named in the result for the owner to delete.
+  {
+    const old = [{ number: 2, branch: '2-old' }, { number: 7, branch: '7-older' }]
+    let { r, logs, calls, prompts } = await run({ ignored: old })
+    check('the old empty branches batch-scope ignored are in the result and the log, by name', r.outcome === 'merged' && JSON.stringify(r.ignored_branches) === JSON.stringify(old) && logs.some((x) => /2-old/.test(x) && /7-older/.test(x)))
+    check('  next says to tell the owner, whose they are to delete', /Tell the owner of the old empty branches on origin that no longer keep an issue out, which they may delete \(ignored_branches\)/.test(r.next))
+    check('  no step is given one, and the PR is not told', !Object.values(prompts).some((p) => /2-old|7-older/.test(p)) && !b64(prompts.round).includes('2-old') && !calls.some((c) => /old/.test(c)))
+    ;({ r } = await run({ ignored: old, order: [] }))
+    check('  a round with nothing to build names them too', r.outcome === 'nothing' && r.ignored_branches.length === 2)
+    ;({ r } = await run({ ignored: [{ number: '2', branch: '2-old' }, { number: 7 }, null] }))
+    check('  one that is not a number and a name is left out', r.outcome === 'merged' && !('ignored_branches' in r))
+    ;({ r } = await run({}))
+    check('with none, the result says nothing of them', !('ignored_branches' in r) && !/ignored_branches/.test(r.next))
+    check('the runbook says what counts as taken, and what to do with them', /`BATCH_EMPTY_BRANCH_H`/.test(section('Scope')) && /`ignored_branches`/.test(section('Rounds')))
   }
   // A command that fails says why: its exit and its error reach the reasons and the log, not only "died".
   {

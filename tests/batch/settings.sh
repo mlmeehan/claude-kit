@@ -106,6 +106,17 @@ for good in 'BATCH_GATE_WAIT_S=540' 'BATCH_GATE_WAIT_S=1\nBATCH_GATE_POLL_S=1' '
     check "--check passes $good" test "$rc" = 0
     check "  and common.py's gate_problems too" test "$(pyproblems)" = 0
 done
+# How long an empty branch still takes its issue (batch-scope): whole hours, 1 to 9999.
+for bad in 0 1.5 24h -1 10000 024; do
+    printf 'BATCH_GATE=make check\nBATCH_EMPTY_BRANCH_H=%s\n' "$bad" >"$file"
+    settings --check
+    check "--check refuses BATCH_EMPTY_BRANCH_H=$bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q 'BATCH_EMPTY_BRANCH_H ($bad)' '$tmp/out'"
+done
+for good in 1 24 9999 ''; do
+    printf 'BATCH_GATE=make check\nBATCH_EMPTY_BRANCH_H=%s\n' "$good" >"$file"
+    settings --check
+    check "--check passes BATCH_EMPTY_BRANCH_H=$good" test "$rc" = 0
+done
 got=$(value - 'BATCH_GATE=x\n' BATCH_GATE_WAIT_S none)
 check "the gate's wait defaults to 480 in common.sh" test "${got%%|*}" = 480
 printf 'BATCH_GATE=make check\nBATCH_LAND=GH\n' >"$file"

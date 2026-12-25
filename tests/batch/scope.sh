@@ -29,6 +29,7 @@ cat >"$tmp/graph.json" <<'EOF'
  "2100": {"ms": 6, "children": [2101]}, "2101": {"ms": 4}, "2110": {"ms": 6, "blockers": [2100]},
  "2200": {"ms": 7}, "2201": {"ms": 7, "state": "closed"}, "2300": {"ms": 9, "state": "closed"},
  "60": {"children": [104]}, "61": {"blockers": [60]}, "62": {"labels": ["needs-info"]}, "63": {"labels": ["ready-for-human"]},
+ "3001": {}, "3002": {}, "3003": {}, "3004": {}, "3005": {}, "3006": {}, "3007": {}, "3008": {}, "3009": {}, "3010": {}, "3011": {},
  "67": {"labels": ["Held", "ready-for-human"]}, "68": {"blockers": [67]}, "69": {"labels": ["on ice", "needs-triage"]}}
 EOF
 perl -pi -e "s/CHILDREN/[$(seq 1001 1045 | paste -sd, -)]/" "$tmp/graph.json"
@@ -52,6 +53,12 @@ if a.startswith("pr list --state open --label batch-landing"):
     print(os.environ.get("LANDING", "[]")); sys.exit()
 if a.startswith("pr list"):
     print(open(os.environ["FIX"] + "/prs.json").read()); sys.exit()
+# A branch's activity, newest first: $FIX/activity.json, ref -> its entries.
+if sys.argv[1:5] == ["api", "-X", "GET", "repos/{owner}/{repo}/activity"]:
+    open(os.environ["FIX"] + "/activity-calls", "a").write(a + "\n")
+    if os.environ.get("ACTIVITY_FAIL"): sys.exit("gh: HTTP 403")
+    arg = dict(x.split("=", 1) for x in sys.argv[5:] if "=" in x)
+    print(json.dumps(json.load(open(os.environ["FIX"] + "/activity.json")).get(arg["ref"], [])[:int(arg["per_page"])])); sys.exit()
 if a.startswith("issue list"):
     open(os.environ["FIX"] + "/listed", "w").write(a)
     print(open(os.environ["FIX"] + "/queue.json").read()); sys.exit()
@@ -230,6 +237,67 @@ check "--on: an unreadable branch exits 1" test $? = 1
 
 rscope --milestone 3 --on origin/51-batch-x
 check "--on: a milestone's round takes only what needs the branch" is "$(orders)" "[]"
+
+# A branch with no commit of its own takes its issue only while an open PR comes from it, or while it is recent: by
+# GitHub's word on the last push to it, never by its tip's age, since main here hasn't moved for a week. The tip each
+# is at is on main; main has moved on since.
+old=$(g rev-parse origin/main) now=$(date +%s)
+g checkout -q --detach "$old"
+g commit -q --allow-empty -m "main, a week ago" --date "$((now - 604800)) +0000"
+week=$(g rev-parse HEAD)
+g push -q origin HEAD:refs/heads/main "$old:refs/heads/3001-old" "$week:refs/heads/3002-claimed" "$old:refs/heads/3004-pr" \
+    "$old:refs/heads/3005-unlisted" "$old:refs/heads/3006-moved" "$old:refs/heads/3007-a" "$old:refs/heads/3008-batch-2026-01-02-4" \
+    "$old:refs/heads/3010-a&b" "$old:refs/heads/3011-odd"
+g fetch -q origin
+g commit -q --allow-empty -m "work of its own"
+g push -q origin HEAD:refs/heads/3003-work HEAD:refs/heads/3007-b
+git clone -q "$tmp/origin.git" "$tmp/away" 2>/dev/null
+git -C "$tmp/away" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --allow-empty -m "never fetched"
+git -C "$tmp/away" push -q origin HEAD:refs/heads/3009-elsewhere
+cat >"$tmp/activity.py" <<PY
+import json, time
+at = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime($now - h * 3600))
+one = lambda name, tip, h, **k: {f"refs/heads/{name}": [dict({"ref": f"refs/heads/{name}", "before": "0" * 40, "after": tip, "timestamp": at(h), "activity_type": "branch_creation"}, **k)]}
+old, week = "$old", "$week"
+d = {**one("3001-old", old, 25), **one("3002-claimed", week, 2), **one("3003-work", old, 99), **one("3004-pr", old, 99), **one("3006-moved", week, 99),
+     **one("3007-a", old, 99), **one("3008-batch-2026-01-02-4", old, 99), **one("3009-elsewhere", old, 99), **one("3010-a&b", old, 99), **one("3011-odd", old, 99, timestamp="a while ago")}
+# Pushed to again since: the newest entry counts, not the branch's creation.
+d["refs/heads/3002-claimed"] += one("3002-claimed", old, 99)["refs/heads/3002-claimed"]
+json.dump(d, open("$tmp/activity.json", "w"))
+PY
+python3 "$tmp/activity.py"
+echo '[{"number": 42, "headRefName": "x", "closingIssuesReferences": [{"number": 800}]}, {"number": 43, "headRefName": "3004-pr", "closingIssuesReferences": []}]' >"$tmp/prs.json"
+ignored() { echo "[(x['number'], x['branch']) for x in d.get('ignored', [])]"; }
+taken="('branch', False, \"a branch of #%s's is on origin\")"
+# shellcheck disable=SC2059 # the format is the constant above
+took() { is "$(why "$1")" "$(printf "$taken" "$1")"; }
+rm -f "$tmp/activity-calls"
+rscope --named 3001 3002 3003 3004
+check "an issue whose only branch is empty and old is in the order" is "$(orders)" "[3001]"
+check "  and the branch is named as ignored, no other" is "$(ignored)" "[(3001, '3001-old')]"
+check "  one empty but pushed two hours ago, at a commit a week old, is taken" took 3002
+check "  one with a commit of its own is taken, whatever its age" took 3003
+check "  one empty and old that an open PR comes from is taken" took 3004
+check "  GitHub is asked only about the empty ones no PR comes from, a call each" bash -c "[[ \$(sort '$tmp/activity-calls') == \$'api -X GET repos/{owner}/{repo}/activity -f ref=refs/heads/3001-old -f per_page=1\napi -X GET repos/{owner}/{repo}/activity -f ref=refs/heads/3002-claimed -f per_page=1' ]]"
+check "  it is still on origin" git -C "$tmp/origin.git" show-ref -q --verify refs/heads/3001-old
+ACTIVITY_FAIL=1 rscope --named 3001
+check "with GitHub's activity unread, the branch counts as taken, exit 0" bash -c "[[ $? == 0 ]] && grep -q 'branch of #3001' '$tmp/out'"
+check "  and none is named as ignored" is "'ignored' in d" "False"
+rscope --named 3005 3006 3009 3011
+check "so does one GitHub lists nothing for" took 3005
+check "  one whose last push left it at another commit" took 3006
+check "  one at a commit this checkout hasn't got" took 3009
+check "  and one whose time can't be read" took 3011
+check "  none of them ignored" is "$(ignored)" "[]"
+rscope --named 3007 3008 3010
+check "an issue with an empty branch and one that holds work is taken, and neither is named" took 3007
+check "  a batch's empty branch with no PR is ignored alike, and a name that needs encoding is asked for whole" is "($(orders), $(ignored))" "([3008, 3010], [(3008, '3008-batch-2026-01-02-4'), (3010, '3010-a&b')])"
+BATCH_EMPTY_BRANCH_H=26 rscope --named 3001 3002
+check "BATCH_EMPTY_BRANCH_H is the limit, in hours: 26 keeps one 25 hours old" is "$(orders)" "[]"
+BATCH_EMPTY_BRANCH_H=1 rscope --named 3001 3002
+check "  1 ignores one 2 hours old too" is "$(orders)" "[3001, 3002]"
+BATCH_EMPTY_BRANCH_H=soon rscope --named 3001 3002
+check "  one that is no number is the default, 24" is "$(orders)" "[3001]"
 
 rm "$tmp/calls"
 scope --named 70 --max 98

@@ -33,6 +33,12 @@ skipped there (panel.json, batch-panel); one in --exclude; one with an open PR c
 branch on origin (the issue's work branch; but not a batch's branch whose PR doesn't close it); one in a dependency cycle; and one that waits on
 a skipped issue.
 
+A branch on origin takes its issue when it has a commit that origin/main hasn't, or an open PR comes from it, or it was
+pushed to in the last BATCH_EMPTY_BRANCH_H (24) hours: a new claim has no commit yet. An empty branch older than that is
+ignored: `ignored` names it, for the owner to delete, and nothing here does. Its age is that of the last push to it, by
+GitHub's list of the repository's activity, not its tip's: a claim made just now may sit on an old commit. Only an empty
+branch no open PR comes from is asked about, and one that can't be read, by git here or by GitHub, takes its issue.
+
 --on BRANCH: for a round built on an open batch PR's branch. The issues its commits carry ("GH #<n>:" subjects past
 origin/main) count as closed, and only the leaves that wait on one of them, or on such a leaf, are in the order.
 --status adds `done`, the closed sub-issues (and the milestone's own closed issues), and titles to `skipped`, for the
@@ -52,7 +58,7 @@ may be ready, auto-merge on. The workflow holds each (batch-land --hold <pr> --k
 go on after the round chose it: {"number", "ok", "why"}, exit 0, or 3 when it is closed or has a label that skips it.
 
 Otherwise prints one JSON object (with --milestone, plus `milestone`): {"order": [{"number", "title", "blocked_by"}], "parents": [n], "skipped": [{"number", "kind", "final", "why"}],
-"finished": [{"number", "child"}], "queue_empty": bool}. Exits 0, 2 on usage, 1 when GitHub can't be read. Reads GitHub
+"finished": [{"number", "child"}], "queue_empty": bool}, and, only when there is one, `ignored`: [{"number", "branch"}]. Exits 0, 2 on usage, 1 when GitHub can't be read. Reads GitHub
 through batch-gh (BATCH_GH overrides it, for tests) and branches through `git ls-remote origin`. The issues come through
 GraphQL, CHUNK to a call: REST took three calls an issue.
 """
@@ -62,15 +68,17 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, GH, ISSUE_BRANCH, SKIP_KINDS, STATE, issues_logged, skip_label  # noqa: E402
+from common import BATCH_BRANCH, GH, ISSUE_BRANCH, SKIP_KINDS, STATE, issues_logged, setting, skip_label  # noqa: E402
 
 LANDING = "batch-landing"  # batch-land's marker
 ASK_LABELS = ("needs-info", "ready-for-human")
 PANEL = STATE / "panel.json"
 CHUNK = 20
+EMPTY_H = 24  # BATCH_EMPTY_BRANCH_H's default, which stands for a value batch-settings --check refuses
 FIELDS = """fragment f on Issue {
   number title state createdAt milestone { number } labels(first: 100) { nodes { name } }
   subIssues(first: 100) { pageInfo { hasNextPage } nodes { number title state milestone { number } } }
@@ -123,6 +131,28 @@ def carried_by(branch):
         sys.stderr.write(f"scope: git log origin/main..{branch} failed\n")
         sys.exit(1)
     return set(found)
+
+
+def is_empty(tip):
+    """Whether a branch at tip has no commit of its own: origin/main holds it. A tip this checkout hasn't got may be one."""
+    return subprocess.run(["git", "merge-base", "--is-ancestor", tip, "origin/main"], capture_output=True).returncode == 0
+
+
+def is_old(name, tip):
+    """Whether the last push to origin's branch name, the one that left it at tip, is more than BATCH_EMPTY_BRANCH_H hours
+    ago. False, so the branch still counts, when GitHub can't be read, lists nothing, or lists another push last."""
+    hours, ref = setting("BATCH_EMPTY_BRANCH_H"), f"refs/heads/{name}"
+    limit = timedelta(hours=int(hours) if re.fullmatch(r"[1-9][0-9]{0,3}", hours) else EMPTY_H)
+    # Newest first; -f encodes the name.
+    out = subprocess.run([GH, "api", "-X", "GET", "repos/{owner}/{repo}/activity", "-f", f"ref={ref}", "-f", "per_page=1"], capture_output=True, text=True)
+    if out.returncode != 0:
+        return False
+    try:
+        last = json.loads(out.stdout)[0]
+        pushed = datetime.fromisoformat(last["timestamp"].replace("Z", "+00:00"))
+        return last["ref"] == ref and last["after"] == tip and datetime.now(timezone.utc) - pushed > limit
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return False
 
 
 class Graph:
@@ -347,12 +377,13 @@ def main():
 
     # Skips the leaves themselves earn.
     panel = on_panel()
-    open_prs = gh("pr", "list", "--state", "open", "--limit", "500", "--json", "number,closingIssuesReferences")
+    open_prs = gh("pr", "list", "--state", "open", "--limit", "500", "--json", "number,headRefName,closingIssuesReferences")
     closing = {r["number"]: p["number"] for p in open_prs for r in (p.get("closingIssuesReferences") or [])}
+    from_pr = {p.get("headRefName") for p in open_prs}
     branches = subprocess.run(["git", "ls-remote", "--heads", "origin"], capture_output=True, text=True).stdout
-    branched = set()
+    branched, ignored = set(), []
     for line in branches.splitlines():
-        name = line.split("\t")[-1].removeprefix("refs/heads/")
+        tip, name = line.split("\t")[0], line.split("\t")[-1].removeprefix("refs/heads/")
         # An issue's own branch (BATCH_ISSUE_BRANCH) marks it taken. A batch's branch is named for its first issue,
         # which its PR leaves out when that issue got stuck: one with a PR marks nothing.
         m = ISSUE_BRANCH.match(name)
@@ -360,7 +391,10 @@ def main():
         n = int(m.group("n")) if m else int(b.group("lead")) if b else None
         if n in leaves and n not in branched:
             if not (b and gh("pr", "list", "--state", "all", "--head", name, "--limit", "1", "--json", "number")):
-                branched.add(n)
+                if name not in from_pr and is_empty(tip) and is_old(name, tip):
+                    ignored.append({"number": n, "branch": name})
+                else:
+                    branched.add(n)
     for n in leaves:
         hit = skip_label((x["name"] for x in g.issue[n].get("labels", [])), ASK_LABELS if a.ranked else ())
         if n in skipped:
@@ -417,6 +451,9 @@ def main():
     }
     if stone:
         out["milestone"] = stone
+    # One beside a branch that does take its issue kept nothing out, and isn't named.
+    if ignored := [x for x in ignored if x["number"] not in branched]:
+        out["ignored"] = ignored
     if a.status:
         for x in held:
             g.issue.setdefault(x["number"], x)
