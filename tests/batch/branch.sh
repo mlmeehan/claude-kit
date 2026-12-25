@@ -324,6 +324,87 @@ done
 check "usage reads nothing from GitHub" test ! -s "$tmp/gh.log"
 check "and removes nothing" kept "$tmp/wt/$mb" "$mb"
 
+# --- free: the project's BATCH_WT_FREE, run once in the worktree of a round whose PR waits, which stays with all in it
+# but what the command deletes. build/ is ignored here in every worktree.
+echo '/build/' >>"$r/.git/info/exclude"
+frees() { printf 'BATCH_WORKTREES=%s\nBATCH_WT_FREE=%s\n' "$tmp/wt" "$1" >"$S"; }
+built() { mkdir -p "$1/build"; echo o >"$1/build/o"; }
+echo "BATCH_WORKTREES=$tmp/wt" >"$S"
+made 41; other=$mw; built "$other"
+made 40; built "$mw"; built "$r"
+echo note >"$mw/untracked"; echo edit >>"$mw/c40"
+: >"$tmp/gh.log"
+run free "$mb"
+check "with no BATCH_WT_FREE, free runs nothing and says so, exit 0" bash -c "[[ $? == 0 && -e '$mw/build/o' && ! -e '$tmp/state/wt-free' ]]"
+check "  not freed" is "(d['freed'], \"BATCH_WT_FREE isn't set\" in d['why'])" "(False, True)"
+frees "pwd >>$tmp/ran; rm -rf build; cat; echo gone"
+run free "$mb"
+check "free exits 0" test $? = 0
+check "  and says it is freed, one JSON line" bash -c "[[ \$(cat '$tmp/out') == '{\"freed\": true, \"why\": \"\"}' ]]"
+check "  the command ran once, in the branch's own worktree" test "$(cat "$tmp/ran")" = "$mw"
+check "  the build output is gone from there" test ! -e "$mw/build"
+check "  and from no other worktree, the main checkout's included" test -e "$other/build/o" -a -e "$r/build/o"
+check "  the worktree and branch stay, at their head" bash -c "test -d '$mw' && [[ \$(git -C '$r' rev-parse 'refs/heads/$mb') == $mh ]]"
+check "  with the uncommitted change and the untracked file" bash -c "grep -q edit '$mw/c40' && grep -q note '$mw/untracked'"
+check "  its output is logged" grep -qx gone "$tmp/state/wt-free/$mb.log"
+check "  and GitHub isn't asked" test ! -s "$tmp/gh.log"
+frees 'echo boom; exit 4'
+HOME=$tmp run free "$mb"
+check "a command that fails exits 0 all the same" test $? = 0
+check "  not freed, with its exit and its log, the home folder as ~ and none of its output" is "(d['freed'], d['why'])" "(False, 'BATCH_WT_FREE failed (exit 4): its log is ~/state/wt-free/$mb.log')"
+check "  which holds its output" grep -qx boom "$tmp/state/wt-free/$mb.log"
+frees 'rm untracked'
+run free "$mb"
+check "one that deletes a file git doesn't ignore is a failure" is "(d['freed'], \"git doesn't ignore\" in d['why'])" "(False, True)"
+frees "sleep 300 & echo \$! >$tmp/slow; wait"
+(cd "$r" && python3 -I -B -c '
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("batch_branch", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("batch_branch", loader))
+loader.exec_module(m)
+assert 300 < m.FREE_S <= 560, m.FREE_S
+m.FREE_S = 1
+sys.argv[1:] = ["free", sys.argv[2]]
+m.main()' "$root/batch-branch" "$mb") >"$tmp/out" 2>"$tmp/err"
+check "one that outlasts its limit, under the command role's 600 s, is cut off, exit 0" test $? = 0
+check "  not freed, and says so" is "(d['freed'], 'cut off after 1 s' in d['why'])" "(False, True)"
+check "  with what it started" bash -c "[[ -s '$tmp/slow' ]] && ! kill -0 \"\$(cat '$tmp/slow')\" 2>/dev/null"
+: >"$tmp/ran"
+frees "pwd >>$tmp/ran"
+gates=$tmp/state/gate/$mb
+mkdir -p "$gates"
+python3 -c 'import time; time.sleep(300)' tok40 & slow=$!
+printf '{"state": "running", "pid": %s, "run": "tok40"}\n' "$slow" >"$gates/$mh.json"
+run free "$mb"
+check "while the gate still runs in the worktree, it isn't freed" is "(d['freed'], 'the gate' in d['why'])" "(False, True)"
+kill "$slow"; wait "$slow" 2>/dev/null
+check "  and the command didn't run" test ! -s "$tmp/ran"
+run free "$mb"
+check "  a run that died is no reason" is "(d['freed'], d['why'])" "(True, '')"
+: >"$tmp/ran"
+run free "9-batch-$B"
+check "a branch no worktree holds is refused, exit 0" test $? = 0
+check "  saying so" is "(d['freed'], d['why'])" "(False, 'no worktree has 9-batch-$B checked out')"
+made 42 "$tmp/wt2"
+run free "$mb"
+check "a worktree outside the worktrees folder is refused" is "(d['freed'], \"isn't in the worktrees folder\" in d['why'])" "(False, True)"
+made 43; rm "$mw/.git"
+run free "$mb"
+check "a folder that is no worktree of the branch any more is refused" is "d['freed']" "False"
+made 44; g worktree remove "$mw"
+g checkout -q "$mb"
+BATCH_WORKTREES=$tmp run free "$mb"
+check "the main checkout is refused, in the worktrees folder or not" is "(d['freed'], 'main checkout' in d['why'])" "(False, True)"
+g checkout -q main
+check "  none of them ran the command" test ! -s "$tmp/ran"
+for bad in '' main "$mb origin/main" "$mb --force" "$mb --worktrees $tmp/wt"; do
+    # shellcheck disable=SC2086 # the words are the arguments
+    run free $bad
+    check "free $bad is usage" test $? = 2
+done
+check "  and runs nothing" test ! -s "$tmp/ran"
+
 # --- a project's own branch name (BATCH_BRANCH_FORMAT): a '/' in it, the worktree's folder one level all the same
 printf 'BATCH_WORKTREES=%s\nBATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\n' "$tmp/wt" >"$S"
 run setup 8 $B origin/main

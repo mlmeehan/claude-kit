@@ -156,16 +156,21 @@ check command 2 $'batch-panel ask --issue 5 <<\'BATCH_JSON\'\n{"title": "x"}\nBA
 # The scripts that change a branch, a worktree or the issues, by role: the command role runs each; batch-merge the
 # builder too, batch-main the gater too; the reader and the runner none.
 m="batch-merge 2031-02-03-1 12 --into 1-batch-2031-02-03-1 --b64 'eyJ0aXRsZSI6IngifQ==' --sum 13:4ee59b80"
-for c in "batch-branch setup 1 2031-02-03-1 origin/main --worktrees '/w'" 'batch-branch remove 1-batch-2031-02-03-1 origin/main' \
+for c in "batch-branch setup 1 2031-02-03-1 origin/main --worktrees '/w'" 'batch-branch remove 1-batch-2031-02-03-1 origin/main' 'batch-branch free 1-batch-2031-02-03-1' \
     'batch-ledger 2031-02-03-1 --base origin/main --into 1-batch-2031-02-03-1' "batch-split 5 --b64 'eyJwYXJ0cyI6W119' --sum 12:5397532e" "$m" \
     'batch-main --into 1-batch-2031-02-03-1' 'batch-ci 9 --wait' 'batch-pr check 9 --head 1-batch-x --closes 1 2' "batch-pr check 9 --head issue-1/batch-x --title 'Batch 2031-01-01-1: GH #1, #2' --closes 1 2" 'batch-scope --queue --max 10'; do
     check command 0 "$c"
 done
+# What free runs is the project's setting alone: the role can give it no command, by the environment or after it.
+check command 2 "BATCH_WT_FREE='rm -rf /x' batch-branch free 1-batch-2031-02-03-1"
+check command 2 'batch-branch free 1-batch-2031-02-03-1; rm -rf /x'
+check command 2 'batch-branch free 1-batch-2031-02-03-1 && make clean'
 check runner 2 "$m"
 check runner 2 'batch-main --into 1-batch-2031-02-03-1'
 for r in builder gater reader runner; do
     check $r 2 "batch-branch setup 1 2031-02-03-1 origin/main --worktrees '/w'"
     check $r 2 'batch-branch remove 1-batch-2031-02-03-1 origin/main'
+    check $r 2 'batch-branch free 1-batch-2031-02-03-1'
     check $r 2 'cd /w && batch-ledger 2031-02-03-1 --base origin/main --into 1-batch-2031-02-03-1'
     check $r 2 "batch-split 5 --b64 'eyJwYXJ0cyI6W119' --sum 12:5397532e"
     check $r 0 'batch-ci 9 --wait'
