@@ -54,12 +54,13 @@ elif a[:2] == ["issue", "view"]: print(json.dumps({"body": open(fix + "/body").r
 elif a[:2] == ["issue", "edit"]: open(fix + "/body", "w").write(sys.stdin.read())
 elif a[:2] == ["pr", "list"]: print(open(fix + "/prs.json").read())
 elif a[0] == "pr":
-    # What batch-land does to one PR of $FIX/prs.json: its draft, auto-merge and labels. ready_refused refuses the ready.
+    # What batch-land does to one PR of $FIX/prs.json: its draft, auto-merge and labels. ready_refused refuses the ready,
+    # undo_refused the turn back into a draft.
     prs = json.load(open(fix + "/prs.json"))
     p = next(x for x in prs if x["number"] == int(a[2]))
     if a[1] == "view": print(json.dumps({k: p[k] for k in a[a.index("--json") + 1].split(",")}))
     elif a[1] == "ready":
-        if "--undo" not in a and os.path.exists(fix + "/ready_refused"): sys.exit("GraphQL: not allowed")
+        if os.path.exists(fix + ("/undo_refused" if "--undo" in a else "/ready_refused")): sys.exit("GraphQL: not allowed")
         p["isDraft"] = "--undo" in a
     elif a[1] == "merge" and "--disable-auto" in a: p["autoMergeRequest"] = None
     elif a[1] == "edit" and a[3] == "--add-label": p["labels"].append({"name": a[4]})
@@ -461,7 +462,10 @@ console.log(new Function(src + "; return prSays")()(JSON.parse(process.argv[2]))
 ' "$plugin/lib/panel.html" "$1"; }
 check "a passed PR left a draft: the page says to mark it ready" test "$(prs '{"passed": true, "isDraft": true}')" = 'Passed everything, and waits on you: mark it ready on GitHub to merge it.'
 check "  one marked ready already: to merge it" test "$(prs '{"passed": true, "isDraft": false}')" = 'Passed everything, and waits on you: it is ready, so merge it on GitHub.'
-check "  one that didn't pass is said as before" test "$(prs '{"passed": false, "isDraft": true}')/$(prs '{"passed": false, "isDraft": false}')" = "A draft: either still being worked on, or it stopped short. Don’t merge it./Ready: the repository merges it once CI passes."
+check "  one marked ready that a land's label stayed on: the same" test "$(prs '{"passed": true, "landing": true, "auto": true, "isDraft": false}')" = 'Passed everything, and waits on you: it is ready, so merge it on GitHub.'
+draft="A draft: either still being worked on, or it stopped short. Don’t merge it."
+check "a draft that didn't pass: not to merge it" test "$(prs '{"passed": false, "isDraft": true}')" = "$draft"
+check "  one a land's label is on: the same" test "$(prs '{"passed": false, "landing": true, "auto": true, "isDraft": true}')" = "$draft"
 
 # --- what an action costs: the server reads the scope (with --status) when it starts, and not after an answer
 reads() { grep -c -- --status "$tmp/scoped"; }
@@ -677,13 +681,16 @@ check "what needs a passed PR builds on it, the oldest first" says '{"do": "run"
 H4=$(printf '4%.0s' $(seq 40))
 echo '[{"number": 4, "title": "t", "url": "u", "state": "OPEN", "headRefOid": "'"$H4"'", "headRefName": "1-batch-2026-12-06-1", "baseRefName": "main", "isDraft": true, "autoMergeRequest": null, "labels": []}]' >"$tmp/prs.json"
 echo '{"order": [], "skipped": [{"number": 1, "kind": "open-pr", "why": "open PR #4 closes it", "title": "t"}], "finished": []}' >"$tmp/scope.json"
-# card: what the page says of the one PR, as a panel started now, and stopped after, reads it from GitHub.
+# card [LAND]: what the page says of the one PR, as a panel started now, and stopped after, reads it from GitHub, with
+# BATCH_LAND=LAND in the project's settings, or none there.
 card() {
+    echo "${1:+BATCH_LAND=$1}" >"$tmp/project/.claude/batch.env"
     panel up --issues 7
     for _ in $(seq 50); do curl -s "$base/api/state" | grep -q '"github_at": [1-9]' && break; sleep 0.1; done
     prs "$(curl -s "$base/api/state" | jq -c '.prs[0]')"
     kill "$(pid)"
     for _ in $(seq 50); do curl -s "$base/api/version" >/dev/null || break; sleep 0.1; done
+    : >"$tmp/project/.claude/batch.env"
 }
 touch "$tmp/ready_refused"
 BATCH_PASSED_READY=1 "$root/batch-land" --passed 4 >"$tmp/out" 2>&1
@@ -695,7 +702,26 @@ check "  and its card say it passed" test "$(card)" = 'Passed everything, and wa
 check "  the round's hold holds it" test $? = 0
 next --args "$A"
 check "  then no round starts on it" says '{"do": "wait", "why": ["#1: open PR #4 closes it"]}'
-check "  and its card doesn't say it passed" test "$(card)" = "A draft: either still being worked on, or it stopped short. Don’t merge it."
+check "  and its card doesn't say it passed" test "$(card)" = "$draft"
+# A ready PR that doesn't say it passed. One labeled batch-landing is being landed, or was left so: its card says both.
+pr4() { jq -c ".[0] += $1" "$tmp/prs.json" >"$tmp/prs.new" && mv "$tmp/prs.new" "$tmp/prs.json"; }
+pr4 '{isDraft: false, labels: [{name: "batch-landing"}]}'
+landing="Ready: being landed now, or left so by a land that didn’t finish. Read the batch’s verdict on it before you merge it yourself."
+for l in gh ready; do
+    check "a PR being landed, BATCH_LAND=$l: its card says so, and what to read before merging it by hand" test "$(card $l)" = "$landing"
+done
+# One with neither label: --passed marked it ready, its answer was lost, and the hold couldn't turn it back.
+pr4 '{isDraft: false, labels: [{name: "batch-passed"}]}'
+touch "$tmp/undo_refused"
+"$root/batch-land" --hold 4 "$H4" >"$tmp/out" 2>&1
+check "a ready PR the hold can't turn back: the hold fails" test $? = 1
+rm "$tmp/undo_refused"
+unsaid="Ready, but the batch didn’t say it passed. Don’t merge it before you read the batch’s verdict on it."
+check "  and its card warns against merging it, BATCH_LAND=gh" test "$(card gh)" = "$unsaid"
+check "  BATCH_LAND=ready: that the repository may merge it, too, and to turn it back into a draft" test "$(card ready)" = "Ready, but the batch didn’t say it passed, and the repository may merge it by itself. Turn it back into a draft, and don’t merge it before you read the batch’s verdict on it."
+check "  BATCH_LAND=command: as with gh" test "$(card command)" = "$unsaid"
+check "  BATCH_LAND unset: gh, the default" test "$(card)" = "$unsaid"
+check "  BATCH_LAND no land mode, which no round starts with: the same warning" test "$(card Ready)" = "$unsaid"
 rm "$tmp/ready_refused" "$tmp/on.json"
 echo '{"order": [], "skipped": [{"number": 1, "kind": "owner-skipped", "why": "skipped by the owner"}, {"number": 2, "kind": "waits-skipped", "why": "waits on #1 (skipped)"}], "finished": []}' >"$tmp/scope.json"
 next --args "$A"

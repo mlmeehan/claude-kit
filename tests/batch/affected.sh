@@ -2,12 +2,18 @@
 # tests/batch/affected.sh [--list] [FILE...]: run only the tests that cover FILEs (default: what `git diff HEAD` names,
 # plus new files under plugins/ and tests/), instead of all of tests/run.sh. --list prints the choice without running it.
 #   workflows/*.js, agents/*, reference/*, tests/batch/workflow.cjs    node tests/batch/workflow.cjs, which also holds this file to
-#     and tests/batch/affected.sh                                      the scripts it runs
+#     and tests/batch/affected.sh                                      the scripts it and the other batch tests run
 #   plugins/batch/README.md                                            workflow.cjs and capacity.sh, which read it
 #   bin/batch-<x>, hooks/batch-<x>.sh                                  tests/batch/<x>.sh, else every batch test;
 #                                                                      plus workflow.cjs for the scripts it runs, and
-#                                                                      panel.sh for batch-land, which it runs
-#   tests/batch/<x>.sh                                                 that test
+#                                                                      each other test that runs the script itself (one that
+#                                                                      reaches it through another script isn't picked):
+#     bin/batch-land                                                     panel.sh
+#     bin/batch-settings                                                 branch.sh
+#     bin/batch-tally                                                    bucket.sh, defects.sh and escalations.sh
+#     bin/batch-retro                                                    defects.sh
+#     hooks/batch-guard.sh                                               files.sh
+#   tests/batch/<x>.sh                                                 that test, and workflow.cjs, which reads what it runs
 #   tests/batch/round.py                                               tally.sh, which writes its whole round with it
 #   lib/*, hooks/hooks.json, env.sh, run.sh, any other batch file       every batch test (tests/batch/run.sh)
 #   plugins/<p>/.claude-plugin/*, .claude-plugin/*, README.md,
@@ -40,12 +46,18 @@ for f in "$@"; do
     plugins/batch/bin/batch-* | plugins/batch/hooks/batch-*.sh)
       b=${f##*/} t=${f##*/batch-} t=${t%.sh}.sh
       if [[ $t != env.sh && $t != run.sh && -f $here/$t ]]; then add "$t"; else add ALL; fi
-      [[ $b == batch-land ]] && add panel.sh
+      case $b in
+        batch-land) add panel.sh ;;
+        batch-settings) add branch.sh ;;
+        batch-tally) add bucket.sh; add defects.sh; add escalations.sh ;;
+        batch-retro) add defects.sh ;;
+        batch-guard.sh) add files.sh ;;
+      esac
       case $b in batch-land | batch-runbook | batch-jev | batch-panel | batch-guard.sh) add workflow.cjs ;; esac ;;
     plugins/*/.claude-plugin/* | .claude-plugin/* | README.md | tests/manifests.sh) add manifests.sh ;;
     tests/batch/round.py) add tally.sh ;;
     tests/batch/env.sh | tests/batch/run.sh | plugins/batch/*) add ALL ;;
-    tests/batch/*.sh) [[ -f $here/${f##*/} ]] && add "${f##*/}" ;;
+    tests/batch/*.sh) [[ -f $here/${f##*/} ]] && add "${f##*/}"; add workflow.cjs ;;
     plugins/* | tests/hooks.sh | tests/safe-cleanup.sh) add hooks.sh ;;
     .claude/hooks/* | .githooks/* | tests/privacy.sh | tests/tooling.sh | .gitleaks.toml) add tooling.sh ;;
   esac
