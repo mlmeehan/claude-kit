@@ -8,7 +8,7 @@ A Claude Code workflow that works through a set of GitHub issues in rounds. Each
 4. runs the project's gate, opens one draft PR, and fixes CI until it is green;
 5. lands a clean batch, or leaves the PR as a draft and reports why.
 
-Issues the owner answers while the round builds join it. An issue too large for one build is split into sub-issues.
+Issues the owner answers while the round builds join it, and what waits on them can follow. An issue too large for one build is split into sub-issues.
 
 ```
 /plugin install batch@claude-kit

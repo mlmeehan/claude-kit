@@ -877,6 +877,60 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
         check(`a resumed round takes in what joined ${what} again (${how}${lag ? ', its reads slow' : ''})`, first.r.merged.includes(2) && JSON.stringify([...again.r.merged].sort()) === JSON.stringify([...first.r.merged].sort()) && again.r.outcome === 'merged')
       }
     }
+
+    // An issue the second wave left untriaged for a blocker, #7 for #2 and #8 for #7: triaged once its blocker has joined.
+    // The first wave is 1, 2, 3, 5, 6 and 9 with max 4, and only #1 has no question.
+    const chain = { ...boss, order: [1, 2, 3, 5, 6, 9, 7, 8], asks: [2, 3, 5, 6, 9], blocked: { 7: [2], 8: [7] }, files: { 1: ['a'], 3: ['c'] } }
+    const four = { max: 4 }
+    // once: every issue the waves reached is in the result once, built or left.
+    const once = (r, order = chain.order) => JSON.stringify([...r.dropped, ...r.measured.built].map((x) => x.number).sort()) === JSON.stringify([...order].sort())
+    const why = (r, n) => (r.dropped.find((x) => x.number === n) || {}).why
+    ;({ r, ran } = await run(chain, four))
+    check("an issue left untriaged stays so while its blocker doesn't join", !ran.some((x) => /^triage #[78]$/.test(x)) && JSON.stringify(r.merged) === '[1]' && why(r, 7) === 'waits on #2, not in this round' && why(r, 8) === 'waits on #7, not in this round' && once(r))
+    ;({ r, ran } = await run({ ...chain, answeredAt: { 2: 'triage #2' } }, four))
+    check('  once its blocker has joined it is triaged and built, and so is what waits on it', JSON.stringify([...r.merged].sort()) === '[1,2,7,8]' && times(ran, 'triage #7') === 1 && times(ran, 'triage #8') === 1 && once(r))
+    check('  each after what it waits on, all before the review', before(ran, 'merge #2 ended', 'build #7') && before(ran, 'merge #7 ended', 'build #8') && before(ran, 'merge #8 ended', 'slices') && times(ran, 'slices') === 1)
+    // Its triage goes on beside the rest: the round's builds, the panel's reads and what they let in don't wait for it.
+    ;({ r, ran } = await run({ ...chain, answeredAt: { 2: 'triage #2', 3: 'triage #7' }, slow: { 1: 20 }, takes: { 'triage #7': 120 } }, four))
+    check('  its triage holds up no build', before(ran, 'triage #7', 'build #1 ended') && before(ran, 'merge #1 ended', 'triage #7 ended') && before(ran, 'merge #2 ended', 'triage #7 ended'))
+    check('  nor the read of an answer given meanwhile', before(ran, 'build #3 ended', 'triage #7 ended') && JSON.stringify([...r.merged].sort()) === '[1,2,3,7]')
+    check('  and what no longer has room is left for that, untriaged', !ran.includes('triage #8') && (r.dropped.find((x) => x.number === 8) || {}).kind === 'full' && once(r))
+    ;({ r, ran } = await run({ ...chain, answeredAt: { 2: 'build #1' }, slow: { 1: 20 }, takes: { 'triage #7': 60 } }, four))
+    check('  the same when its blocker is answered while the round builds', JSON.stringify([...r.merged].sort()) === '[1,2,7,8]' && before(ran, 'build #1 ended', 'triage #7') && before(ran, 'merge #2 ended', 'triage #7 ended') && before(ran, 'merge #8 ended', 'slices') && once(r))
+    // One whose triage asks the owner waits on the panel like the others, and the last read asks for it.
+    const asking = { ...chain, asks: [...chain.asks, 7], takes: { 'triage #7': 60 } }
+    ;({ r, ran, prompts } = await run({ ...asking, answeredAt: { 2: 'triage #2' } }, four))
+    const lastRead = prompts[Object.keys(prompts).filter((l) => l.startsWith('answers')).pop()]
+    check('  one with a question of its own goes on the panel and waits', ran.includes('ask #7') && !ran.includes('build #7') && r.waiting.some((x) => x.number === 7) && why(r, 7) === "waits on the owner's answer" && why(r, 8) === 'waits on #7, not in this round' && !ran.includes('triage #8') && once(r))
+    check('  the last read before the review asks for it, though every build had ended before', before(ran, 'merge #2 ended', 'triage #7 ended') && /batch-panel answered --issues 3 5 6 9 7$/m.test(lastRead) && /No build is left/.test(lastRead))
+    ;({ r, ran } = await run({ ...asking, answeredAt: { 2: 'triage #2', 7: 'ask #7' } }, four))
+    check('  answered in time, it joins, and what waits on it after it', JSON.stringify([...r.merged].sort()) === '[1,2,7,8]' && times(ran, 'triage #7') === 2 && !r.waiting.some((x) => x.number === 7) && before(ran, 'merge #8 ended', 'slices') && once(r))
+    // The rest of what can become of it, each as for any other issue.
+    ;({ r, ran, prompts } = await run({ ...chain, answeredAt: { 2: 'triage #2' }, triageDies: 7 }, four))
+    check('  one whose triage dies is reported as that, and what waits on it stays out', (r.dropped.find((x) => x.number === 7) || {}).kind === 'triage-died' && JSON.parse(b64(prompts.round)).stuck.some((x) => x.number === 7 && x.why === 'its triage died') && why(r, 8) === 'waits on #7, not in this round' && !ran.includes('triage #8') && JSON.stringify([...r.merged].sort()) === '[1,2]' && once(r))
+    const both = { ...chain, blocked: { 7: [2], 8: [2] }, answeredAt: { 2: 'triage #2' } }
+    ;({ r, ran } = await run({ ...both, order: [1, 2, 3, 5, 6, 7, 8] }, { max: 3 }))
+    check('  no more are triaged than have room', ran.includes('triage #7') && !ran.includes('triage #8') && JSON.stringify([...r.merged].sort()) === '[1,2,7]' && (r.dropped.find((x) => x.number === 8) || {}).kind === 'full')
+    ;({ r, ran } = await run({ ...both, order: [1, 2, 3, 5, 6, 7, 8], asks: [2, 3, 5, 6, 7] }, { max: 3 }))
+    check('  the next takes the place of one that asks', before(ran, 'triage #7 ended', 'triage #8') && JSON.stringify([...r.merged].sort()) === '[1,2,8]' && r.waiting.some((x) => x.number === 7))
+    ;({ r, ran } = await run({ ...chain, blocked: { 7: [2], 8: [3] }, answeredAt: { 2: 'triage #2', 3: 'triage #7' }, slow: { 1: 20 }, takes: { 'triage #7': 120 } }, four))
+    check('  one still in triage holds its place meanwhile', before(ran, 'build #3', 'triage #7 ended') && !ran.includes('triage #8') && JSON.stringify([...r.merged].sort()) === '[1,2,3,7]' && once(r))
+    const lost = body.replace('  const s = { c, t, d: null, open: [], split: false }\n', "  if (n === 7) throw new Error('unforeseen')\n  const s = { c, t, d: null, open: [], split: false }\n")
+    ;({ r, ran } = await run({ ...chain, answeredAt: { 2: 'triage #2' }, body: lost }, four))
+    check('  one whose script throws is a dead triage too, and is not triaged again', lost !== body && times(ran, 'triage #7') === 1 && (r.dropped.find((x) => x.number === 7) || {}).kind === 'triage-died' && JSON.stringify([...r.merged].sort()) === '[1,2]' && once(r))
+    ;({ r, ran } = await run({ ...chain, answeredAt: { 2: 'triage #2' }, stuck: 2 }, four))
+    check("  one whose blocker joins but doesn't merge is stuck on it", r.stuck.some((x) => x.number === 7 && /blocker #2/.test(x.why)) && !ran.includes('build #7') && JSON.stringify(r.merged) === '[1]')
+    ;({ r, ran } = await run({ ...chain, answeredAt: { 2: 'triage #2' }, deaths: { 'integration branch': 1 } }, four))
+    check('  a round that fails before its triage still lists it once', r.outcome === 'failed' && !ran.includes('triage #7') && once(r) && why(r, 7) === 'what it waits on joined late, and the round ended before its triage')
+    ;({ r, ran, prompts } = await run({ ...chain, files: { ...chain.files, 7: ['a'] }, answeredAt: { 2: 'triage #2' }, slow: { 1: 40 } }, four))
+    check('  one that shares a file with a running build waits for its merge', before(ran, 'merge #1 ended', 'build #7') && /Shares files with #1,/.test(prompts['build #7']))
+    for (const [what, o] of [['before the builds', { answeredAt: { 2: 'triage #2' } }], ['while a build ran', { answeredAt: { 2: 'build #1' }, slow: { 1: 20 } }], ['with a question of its own', { ...asking, answeredAt: { 2: 'triage #2', 7: 'ask #7' } }]]) {
+      const S = { ...chain, ...o }, first = await run(S, four)
+      for (const [how, lag] of [['any', 0], ['any', 5], ['prefix', 0], ['prefix', 5]]) {
+        const again = await run({ ...S, replay: { seen: first.seen, how, lag }, mergedBefore: first.r.merged, answeredAt: Object.fromEntries(Object.keys(o.answeredAt).map((n) => [n, 'settings'])) }, four)
+        check(`  a resumed round takes it in again, its blocker answered ${what} (${how}${lag ? ', its reads slow' : ''})`, JSON.stringify([...first.r.merged].sort()) === '[1,2,7,8]' && JSON.stringify([...again.r.merged].sort()) === '[1,2,7,8]' && again.r.outcome === 'merged' && once(again.r))
+      }
+    }
   }
 
   // The owner's list is batch-land's to match, on the PR's files: batch-land --owner before a PR passes without a land,
@@ -1025,6 +1079,21 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('  a round its first wave fills triages no more', triaged() === 12 && r.merged.length === 10 && r.dropped.filter((d) => d.why === 'round full').length === 2)
   ;({ r, calls, prompts } = await run({ order: many, asks: many.slice(0, 1) }, { max: 4 }))
   check('  max is the places to fill', triaged() === 6 && r.merged.length === 4 && /\nbatch-scope --queue --max 10$/.test(prompts.select))
+  // The second wave leaves out an issue whose blocker the first one left out, and takes the next in the order instead.
+  const leftOf = (n) => JSON.stringify(r.dropped.filter((d) => d.number === n))
+  const waitsOn = (n, b) => JSON.stringify([{ number: n, kind: 'blocker', why: `waits on #${b}, not in this round` }])
+  ;({ r, calls } = await run({ ...boss, order: many, asks: many.slice(0, 4), blocked: { 22: [10], 23: [22], 24: [14], 25: [24] } }))
+  check("  one whose blocker the first wave left out isn't triaged, nor is one that waits on that", !calls.includes('triage #22') && !calls.includes('triage #23') && leftOf(22) === waitsOn(22, 10) && leftOf(23) === waitsOn(23, 22))
+  check('  one whose blocker the round holds, or the same wave, is', calls.includes('triage #24') && calls.includes('triage #25') && r.merged.includes(25))
+  check('  and the wave is as large as ever, filled from further down the order', triaged() === 16 && calls.includes('triage #27') && !calls.includes('triage #28') && r.merged.length === 10)
+  for (const [what, o] of [['a question', { asks: [10] }], ['a dead triage', { triageDies: 10 }], ['a split', { parts: { 10: ['a', 'b'] } }]]) {
+    ;({ r, calls, logs } = await run({ ...boss, order: [10, 11, 12, 13, 14, 15], blocked: { 15: [10] }, ...o, asks: [11, 12, 13, 14, ...(o.asks || [])] }, { max: 3 }))
+    check(`  whatever left the blocker out: ${what}`, !calls.includes('triage #15') && leftOf(15) === waitsOn(15, 10) && r.outcome === 'nothing')
+    check(`    the log names it, and says nothing of waves when the order ran out (${what})`, logs.includes("left untriaged, waiting on what isn't in the round: #15") && logs.includes(`chosen none; ${r.dropped.length} left for a later round`) && !logs.some((l) => /triage stopped/.test(l)))
+  }
+  ;({ r, calls, logs } = await run({ ...boss, order: many, asks: many.slice(0, 20), blocked: { 22: [10], 23: [11] } }))
+  check('  the rest of the order is counted apart from it', triaged() === 24 && r.merged.length === 6 && logs.includes("left untriaged, waiting on what isn't in the round: #22 #23")
+    && logs.includes('triage stopped after 2 waves with 6 of 10 places filled: 14 more in the order left untriaged, for a later round to go on from'))
   ;({ r } = await run({ triageOnce: 1 }))
   check('a triage dead once is run again', r.merged.includes(1))
   ;({ r } = await run({ triageDies: 1 }))

@@ -520,7 +520,8 @@ const earlierOf = (n) => (leaves ? leaves.kept : []).filter((k) => k.issue === n
 
 // --- Triage + Decide ---------------------------------------------------------
 phase('Triage')
-// One per issue triaged: its triage, its Decider's answers, and its open questions.
+// One per issue a triage wave reached: its triage, its Decider's answers, and its open questions; or untriaged: left out
+// of its wave for a blocker.
 const issues = []
 const splits = []
 
@@ -647,18 +648,20 @@ const patternOf = (name, text) => {
 const GENERATED = patternOf('BATCH_GENERATED', conf.generated), SHARED_OK = patternOf('BATCH_SHARED_OK', conf.shared_ok)
 const unshared = (f) => [LOCKFILE, GENERATED, SHARED_OK].some((p) => p !== null && p.test(f))
 const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: 0 })
+const numbersIn = (p) => new Set(p.chosen.map((x) => x.number))
+const missingFor = (n, held) => blockersOf[n].filter((b) => !held.has(b))
+const waitsFor = (n, missing) => ({ number: n, kind: 'blocker', why: `waits on ${missing.map((b) => '#' + b).join(', ')}, not in this round` })
 const admitMore = (p) => {
   const added = [], dropped = []
-  const inRound = new Set(p.chosen.map((x) => x.number))
-  for (const { c, t, d, open, split } of issues) {
+  const inRound = numbersIn(p)
+  for (const { c, t, d, open, split, untriaged } of issues) {
     const n = c.number
-    if (inRound.has(n)) continue
+    if (inRound.has(n) || untriaged) continue
     if (!t) { dropped.push({ number: n, kind: 'triage-died', why: 'triage died' }); continue }
     if (split) { dropped.push({ number: n, kind: 'split', why: 'too large: split into sub-issues' }); continue }
     if (open.length) { dropped.push({ number: n, kind: 'owner-answer', why: "waits on the owner's answer" }); continue }
-    const waitsOn = blockersOf[n] || []
-    const missing = waitsOn.filter((b) => !inRound.has(b))
-    if (missing.length) { dropped.push({ number: n, kind: 'blocker', why: `waits on ${missing.map((b) => '#' + b).join(', ')}, not in this round` }); continue }
+    const waitsOn = blockersOf[n], missing = missingFor(n, inRound)
+    if (missing.length) { dropped.push(waitsFor(n, missing)); continue }
     if (p.chosen.length >= MAX) { dropped.push({ number: n, kind: 'full', why: 'round full' }); continue }
     if (t.migration && p.migrations >= 1) { dropped.push({ number: n, kind: 'migration', why: 'second migration' }); continue }
     const shared = t.files.filter((f) => !unshared(f))
@@ -668,23 +671,43 @@ const admitMore = (p) => {
     const entry = { ...t, number: n, title: c.title, blocked_by: waitsOn, after, settled: d ? d.settled : [], jev_decide: d ? d.jev : null }
     p.chosen.push(entry); added.push(entry); inRound.add(n)
   }
+  // Those left untriaged, by what the round holds now. One with nothing missing and room for it is triaged next
+  // (triageDue): it keeps this reason only in a round that fails before.
+  for (const { c } of issues.filter((s) => s.untriaged)) {
+    const missing = missingFor(c.number, inRound)
+    dropped.push(missing.length ? waitsFor(c.number, missing) : p.chosen.length >= MAX ? { number: c.number, kind: 'full', why: 'round full' }
+      : { number: c.number, kind: 'blocker', why: 'what it waits on joined late, and the round ended before its triage' })
+  }
   return { added, dropped }
 }
 const choose = () => { const p = freshPick(); const { dropped } = admitMore(p); return { p, chosen: p.chosen, dropped } }
 
+// triageAll: these issues triaged at once. place: what came back, each in its issue's place in issues.
+const triageAll = (list) => parallel(list.map((c) => () => triageOne(c)))
+const place = (list, got) => list.forEach((c, i) => { issues[issues.findIndex((s) => s.c.number === c.number)] = got[i] || { c, t: null, d: null, open: [], split: false } })
+
 // Triage goes on down the order until the round is full: questions and blockers can empty a first wave. A later wave
 // takes twice what is missing, since some of its own will wait too, and never more than the first. At most TRIAGE_WAVES
 // waves: what is left untriaged is still in the run's scope, and a later round (batch-next) triages it then.
+// A wave takes an issue only when each of its blockers is chosen, or is in the wave itself, where only triage can tell
+// whether it builds. One whose blocker an earlier wave left out can't build now whatever its triage says: it is left out
+// untriaged, and the wave takes the next in the order.
 let picked = { p: freshPick(), chosen: [], dropped: [] }
 let at = 0
 for (let waves = 0; at < sel.order.length && picked.chosen.length < MAX && waves < TRIAGE_WAVES; waves++) {
-  const wave = sel.order.slice(at, at + (waves ? Math.min(WAVE, 2 * (MAX - picked.chosen.length)) : WAVE))
-  at += wave.length
-  const got = await parallel(wave.map((c) => () => triageOne(c)))
-  issues.push(...got.map((s, i) => s || { c: wave[i], t: null, d: null, open: [], split: false }))
+  const size = waves ? Math.min(WAVE, 2 * (MAX - picked.chosen.length)) : WAVE
+  const wave = [], held = numbersIn(picked.p)
+  for (; at < sel.order.length && wave.length < size; at++) {
+    const c = sel.order[at]
+    issues.push({ c, t: null, d: null, open: [], split: false, untriaged: true })
+    if (!missingFor(c.number, held).length) { wave.push(c); held.add(c.number) }
+  }
+  if (wave.length) place(wave, await triageAll(wave))
   picked = choose()
 }
-if (at < sel.order.length && picked.chosen.length < MAX) log(`triage stopped after ${TRIAGE_WAVES} waves with ${picked.chosen.length} of ${MAX} places filled: ${sel.order.length - at} in the order left untriaged, for a later round to go on from`)
+const passedOver = issues.filter((s) => s.untriaged).map((s) => '#' + s.c.number)
+if (passedOver.length) log(`left untriaged, waiting on what isn't in the round: ${passedOver.join(' ')}`)
+if (at < sel.order.length && picked.chosen.length < MAX) log(`triage stopped after ${TRIAGE_WAVES} waves with ${picked.chosen.length} of ${MAX} places filled: ${sel.order.length - at}${passedOver.length ? ' more' : ''} in the order left untriaged, for a later round to go on from`)
 const pick = picked.p
 const chosen = pick.chosen // grows as answered issues join (lateJoin); what is in it stays
 measured.chosen = chosen
@@ -699,6 +722,22 @@ const common = { batch: A.batch, dropped, waiting: waitingOn, splits, skipped: s
 if (waitingOn.length) log(`questions on the panel for ${waitingOn.map((x) => '#' + x.number).join(' ')}: the rest builds meanwhile, and each joins once answered`)
 if (splits.length) log(`split ${splits.map((x) => `#${x.number} into ${x.into.map((k) => '#' + k).join(' ')}`).join('; ')}`)
 
+// Each issue's merge outcome, which the issues it blocks wait on.
+const mergedOf = {}, settle = {}
+const track = (list) => list.forEach((c) => { mergedOf[c.number] = new Promise((r) => { settle[c.number] = r }) })
+track(chosen)
+// joinNow: these issues' new triages (again, or for the first time: triageDue) put in place, and those that fit added to
+// the round and returned, with the result's lists brought up to date. All in one go, with no await: a late triage runs
+// beside the panel's reads, and neither may add what the other did, or an issue before what it builds after is tracked.
+const joinNow = (list, got) => {
+  place(list, got)
+  const { added, dropped: still } = admitMore(pick)
+  track(added)
+  dropped.splice(0, dropped.length, ...still)
+  waitingOn.splice(0, waitingOn.length, ...waitingOf())
+  common.triage = triageOf()
+  return added
+}
 // lateJoin: the waiting issues the owner has answered on the panel since, triaged again (triage reads the answers in
 // ## Decided) and added to the round where they fit beside what it holds (Owner questions). Returns those added. last: no
 // build is left. That read says so in its prompt: a resumed round's builds end together, so it reads at other points than
@@ -715,15 +754,8 @@ const lateJoin = async (ph, last = false) => {
   if (!r) log(`the panel's answers couldn't be read (the answers step died): ${asked.map((n) => '#' + n).join(' ')} ${ph === 'Triage' ? 'stay out for now: they are asked again once the builds start' : last ? 'stay out of this round: they join a later round' : 'stay out for now: they are asked again when another build ends'}`)
   const ready = r ? r.answered.filter((n) => asked.includes(n)) : []
   if (!ready.length) return []
-  const again = await parallel(ready.map((n) => () => triageOne(issues.find((x) => x.c.number === n).c)))
-  ready.forEach((n, i) => {
-    const at = issues.findIndex((x) => x.c.number === n)
-    issues[at] = again[i] || { c: issues[at].c, t: null, d: null, open: [], split: false }
-  })
-  const { added, dropped: still } = admitMore(pick)
-  dropped.splice(0, dropped.length, ...still)
-  waitingOn.splice(0, waitingOn.length, ...waitingOf())
-  common.triage = triageOf()
+  const again = ready.map((n) => issues.find((x) => x.c.number === n).c)
+  const added = joinNow(again, await triageAll(again))
   const joined = added.map((x) => '#' + x.number)
   log(`answered on the panel: ${ready.map((n) => '#' + n).join(' ')}; ${joined.length ? `${joined.join(' ')} join${joined.length === 1 ? 's' : ''} the round` : 'none fits this round'}`)
   return added
@@ -744,13 +776,11 @@ const setup = await command('integration branch', 'Build', `batch-branch setup $
   .then((v) => (v && /^[\w./-]+$/.test(v.branch) ? v : null)) // a branch name that goes on command lines below, or a dead step
 if (!setup) return finish({ ...common, outcome: 'failed', step: 'integration branch', reasons: [died('integration branch')] })
 
-// Each issue's merge outcome, which the issues it blocks wait on.
-const mergedOf = {}, settle = {}
-const track = (list) => list.forEach((c) => { mergedOf[c.number] = new Promise((r) => { settle[c.number] = r }) })
 let running = 0
 // Until the review starts, an issue answered meanwhile joins as soon as a build ends and leaves its slot, and the round
 // reviews them all together. One loop, below, reads the panel, so two builds that end together can't add an issue twice:
-// what ends during a read only sets news, for one more read after it. going: the round's issues neither merged nor stuck.
+// what ends during a read only sets news, for one more read after it. going: the round's issues neither merged nor stuck,
+// and those in triageDue.
 let going = 0, news = false, wake = () => {}
 const tellReader = () => { news = true; wake() }
 const buildOne = async (t) => {
@@ -805,18 +835,42 @@ Section: Resolve. Merge ${leaf} into ${setup.branch} (worktree ${setup.worktree}
 }
 const builds = []
 const startBuilds = (list) => {
-  track(list)
   going += list.length
   builds.push(pipeline(list, async (t) => { try { return await buildOne(t) } finally { if (--going === 0) tellReader() } }))
 }
+// triageDue: an issue left untriaged whose blockers have all joined since is triaged now, while there is room for it, and
+// joins by the same rules as an answered one. Each goes on beside the builds and the panel's reads, so nothing that could
+// start waits for it, and counts as going, so the last read comes after it: if it asks the owner something, that read
+// asks for the answer. What waits on it in turn is triaged once it has joined.
+const inTriage = new Set()
+const triageDue = () => {
+  const held = numbersIn(pick)
+  const due = issues.filter((s) => s.untriaged && !inTriage.has(s.c.number) && !missingFor(s.c.number, held).length)
+    .slice(0, Math.max(0, MAX - chosen.length - inTriage.size)).map((s) => s.c)
+  if (!due.length) return
+  due.forEach((c) => inTriage.add(c.number))
+  going += due.length
+  builds.push(pipeline(due, async (c) => {
+    try {
+      const added = joinNow([c], await triageAll([c]))
+      if (added.length) startBuilds(added)
+      log(`#${c.number} was left untriaged for a blocker that has joined since: ${added.length ? 'it joins the round too' : `triaged now, it stays out (${(dropped.find((x) => x.number === c.number) || {}).why})`}`)
+    } finally {
+      inTriage.delete(c.number)
+      triageDue()
+      if (--going === 0) tellReader()
+    }
+  }))
+}
 startBuilds([...chosen])
+triageDue()
 // The last read comes once nothing is going, so an answer given during the last build still joins.
 for (let last = false; !last;) {
   if (!news) await new Promise((r) => { wake = r })
   news = false
   last = going === 0
   const more = await lateJoin('Build', last)
-  if (more.length) { startBuilds(more); last = false }
+  if (more.length) { startBuilds(more); triageDue(); last = false }
 }
 const built = (await Promise.all(builds)).flat()
 
