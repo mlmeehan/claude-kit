@@ -628,16 +628,18 @@ Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its cla
 // sharing a file with one chosen before it builds after it (after), from the integration tip that holds its change:
 // built side by side, edits to a hub file often conflict at the merge, and a later round costs its own triage, review,
 // gate and CI. Lockfiles aren't shared files: a merge regenerates them. Nor is a path the project calls generated
-// (BATCH_GENERATED, matched ignoring case): it is regenerated from both sides' sources, never merged by hand.
+// (BATCH_GENERATED, matched ignoring case): it is regenerated from both sides' sources, never merged by hand. Nor is one
+// it lets builds share (BATCH_SHARED_OK, matched alike), and that is all this one does: a conflict there is resolved by
+// hand like any other, and the review is told which of these files two issues had (sharedBy).
 // admitMore adds to a pick and never takes back what it holds, so an issue answered while the round builds (lateJoin)
 // joins without moving one already building. Each issue left out carries its reason's kind, which the round's record
 // counts by, beside the words.
 const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/
-let GENERATED = null
-if (conf.generated) {
-  try { GENERATED = new RegExp(conf.generated, 'i') } catch (e) { log(`BATCH_GENERATED (${conf.generated}) isn't a pattern this script reads, so every path counts as shared: ${e.message}`) }
+const patternOf = (name, text) => {
+  try { return text ? new RegExp(text, 'i') : null } catch (e) { log(`${name} (${text}) isn't a pattern this script reads, so no path it names is left out: ${e.message}`); return null }
 }
-const unshared = (f) => LOCKFILE.test(f) || (GENERATED !== null && GENERATED.test(f))
+const GENERATED = patternOf('BATCH_GENERATED', conf.generated), SHARED_OK = patternOf('BATCH_SHARED_OK', conf.shared_ok)
+const unshared = (f) => [LOCKFILE, GENERATED, SHARED_OK].some((p) => p !== null && p.test(f))
 const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: 0 })
 const admitMore = (p) => {
   const added = [], dropped = []
@@ -692,17 +694,19 @@ if (waitingOn.length) log(`questions on the panel for ${waitingOn.map((x) => '#'
 if (splits.length) log(`split ${splits.map((x) => `#${x.number} into ${x.into.map((k) => '#' + k).join(' ')}`).join('; ')}`)
 
 // lateJoin: the waiting issues the owner has answered on the panel since, triaged again (triage reads the answers in
-// ## Decided) and added to the round where they fit beside what it holds (Owner questions). Returns those added.
+// ## Decided) and added to the round where they fit beside what it holds (Owner questions). Returns those added. last: no
+// build is left. That read says so in its prompt: a resumed round's builds end together, so it reads at other points than
+// it did, and the saved answer of a read made while builds ran must not stand for the last one.
 let joins = 0
-const lateJoin = async (ph) => {
+const lateJoin = async (ph, last = false) => {
   const asked = waitingOn.map((x) => x.number)
   if (!asked.length || chosen.length >= MAX) return []
   joins++
-  const r = await command(`answers r${joins}`, ph, `batch-panel answered --issues ${asked.join(' ')}`, { json: ANSWERED })
+  const r = await command(`answers r${joins}`, ph, `batch-panel answered --issues ${asked.join(' ')}`, { json: ANSWERED, note: last ? 'No build is left: this is the last read before the review.' : '' })
   common.answers_unread = r ? [] : asked
-  // A dead read joins nothing, and says so: at Triage the builds' read asks again; in the build loop, which stops at a
-  // read that adds nobody, an answered issue joins a later round.
-  if (!r) log(`the panel's answers couldn't be read (the answers step died): ${asked.map((n) => '#' + n).join(' ')} ${ph === 'Triage' ? 'stay out for now: they are asked again once the builds start' : 'stay out of this round: they join a later round'}`)
+  // A dead read joins nothing, and says so: at Triage and while builds run a later read asks again; after the last one an
+  // answered issue joins a later round.
+  if (!r) log(`the panel's answers couldn't be read (the answers step died): ${asked.map((n) => '#' + n).join(' ')} ${ph === 'Triage' ? 'stay out for now: they are asked again once the builds start' : last ? 'stay out of this round: they join a later round' : 'stay out for now: they are asked again when another build ends'}`)
   const ready = r ? r.answered.filter((n) => asked.includes(n)) : []
   if (!ready.length) return []
   const again = await parallel(ready.map((n) => () => triageOne(issues.find((x) => x.c.number === n).c)))
@@ -738,6 +742,11 @@ if (!setup) return finish({ ...common, outcome: 'failed', step: 'integration bra
 const mergedOf = {}, settle = {}
 const track = (list) => list.forEach((c) => { mergedOf[c.number] = new Promise((r) => { settle[c.number] = r }) })
 let running = 0
+// Until the review starts, an issue answered meanwhile joins as soon as a build ends and leaves its slot, and the round
+// reviews them all together. One loop, below, reads the panel, so two builds that end together can't add an issue twice:
+// what ends during a read only sets news, for one more read after it. going: the round's issues neither merged nor stuck.
+let going = 0, news = false, wake = () => {}
+const tellReader = () => { news = true; wake() }
 const buildOne = async (t) => {
   const n = t.number
   let merged = false
@@ -771,7 +780,7 @@ Brief:\n${t.brief}
 Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files with ${before.map((k) => '#' + k).join(', ')}, merged into ${setup.branch} before this build: build on their changes there (Build, Shared files).` : ''}${earlierOf(n).length ? `\nAn earlier try at it is on ${earlierOf(n).join(', ')}, local and unreviewed: continue from it where it is sound (Build, An earlier try), and say in your summary what you took.` : ''}`,
           { agentType: 'batch-builder', label: `build #${n}`, phase: 'Build', schema: BUILD })
       } finally { running-- }
-    } finally { release() }
+    } finally { release(); tellReader() }
     if (b) note(n, b.open_notes)
     if (!b || b.status !== 'done') return { number: n, status: 'stuck', why: b ? b.summary : 'the build died' }
     const leaf = `batch-${A.batch}/leaf-${n}`
@@ -788,13 +797,22 @@ Section: Resolve. Merge ${leaf} into ${setup.branch} (worktree ${setup.worktree}
     return { number: n, status: merged ? 'merged' : 'stuck', why: merged ? '' : (m ? m.notes || m.why || 'not merged' : died(`merge #${n}`, 'the merge step')) }
   } finally { settle[n](merged) }
 }
-track(chosen)
-const built = await pipeline([...chosen], buildOne)
-// Until the review starts, an issue answered meanwhile joins and builds; the round reviews them all together.
-for (let more = await lateJoin('Build'); more.length; more = await lateJoin('Build')) {
-  track(more)
-  built.push(...await pipeline(more, buildOne))
+const builds = []
+const startBuilds = (list) => {
+  track(list)
+  going += list.length
+  builds.push(pipeline(list, async (t) => { try { return await buildOne(t) } finally { if (--going === 0) tellReader() } }))
 }
+startBuilds([...chosen])
+// The last read comes once nothing is going, so an answer given during the last build still joins.
+for (let last = false; !last;) {
+  if (!news) await new Promise((r) => { wake = r })
+  news = false
+  last = going === 0
+  const more = await lateJoin('Build', last)
+  if (more.length) { startBuilds(more); last = false }
+}
+const built = (await Promise.all(builds)).flat()
 
 // What merged comes from the branch itself; a leaf left over gives up its worktree but keeps its work.
 const ledger = await command('ledger', 'Build', `batch-ledger ${A.batch} --base ${BASE} --into ${setup.branch}`, { json: LEDGER })
@@ -825,6 +843,15 @@ const issuesById = Object.fromEntries(chosen.map((c) => [c.number, c]))
 // may hold another commit (origin's head moves while a land is held), and the session's own checkout is another branch.
 const readAt = (sha) => `Read the code at ${sha} only: git show ${sha}:<path> for a file, git grep <pattern> ${sha} to search, and diff or log ranges that end at ${sha}; never the worktree's files, a branch name, HEAD or the session's checkout, which may hold another commit.`
 const jevDropped = []
+// sharedBy: the BATCH_SHARED_OK files the review's read x changed that triage listed for two or more of its issues, each
+// with those issues. Built side by side, neither builder saw the other's edit, so a merge can leave two rules at odds.
+const sharedBy = (x) => {
+  if (!SHARED_OK) return ''
+  const had = {}
+  for (const n of x.issues) for (const f of new Set(issuesById[n] ? issuesById[n].files : [])) if (SHARED_OK.test(f)) (had[f] = had[f] || []).push(n)
+  const changed = (f) => !x.paths || x.paths.some((p) => p === f || (p.endsWith('/') && f.startsWith(p)))
+  return Object.keys(had).filter((f) => had[f].length > 1 && changed(f)).map((f) => `${f} (${had[f].map((n) => '#' + n).join(', ')})`).join('; ')
+}
 
 // verifyAll: the round's findings, each tagged with its id, checked together. One refuter reads them all; a second, also
 // one agent, reads again only those the first refuted; Jev routes each. Refuting is one job, so one agent does it for the
@@ -916,7 +943,8 @@ const reviewOnce = async () => {
   const found = await pipeline(
     reads,
     (x) => parallel(['spec', 'standards'].map((lens) => () => twice(() => step(`${ctx()}
-Section: Review, the ${lens} lens. Review ${setup.branch} at ${at}, the whole of it, ${x.since ? `since ${x.since} (git diff ${x.since}..${at})` : `against ${BASE} (git diff ${BASE}...${at})`}${x.paths ? `: paths ${JSON.stringify(x.paths)}` : ''}; issues ${JSON.stringify(x.issues.map((n) => ({ n, title: issuesById[n] ? issuesById[n].title : '' })))}. Round ${round}. Report at most ${MAX_FINDINGS} findings, the most severe first. ${readAt(at)}`,
+Section: Review, the ${lens} lens. Review ${setup.branch} at ${at}, the whole of it, ${x.since ? `since ${x.since} (git diff ${x.since}..${at})` : `against ${BASE} (git diff ${BASE}...${at})`}${x.paths ? `: paths ${JSON.stringify(x.paths)}` : ''}; issues ${JSON.stringify(x.issues.map((n) => ({ n, title: issuesById[n] ? issuesById[n].title : '' })))}. Round ${round}. Report at most ${MAX_FINDINGS} findings, the most severe first. ${readAt(at)}${lens === 'standards' && sharedBy(x) ? `
+Paths builds may share (BATCH_SHARED_OK) that two or more of these issues had, maybe side by side: ${sharedBy(x)}. Read each whole for rules that contradict each other (Review, Standards).` : ''}`,
       { agentType: 'batch-reader', label: `${lens}${x.tag} r${round}`, phase: ph, schema: FINDINGS })))),
     (rs) => {
       if (!rs || rs.some((r) => !r)) { dead = true; return [] }
