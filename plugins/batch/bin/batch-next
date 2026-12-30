@@ -22,7 +22,8 @@ failure in any is only a warning.
 --unasked puts the questions that round couldn't (the result's `unasked`: the command model retypes them, and can get a
 character wrong) on the panel, word for word from the run's own file, before anything else: what is next is then
 `wait`, not `done`. One already there, answered or not, stays as it is. When one can't be put there, it says on stderr
-to do it by hand, and the rest goes on; on its own, it then exits 1. Exits 0, 2 on usage, 1 when GitHub can't be read (with --wait, it tries again).
+to do it by hand, and the rest goes on; on its own, it then exits 1. Exits 0, 2 on usage, 1 when GitHub or
+origin's branches can't be read (with --wait, it tries again).
 """
 import argparse
 import json
