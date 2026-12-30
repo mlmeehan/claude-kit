@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Merges origin/main into a batch's integration branch, the mechanical part of the runbook's Merge main.
 
-  batch-main --into BRANCH
+  batch-main --into BRANCH [--since SHA]
 
 In the worktree that has BRANCH checked out: a merge left in progress is aborted first; then `git fetch origin`; when
 origin/BRANCH exists the worktree is brought to its tip (fast-forward only: refusing means the two diverged); then
@@ -9,9 +9,17 @@ origin/BRANCH exists the worktree is brought to its tip (fast-forward only: refu
 
 A conflict is aborted, and left for the gater's Merge main step to resolve: the files are named in `why`.
 
-Prints, as its last line, {"ok": bool, "conflict": bool, "why": "...", "head": "<HEAD sha>"}; head is "" when unknown.
+--since, a commit of the branch's by its full sha: `may_clash` then says whether main gained, since that commit, what
+could be a migration that clashes with one of the branch's: a file it added, or one it changed that the branch changed
+too. A new migration is a new file, or an entry in a list both had to edit, and two files with one number merge without
+a conflict; which files are migrations, and whether two clash, is the gater's to read. It counts from SHA, not from this
+call's merge, so asked again after a call that merged and died it says the same.
+
+Prints, as its last line, {"ok": bool, "conflict": bool, "why": "...", "head": "<HEAD sha>", "may_clash": bool or null};
+head is "" when unknown, may_clash null without --since or when it stopped before reading that.
 Exits 0 merged (or nothing to merge) and pushed; 3 a conflict, aborted; 1 any other failure (no worktree for BRANCH,
-the fetch, diverged from origin/BRANCH, a merge refused without a conflict, the push); 2 usage or no settings.
+the fetch, diverged from origin/BRANCH, a SHA git doesn't know, a merge refused without a conflict, the push); 2 usage
+or no settings.
 """
 import argparse
 import json
@@ -54,22 +62,35 @@ def worktree(root, branch):
     return None
 
 
-def out(code, ok_, conflict, why, head):
+def may_clash(since, at):
+    """Whether main gained, since the branch's commit since, a file, or a change to one the branch changed too. Read
+    before the merge or after it alike: A...B is what B has of its own past where it left A."""
+    def changed(what, *how):
+        return set(git("diff", "--name-only", "--no-renames", *how, what, "--", at=at).splitlines())
+
+    main = f"{since}...origin/main"
+    return bool(changed(main, "--diff-filter=A") or changed(main) & changed("origin/main...HEAD"))
+
+
+def out(code, ok_, conflict, why, head, clash=None):
     if why:
         sys.stderr.write(f"main: {why}\n")
-    print(json.dumps({"ok": ok_, "conflict": conflict, "why": why, "head": head}))
+    print(json.dumps({"ok": ok_, "conflict": conflict, "why": why, "head": head, "may_clash": clash}))
     sys.exit(code)
 
 
 def main():
     ap = argparse.ArgumentParser(prog="batch-main")
     ap.add_argument("--into", required=True)
+    ap.add_argument("--since")
     a = ap.parse_args()
     if not REF.fullmatch(a.into) or a.into.startswith("-"):
         ap.error(f"{a.into} isn't a branch name")
+    if a.since is not None and not re.fullmatch(r"[0-9a-f]{40}", a.since):
+        ap.error(f"{a.since} isn't a full sha")
     from common import ROOT
 
-    branch, head = a.into, ""
+    branch, head, clash = a.into, "", None
     try:
         at = worktree(ROOT, branch)
         if not at:
@@ -82,18 +103,20 @@ def main():
             if not ok("merge", "--ff-only", "-q", f"origin/{branch}", at=at):
                 raise Failed(f"{branch} can't be brought to origin/{branch}'s tip: they diverged, or changes are in the way")
             head = git("rev-parse", "HEAD", at=at).strip()
+        if a.since:
+            clash = may_clash(a.since, at)
         merge = run("merge", "--no-edit", "origin/main", at=at)
         if merge.returncode != 0:
             if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
                 files = git("diff", "--name-only", "--diff-filter=U", at=at).split("\n")
                 git("merge", "--abort", at=at)
-                out(3, False, True, f"conflicts with origin/main in: {', '.join(f for f in files if f)}", head)
+                out(3, False, True, f"conflicts with origin/main in: {', '.join(f for f in files if f)}", head, clash)
             raise Failed(f"git merge origin/main: {(merge.stderr.strip() or merge.stdout.strip())[:300]}")
         head = git("rev-parse", "HEAD", at=at).strip()
         git("push", "-q", "-u", "origin", branch, at=at)
     except Failed as e:
-        out(1, False, False, str(e), head)
-    out(0, True, False, "", head)
+        out(1, False, False, str(e), head, clash)
+    out(0, True, False, "", head, clash)
 
 
 if __name__ == "__main__":

@@ -92,6 +92,49 @@ check "the leftover merge's work isn't in it" bash -c "! git -C '$w' merge-base 
 check "main's is" gw merge-base --is-ancestor origin/main HEAD
 check "the head is new" test "$(field head)" != "$tip"
 
+# --since: whether main gained, since a commit of the branch's, what could be a migration that clashes with the
+# branch's own: a file it added, or one it changed that the branch changed too. Two migrations with one number are two
+# files, so git merges them without a conflict.
+clash() { tail -1 "$tmp/out" | jq -e --argjson m "$1" '.may_clash == $m' >/dev/null; }
+mkdir "$w/migrations"; echo a >"$w/migrations/0005_a.sql"; gw add -A; gw commit -qm "GH #6: a"; gw push -q origin "$I"
+own=$(gw rev-parse HEAD)
+run --into "$I"
+check "without --since it says nothing of a clash" clash null
+run --into "$I" --since "$own"
+check "nothing new on main: none" clash false
+on_main a main4b
+run --into "$I" --since "$own"
+check "main changed only a file the branch left alone: none" clash false
+own=$(gw rev-parse HEAD)
+mkdir "$r/migrations"; on_main migrations/0005_b.sql b
+run --into "$I" --since "$own"
+check "a migration of the same number on main merges with no conflict" test $rc = 0
+check "  ok" says true false
+check "  and may clash" clash true
+run --into "$I" --since "$own"
+check "  so does the same call again, though the merge is there already" clash true
+run --into "$I" --since "$(gw rev-parse HEAD)"
+check "  and since that merge, no more" clash false
+printf 'one\ntwo\nthree\nfour\nfive\n' >"$r/schema.py"; g add -A; g commit -qm "main: schema"; g push -q origin main
+run --into "$I"
+own=$(gw rev-parse HEAD)
+sed -i.bak 's/^one$/ONE/' "$w/schema.py" && rm "$w/schema.py.bak"; gw add -A; gw commit -qm "GH #7: schema"; gw push -q origin "$I"
+sed -i.bak 's/^five$/FIVE/' "$r/schema.py" && rm "$r/schema.py.bak"; g add -A; g commit -qm "main: schema again"; g push -q origin main
+run --into "$I" --since "$own"
+check "one file both changed, the branch after that commit, merges" test $rc = 0
+check "  and may hold a clash" clash true
+tip=$(gw rev-parse HEAD)
+on_main a main4c
+run --into "$I" --since 0123456789012345678901234567890123456789
+check "a --since git doesn't know exits 1, before it merges anything" test "$rc $(gw rev-parse HEAD)" = "1 $tip"
+check "  ok false, no conflict" says false false
+echo int5 >"$w/b"; gw add -A; gw commit -qm "GH #8: b"; gw push -q origin "$I"
+on_main b main4d
+run --into "$I" --since "$tip"
+check "a conflict says so, with --since too" says false true
+gw merge -q --no-edit origin/main >/dev/null 2>&1
+echo both >"$w/b"; gw add -A; gw commit -q --no-edit; gw push -q origin "$I"
+
 echo dirty >"$w/a"
 on_main a main5
 run --into "$I"
@@ -115,7 +158,7 @@ check "not a conflict" says false false
 check "head is the worktree's HEAD" test "$(field head)" = "$tip"
 check "the worktree is untouched" test "$(gw rev-parse HEAD)" = "$tip"
 
-for args in "" "--into" "--into a;b" "--into -x" "--into a b"; do
+for args in "" "--into" "--into a;b" "--into -x" "--into a b" "--into a --since" "--into a --since HEAD" "--into a --since abc1234"; do
     # shellcheck disable=SC2086 # the words are the arguments
     run $args
     check "usage exits 2: '$args'" test $rc = 2
