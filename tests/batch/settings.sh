@@ -142,7 +142,7 @@ settings
 check "the JSON carries a land problem too" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 1' '$tmp/out' >/dev/null"
 printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
 settings --check
-check "--check asks Jev when it is on" bash -c "[[ $rc == 1 ]] && grep -q 'Jev' '$tmp/out'"
+check "--check asks Jev when it is on, and says why it doesn't answer" bash -c "[[ $rc == 1 ]] && grep -q '^BATCH_JEV is 1, but Jev doesn.t answer: no key: set TYPESAFE_API_KEY' '$tmp/out'"
 settings
 check "the JSON doesn't: --start does" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .jev' '$tmp/out' >/dev/null"
 printf 'BATCH_GATE=make check\n' >"$file"
@@ -172,14 +172,24 @@ sj() { [[ $rc == 0 ]] && tail -1 "$tmp/out" | jq -e "$1" >/dev/null; }
 printf 'BATCH_GATE=make check\n' >"$file"
 echo '[{"number": 42}, {"number": 7}]' >"$tmp/landing"
 start
-check "--start: the settings' JSON, Jev off (null, not asked), the PRs left landing, sorted" sj '.gate == "make check" and .problems == [] and .jev == false and .jev_ok == null and .landing == [7, 42]'
+check "--start: the settings' JSON, Jev off (null, not asked), the PRs left landing, sorted" sj '.gate == "make check" and .problems == [] and .jev == false and .jev_ok == null and .jev_why == "" and .landing == [7, 42]'
 check "  and one line only" test "$(wc -l <"$tmp/out")" -eq 1
 printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
 start
-check "--start with Jev on and answering: jev_ok true" sj '.jev == true and .jev_ok == true'
+check "--start with Jev on and answering: jev_ok true" sj '.jev == true and .jev_ok == true and .jev_why == ""'
 echo 500 >"$tmp/jevcode"
 start
 check "--start with Jev on and down: jev_ok false, and the rest still read" sj '.jev_ok == false and .landing == [7, 42] and .problems == []'
+check "  and why, in batch-jev's words" sj '.jev_why == "batch-jev: TypeSafe answered HTTP 500: {}"'
+# A wrapper that fails says why in words of its own, which may hold what it was given: they are left out.
+printf 'BATCH_GATE=make check\nBATCH_JEV=1\nBATCH_JEV_RUN=wrapper\n' >"$file"
+printf '#!/usr/bin/env bash\necho "no access to SECRET" >&2\nexit 1\n' >"$tmp/bin/wrapper"
+chmod +x "$tmp/bin/wrapper"
+(unset TYPESAFE_API_KEY; cd "$BATCH_ROOT" && FIX=$tmp PATH=$tmp/bin:$PATH BATCH_GH=$tmp/bin/gh "$root/batch-settings" --start) >"$tmp/out" 2>&1
+rc=$?
+check "  but never another program's" sj '.jev_ok == false and .jev_why == "batch-jev: it failed and gave no reason (run batch-jev --probe)"'
+check "  which isn't in the output at all" bash -c "! grep -q SECRET '$tmp/out'"
+printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
 rm "$tmp/landing" "$tmp/jevcode"
 start
 check "--start that can't list the PRs: landing null, exit 0" sj '.landing == null and .jev_ok == true'

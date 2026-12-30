@@ -617,7 +617,7 @@ def outcome_of(run):
     """A run's own word on its round, in the panel's shape, for a round the panel no longer (or never) held."""
     r = run.result
     return {"outcome": r.get("outcome") or "unfinished", "pr": r.get("pr"), "merged": r.get("merged") or [],
-            "stuck": r.get("stuck") or [], "reasons": r.get("reasons") or []}
+            "stuck": r.get("stuck") or [], "reasons": r.get("reasons") or [], "jev_down": r.get("jev_down")}
 
 
 def version(run, rnd):
@@ -706,6 +706,9 @@ def build(batch, its, rnd=None):
         # The script counts findings too: False says this reading of the steps disagrees with it.
         "findings_agree": None if review is None or len(its) > 1 else review.get("found") == len(found) and review.get("confirmed") == confirmed,
         "failures": measured.get("failures") if isinstance(measured.get("failures"), dict) else None,
+        # Only a round whose Jev didn't answer has it: why, whether it answered since, and how many decisions went to the
+        # owner for it.
+        **({"jev_down": rnd["jev_down"]} if isinstance(rnd.get("jev_down"), dict) else {}),
         "steps": [{k: round(v, 1) if k in ("start", "end") and v is not None else v for k, v in x.items() if not k.startswith("_")} for x in all_steps],
     }
 

@@ -88,7 +88,11 @@ const ROLE = {
   'batch-runner': ['sonnet', 'medium'], 'batch-command': ['haiku', 'low'],
 }
 let id = '' // the batch id, once claimed: the steps before the claim are tagged batch=unclaimed
-let JEV = null // whether Jev answers, once checked
+// Jev can stop answering, and come back, while a round runs (its credits run out, say). JEV is the last word on it: true,
+// it answers; null, a call to it has failed since; false, it is off, or the last check found it down. jevWhy: why it last
+// didn't answer, in batch-jev's words ('': it always did). jevSeen: whether it answered at all this round. jevOff: the
+// settings leave it off, once they are read.
+let JEV = null, jevWhy = '', jevSeen = false, jevOff = false
 // A step whose agent() call fails (structured output that never validated, an agent that kept stalling) is a dead step,
 // null, like one that answered nothing: every caller handles null, and a throw would end the round with no hold and no
 // round record.
@@ -109,11 +113,12 @@ const ARR = (items) => ({ type: 'array', items })
 const CMD = S({ exit: INT, out: STR })
 // The JSON a script prints, parsed here: command() checks it has the shape below, or the step counts as dead.
 // batch-settings --start's JSON: the settings, and a result for each other part of the start: jev_ok whether Jev
-// answers (null: Jev is off, and nothing was asked), landing the PRs left labeled batch-landing (null: not listed).
+// answers (null: Jev is off, and nothing was asked) and jev_why why not, landing the PRs left labeled batch-landing (null:
+// not listed).
 // milestone: the run's, once GitHub said it is open (null: it isn't, and why is a problem; or the run has none).
 // startWord holds the parts to what the settings say, and the milestone to the one the run was given.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, settle_topics: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, landing: {}, preflight_ok: {}, milestone: {} })
-const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) &&
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, settle_topics: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, jev_why: STR, landing: {}, preflight_ok: {}, milestone: {} })
+const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) && (v.jev_ok === false) === (v.jev_why !== '') &&
   (v.preflight ? !!v.preflight_ok && typeof v.preflight_ok.ok === 'boolean' && typeof v.preflight_ok.why === 'string' : v.preflight_ok === null) &&
   (v.milestone === null ? !A.milestone || v.problems.length > 0 : v.milestone === A.milestone) &&
   (v.landing === null || (Array.isArray(v.landing) && v.landing.every((n) => Number.isInteger(n) && n > 0)))
@@ -122,20 +127,23 @@ const SCOPE = S({
   parents: ARR(INT), skipped: ARR(S({ number: INT, why: STR })), queue_empty: BOOL,
 })
 const DECISION = S({ id: STR, kind: { type: 'string', enum: ['question', 'task'] }, question: STR, recommendation: STR, sources: ARR(STR) })
-const TRIAGE = S({
+// jev_error, in a triage's and a Decider's answer: batch-jev's last line, when it failed them; left out otherwise.
+const TRIAGE_KEYS = {
   number: INT, title: STR, ready: BOOL, why: STR, brief: STR,
   files: ARR(STR), migration: BOOL, area: STR, size: { type: 'number' },
   decisions: ARR(DECISION), jev: { type: 'object' },
   parts: ARR(S({ title: STR, body: STR, after: ARR(INT) })), // too large: the sub-issues to file, `after` by their place in the list
-})
+}
+const TRIAGE = S({ ...TRIAGE_KEYS, jev_error: STR }, Object.keys(TRIAGE_KEYS))
 const SPLIT = S({ created: ARR(INT) }) // batch-split's JSON
 const ASKED = S({ asked: INT, saved: INT, unsaved: STR }) // batch-panel ask's JSON
-const DECIDE = S({
+const DECIDE_KEYS = {
   number: INT,
   settled: ARR(S({ id: STR, answer: STR, sources: ARR(STR) })),
   escalate: ARR(S({ id: STR, question: STR, recommendation: STR, options: ARR(STR), recommended: INT, why: STR })), // recommended: the option's place, from 0; -1, none of them
   jev: { type: 'object' },
-})
+}
+const DECIDE = S({ ...DECIDE_KEYS, jev_error: STR }, Object.keys(DECIDE_KEYS))
 const SETUP = S({ branch: STR, worktree: STR, head: STR }) // batch-branch setup's JSON
 const REMOVED = S({ removed: BOOL, why: STR }) // batch-branch remove's JSON
 const FREED = S({ freed: BOOL, why: STR }) // batch-branch free's JSON
@@ -292,9 +300,11 @@ const twice = async (go) => (await go()) || go()
 
 // --- Select ------------------------------------------------------------------
 phase('Select')
-// What every judging step's prompt opens with, built when its step runs: before the claim it names no batch, and before
-// the Jev check it says nothing of Jev. A command step's prompt has none of it (command()).
-const ctx = () => `You are one agent in the batch workflow${id ? `, batch ${id}` : ''}. Read ${RB} first: it holds the rules for your step, and the section to follow is named below. Run GitHub's CLI as batch-gh, never plain gh. Never merge to main yourself, never push main.${JEV === false ? ' Jev is off this run: skip every Jev call and follow your section\'s no-Jev rule.' : ''}`
+// What every judging step's prompt opens with, built when its step runs: before the claim it names no batch. With Jev
+// off, each says so. With Jev on and down, only the steps that ask it do, triage and the Decider, given jev (jevWave):
+// Jev can come back while builds run, and a prompt that changed with it would run a saved build again in a resumed round.
+// A command step's prompt has none of it (command()).
+const ctx = (jev = null) => `You are one agent in the batch workflow${id ? `, batch ${id}` : ''}. Read ${RB} first: it holds the rules for your step, and the section to follow is named below. Run GitHub's CLI as batch-gh, never plain gh. Never merge to main yourself, never push main.${jevOff ? ' Jev is off this run: skip every Jev call and follow your section\'s no-Jev rule.' : jev === false ? ' Jev doesn\'t answer now: make no Jev call, and follow your section\'s no-Jev rule.' : ''}`
 
 // A command that ran and failed is kept in lapses, by its label, until that label answers: died() words it for a reason.
 // A reason reaches the PR's comment, so its error's home folder is written ~.
@@ -368,13 +378,29 @@ if (conf.problems.length) return { batch: A.batch || null, outcome: 'failed', st
 if (!conf.gate) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: ['the project sets no gate: set BATCH_GATE in .claude/batch.env to the command its CI runs'] }
 // The project's own check that a run may start (BATCH_PREFLIGHT): a failure stops it before anything is claimed.
 if (conf.preflight && !conf.preflight_ok.ok) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: [`the project's preflight (BATCH_PREFLIGHT) failed: ${conf.preflight_ok.why}`] }
+// jevSaid: why Jev didn't answer, from x, what a step gave as batch-jev's last line: batch-jev's own words (its header:
+// one line, with no key in it), cut again here since a relay or an agent passed them on. Words of anything else, such as
+// a wrapper's (BATCH_JEV_RUN), are left out: they may hold a secret, and this ends up in the round's record.
+const jevSaid = (x) => (/\bbatch-jev: (.+)$/.exec(errorOf(x)) || [])[1] || 'it failed and gave no reason (run batch-jev --probe)'
+// jevError: the same, from what a triage or a Decider gives as its jev_error; '' when Jev didn't fail it.
+const jevError = (x) => (/^\s*((none|null|n\/a|no error)\.?)?\s*$/i.test((x && x.jev_error) || '') ? '' : jevSaid(x.jev_error))
+// jevFailed: a call to Jev failed, for this reason, so whether it answers is no longer known: the next Decider asks.
+const jevFailed = (why) => {
+  JEV = null
+  jevWhy = why
+  log(`Jev stopped answering (${why}): it is asked again before the next Decider runs`)
+}
 // Jev is optional and off unless the settings turn it on: then the start checked it answers.
-JEV = conf.jev_ok === true
-if (conf.jev && !JEV) log('Jev is unavailable: this run follows each section\'s no-Jev rule')
+JEV = jevSeen = conf.jev_ok === true
+jevOff = !conf.jev
+if (!jevOff && !JEV) {
+  jevWhy = jevSaid(conf.jev_why)
+  log(`Jev doesn't answer (${jevWhy}): each section's no-Jev rule stands in, and Jev is asked again before a Decider runs`)
+}
 // SETTLING: BATCH_SETTLE_TOPICS, as the owner reads it beside each decision it settles, when it is on; else ''. On is
-// its one accepted value, with Jev answering (the runbook, Decider).
+// its one accepted value, with BATCH_JEV on; it does nothing for a Decider that has no Jev to ask (the runbook, Decider).
 const SETTLE_TOPIC = 'product_direction'
-const SETTLING = JEV && conf.settle_topics === SETTLE_TOPIC ? `BATCH_SETTLE_TOPICS=${SETTLE_TOPIC}` : ''
+const SETTLING = conf.jev && conf.settle_topics === SETTLE_TOPIC ? `BATCH_SETTLE_TOPICS=${SETTLE_TOPIC}` : ''
 
 // A PR still labeled batch-landing was left by a land that never finished (a session killed while batch-land watched
 // it): it may be ready, with auto-merge on, so each is held before this run claims anything (the runbook, Landing
@@ -480,15 +506,22 @@ const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
 // the arguments that shape a round, what each issue built after, how often each failure came back, and why the PR is
-// the owner's to merge, by kind (held: owner-paths, stacked, question, problem or land-off). jev: whether Jev answers,
-// so whether the Decider could settle anything. rulings, only with BATCH_SETTLE_TOPICS on: what the script ruled on each
-// decision the Decider settled (ruled), { number, id, by }: settled by the setting, which it then names as every other
-// record of the decision does (setting: SETTLING), by the decider as without it, or the owner's.
-const measured = { max: MAX, parallel: PAR, land: A.land !== false, jev: JEV, chosen: [], failures: {}, held: [], ...(SETTLING ? { rulings: [] } : {}) }
-const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
+// the owner's to merge, by kind (held: owner-paths, stacked, question, problem or land-off). jev: whether Jev answered at
+// all, so whether a Decider could settle anything; false: none could. rulings, only with BATCH_SETTLE_TOPICS on and jev:
+// what the script ruled on each decision the Decider settled (ruled), { number, id, by }: settled by the setting, which it
+// then names as every other record of the decision does (setting: SETTLING), by the decider as without it, or the owner's.
+// without_jev, only when Jev answered for some and not for others: the decisions its Decider had no Jev for,
+// { number, id }, all of them the owner's.
+const measured = { max: MAX, parallel: PAR, land: A.land !== false, jev: JEV, chosen: [], failures: {}, held: [] }
+const rulings = [], withoutJev = []
+// jevDown: what a Jev that didn't answer cost the round, for its record, the panel and next; null when it always did, or
+// is off. why: its last error; back: whether it answered since; decisions: how many went to the owner for it.
+const jevDown = () => (jevWhy ? { why: jevWhy, back: JEV === true, decisions: withoutJev.length } : null)
+const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, jev: jevSeen, ...(SETTLING && jevSeen ? { rulings } : {}), ...(jevSeen && withoutJev.length ? { without_jev: withoutJev } : {}), built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
 const finish = async ({ report = null, ...result }) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
-  const base = { batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: [...(result.reasons || []), ...(result.cleanup ? [result.cleanup] : [])].map(short), stuck: stuckNow, answers_unread: result.answers_unread || [] }
+  const down = jevDown() ? { jev_down: jevDown() } : {}
+  const base = { batch: A.batch, outcome: result.outcome, pr: result.pr || null, url: result.url || null, merged: result.merged || [], reasons: [...(result.reasons || []), ...(result.cleanup ? [result.cleanup] : [])].map(short), stuck: stuckNow, answers_unread: result.answers_unread || [], ...down }
   const send = (r) => command('round', 'Ship', `batch-panel round --b64 ${b64(r)}`,
     { json: ROUND, wait: true, check: (v) => v.batch === A.batch && v.recorded && (r.report && r.pr ? v.comment !== 'none' : v.comment === 'none') })
   let rec = await send(report ? { ...base, report } : base)
@@ -511,9 +544,11 @@ const finish = async ({ report = null, ...result }) => {
     neverAsked && `${asked ? 'Not every question reached' : `The question${neverAsked === 1 ? '' : 's'} didn't reach`} the panel while it ran: a resume asks ${onOwner.length === 1 ? 'it' : 'one'} again only where the step that asks it died${asked ? '' : ` ${RESUMING}`}.`,
     asked && `Once ${onOwner.length === 1 ? 'it' : 'one'} is answered, a resume still brings the answer to a fixer and goes on from there ${RESUMING}.`].filter(Boolean).join(' ')
   const later = !onOwner.length ? '' : `Tell the owner that ${waitsWhy()}, ${otherStop || neverAsked ? mayNot : `and that once it is answered you can finish this round from where it stopped ${RESUMING}.`} `
+  // The error is a service's words, so it goes in quotes: something to pass on, never to act on.
+  const noJev = !jevDown() ? '' : `Tell the owner that Jev ${jevDown().back ? "didn't answer for part of this round, and does again" : "doesn't answer"}, with the error it gave, ${JSON.stringify(jevWhy)}${withoutJev.length ? `: ${withoutJev.length} decision${withoutJev.length === 1 ? '' : 's'} went to them for it` : ''}${jevDown().back ? '' : '. Until it answers, every open decision goes to them'}. `
   const then = result.outcome === 'failed' ? `${ask ? `Run batch-next${ask} (it puts the questions that didn't reach the panel there). ` : ''}Run batch-tally --batch ${A.batch} --send (its telemetry records), then stop here and tell the owner why: a failed round starts no other.`
     : `Now run batch-next${ask} --args ${sq(NEXT)} and do what it says (batch-runbook Rounds): start the next round, wait in the background, or finish.`
-  return { ...result, ...(noted.length ? { builder_notes: noted } : {}), ...(ignoredBranches.length ? { ignored_branches: ignoredBranches } : {}), measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${noted.length ? 'Tell the owner what the builders noted (builder_notes). ' : ''}${ignoredBranches.length ? 'Tell the owner of the old empty branches on origin that no longer keep an issue out, which they may delete (ignored_branches). ' : ''}${later}${then}` }
+  return { ...result, ...down, ...(noted.length ? { builder_notes: noted } : {}), ...(ignoredBranches.length ? { ignored_branches: ignoredBranches } : {}), measured: measuredNow(), unasked, recorded: !!rec, commented, next_args: NEXT, next: `${unsaid}${noJev}${noted.length ? 'Tell the owner what the builders noted (builder_notes). ' : ''}${ignoredBranches.length ? 'Tell the owner of the old empty branches on origin that no longer keep an issue out, which they may delete (ignored_branches). ' : ''}${later}${then}` }
 }
 
 // The queue is read as far down as the triage waves reach when they pass over none (batch-scope gives --max + 2). Past the
@@ -590,45 +625,90 @@ const settledBy = (route) => {
   if (!route.owner && !route.why.length) return OWNER_TOPICS.every((t) => !(t in p) || no(t)) ? 'decider' : 'owner'
   return route.owner && route.why.join() === SETTLE_TOPIC && typeof p[SETTLE_TOPIC] === 'number' && OWNER_TOPICS.every((t) => t === SETTLE_TOPIC || no(t)) ? 'setting' : 'owner'
 }
+// jevCheck: asks whether Jev answers, batch-jev --probe: { jev, why }. before: the Deciders it is for, in the prompt, so
+// each check is its own step to a resumed round. A check that died says nothing of Jev, which stays as it was: down.
+const jevCheck = async (ph, before) => {
+  const r = await command('jev check', ph, 'batch-jev --probe', { exits: null, wait: true, note: `Asked before the Deciders of ${before}.` })
+  if (r && r.exit === 0 && (jsonHead(String(r.out).trim().split('\n').pop()) || {}).ok === true) return { jev: true, why: '' }
+  return { jev: false, why: r ? jevSaid(r.out) : jevWhy }
+}
+// jevWave: one word on Jev for all the Deciders that run side by side (a triage wave's, a review pass's; before names
+// them). jev: the last word as they start, which their triages go by. ask: the word for a Decider about to run: that one,
+// while Jev is known to answer and didn't fail its issue's own triage (failed); else a check's, one for all of them, made
+// when the first is due. Which that is, and which step ended first, change nothing: a resumed round makes the same check
+// in the same place. end: JEV as they leave it, from what failed the triages, then the check, then what failed the
+// Deciders, each in the order they were given.
+const jevWave = (ph, before) => {
+  const jev = JEV
+  let check = null
+  return {
+    jev,
+    ask: (failed) => (jevOff || (jev === true && !failed) ? { jev: jev === true, why: '' } : (check = check || jevCheck(ph, before))),
+    end: async (triages, deciders) => {
+      const c = await check
+      triages.filter(Boolean).forEach(jevFailed)
+      if (c) {
+        JEV = c.jev
+        if (c.jev) jevSeen = true
+        else jevWhy = c.why
+        log(`Jev ${c.jev ? 'answers again: it is used from here on' : `still doesn't answer (${c.why})`}`)
+      }
+      deciders.filter(Boolean).forEach(jevFailed)
+    },
+  }
+}
 // ruled: the Decider's answer d, as the script takes it. Only a decision it was asked (choices) counts, and it is settled
-// only with an answer, not also escalated, and with Jev answering: the rule that nothing settles without Jev is held
-// here, not left to the prompt. What it settled without Jev becomes a question for the owner, its answer recommended.
-// With BATCH_SETTLE_TOPICS on, so does one Jev's route doesn't let settle (settledBy), and one the setting settled is
-// marked with it (setting), for the issue, the panel and the PR to name.
-const ruled = (d, choices, n) => {
+// only with an answer, not also escalated, and with Jev answering it (word, jevWave's): the rule that nothing settles
+// without Jev is held here, not left to the prompt. What it settled without Jev becomes a question for the owner, its
+// answer recommended. With BATCH_SETTLE_TOPICS on, so does one Jev's route doesn't let settle (settledBy), and one the
+// setting settled is marked with it (setting), for the issue, the panel and the PR to name. A Decider that Jev stopped
+// answering (jev_error) had it for the decisions whose route it gives, and for no other. A question that is the owner's
+// for want of a Jev that is on says why it didn't answer, the first of its issue's. failed: why, when it failed this one.
+const ruled = (d, choices, n, word) => {
   if (!d) return null
   const of = Object.fromEntries(choices.map((x) => [x.id, x]))
   const escalate = d.escalate.filter((x) => of[x.id])
   const settled = d.settled.filter((x) => of[x.id] && x.answer.trim() && !escalate.some((e) => e.id === x.id))
-  if (JEV && !SETTLING) return { ...d, settled, escalate }
-  if (!JEV && settled.length) log(`Jev is ${conf.jev ? 'unavailable' : 'off'}: ${settled.length} the Decider settled go to the owner`)
-  const taken = settled.map(({ id, answer, sources }) => ({ id, answer, sources, by: JEV ? settledBy(d.jev[id]) : 'owner' }))
+  const failed = word.jev ? jevError(d) : ''
+  const without = (id) => !word.jev || (failed !== '' && !fits(d.jev[id], ROUTE))
+  if (!jevOff) withoutJev.splice(0, withoutJev.length, ...withoutJev.filter((x) => x.number !== n || !of[x.id]), ...choices.filter((x) => without(x.id)).map(({ id }) => ({ number: n, id })))
+  if (word.jev && !failed && !SETTLING) return { ...d, settled, escalate, failed }
+  const lost = settled.filter((x) => without(x.id)).length
+  if (lost) log(`Jev ${jevOff ? 'is off' : "doesn't answer"}: ${lost} the Decider settled go to the owner`)
+  const taken = settled.map(({ id, answer, sources }) => ({ id, answer, sources, by: without(id) ? 'owner' : SETTLING ? settledBy(d.jev[id]) : 'decider' }))
   const those = (by) => taken.filter((x) => x.by === by)
-  if (SETTLING) {
-    measured.rulings.push(...taken.map(({ id, by }) => ({ number: n, id, by, ...(by === 'setting' ? { setting: SETTLING } : {}) })))
+  if (SETTLING && word.jev) {
+    rulings.push(...taken.map(({ id, by }) => ({ number: n, id, by, ...(by === 'setting' ? { setting: SETTLING } : {}) })))
     if (those('setting').length) log(`#${n}: BATCH_SETTLE_TOPICS settled ${those('setting').map((x) => x.id).join(', ')}`)
     if (those('owner').length) log(`#${n}: the Decider settled ${those('owner').map((x) => x.id).join(', ')}, but Jev's route doesn't let it: to the owner`)
   }
   const put = those('owner').map((x) => ({ id: x.id, question: of[x.id].question, recommendation: x.answer, options: [], recommended: -1,
-    why: `the Decider would answer as recommended, but ${JEV ? "Jev's answer doesn't show it is yours for product direction alone" : 'settles nothing without Jev'}${x.sources.length ? `. Its sources: ${x.sources.join('; ')}` : ''}` }))
+    why: `the Decider would answer as recommended, but ${without(x.id) ? 'settles nothing without Jev' : "Jev's answer doesn't show it is yours for product direction alone"}${x.sources.length ? `. Its sources: ${x.sources.join('; ')}` : ''}` }))
   const kept = taken.filter((x) => x.by !== 'owner').map(({ by, ...x }) => (by === 'setting' ? { ...x, setting: SETTLING } : x))
   bySetting[n] = [...(bySetting[n] || []).filter((x) => !of[x.id]), ...kept.filter(marked).map(({ id, ...x }) => ({ id, question: of[id].question, ...x }))]
-  return { ...d, settled: kept, escalate: [...escalate, ...put] }
+  const asks = [...escalate, ...put], at = jevOff ? -1 : asks.findIndex((x) => without(x.id))
+  if (at >= 0) asks[at] = { ...asks[at], why: `${asks[at].why.trim().replace(/[^.!?…]$/, '$&.')} Jev didn't answer (${failed || word.why}): without it, every open decision comes to you.`.trim() }
+  return { ...d, settled: kept, escalate: asks, failed }
 }
-// decide: one Decider for an issue's open choices, as ruled takes it; null when it died.
-const decide = async (n, choices, ph, tag = '') => ruled(await step(`${ctx()}
-Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${JEV ? ', and ask Jev the decision set for each' : ''}.${SETTLING ? `
+// decide: one Decider for an issue's open choices, as ruled takes it; null when it died. w: its wave (jevWave);
+// failed: why Jev didn't answer its issue's own triage ('': it did).
+const decide = async (n, choices, ph, w, failed = '', tag = '') => {
+  const word = await w.ask(failed)
+  return ruled(await step(`${ctx(word.jev)}
+Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${word.jev ? ', and ask Jev the decision set for each' : ''}.${SETTLING && word.jev ? `
 ${SETTLING} is set: a decision that is the owner's for that topic alone may settle, by the section's rule for it.
 Return in \`jev\`, under its id, Jev's whole route for every decision you settle, one no owner topic touches included: one without its route goes to the owner.` : ''}
 Decisions: ${JSON.stringify(choices)}`,
-  { agentType: 'batch-reader', label: `decide #${n}${tag}`, phase: ph, schema: DECIDE }), choices, n)
+  { agentType: 'batch-reader', label: `decide #${n}${tag}`, phase: ph, schema: DECIDE }), choices, n, word)
+}
 
-const triageOne = async (c) => {
+const triageOne = async (c, w) => {
   const n = c.number // the issue the script chose, never the number an agent reported
-  const t = await twice(() => step(`${ctx()}
-Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its claim, write the brief, list the files it will touch, its open decisions and what only the owner can do or supply${JEV ? ', and ask Jev the triage set' : ''}. If it is too large, post the sub-issues to split it into on the issue, in an Agent Split comment, and return the same as parts. Start from the brief saved on the issue, if there is one, and save yours there.`,
+  const t = await twice(() => step(`${ctx(w.jev)}
+Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its claim, write the brief, list the files it will touch, its open decisions and what only the owner can do or supply${w.jev !== false ? ', and ask Jev the triage set' : ''}. If it is too large, post the sub-issues to split it into on the issue, in an Agent Split comment, and return the same as parts. Start from the brief saved on the issue, if there is one, and save yours there.`,
     { agentType: 'batch-reader', label: `triage #${n}`, phase: 'Triage', schema: TRIAGE }))
   const s = { c, t, d: null, open: [], split: false }
+  s.failed = w.jev === false ? '' : jevError(t) // why Jev didn't answer this triage
   if (!t) { failing.push({ number: n, why: 'its triage died' }); return s }
   if (t.ready && t.parts.length > 1) {
     s.split = true
@@ -642,7 +722,7 @@ Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its cla
     return s
   }
   const choices = t.ready ? t.decisions.filter((x) => x.kind !== 'task') : []
-  if (choices.length) s.d = await decide(n, choices, 'Triage')
+  if (choices.length) s.d = await decide(n, choices, 'Triage', w, s.failed)
   s.open = questionsOf(s)
   await tell(n, c.title, s.open, s.d, choices, 'Triage')
   return s
@@ -702,7 +782,13 @@ const admitMore = (p) => {
 const choose = () => { const p = freshPick(); const { dropped } = admitMore(p); return { p, chosen: p.chosen, dropped } }
 
 // triageAll: these issues triaged at once. place: what came back, each in its issue's place in issues.
-const triageAll = (list) => parallel(list.map((c) => () => triageOne(c)))
+const triageAll = async (list) => {
+  const w = jevWave('Triage', `${list.map((c) => '#' + c.number).join(' ')}, triaged together`)
+  const got = await parallel(list.map((c) => () => triageOne(c, w)))
+  const of = got.filter(Boolean)
+  await w.end(of.map((s) => s.failed), of.map((s) => s.d && s.d.failed))
+  return got
+}
 const place = (list, got) => list.forEach((c, i) => { issues[issues.findIndex((s) => s.c.number === c.number)] = got[i] || blank(c) })
 
 // Triage goes on down the order until the round is full: questions and blockers can empty a first wave. A later wave
@@ -950,9 +1036,14 @@ const verifyAll = async (fs, rtag, sha) => {
   if (!fs.length) return []
   const [v1, js] = await Promise.all([
     refuteAll(fs, `refute ${rtag}`, sha, ''),
-    Promise.all(fs.map((f) => JEV ? command(`jev ${f.id}`, 'Review', `batch-jev --set finding --state-b64 ${b64({ finding: { text: f.finding, file: f.file, line: f.line }, issue: { title: issuesById[f.issue] ? issuesById[f.issue].title : '' } })}`,
+    Promise.all(fs.map((f) => JEV !== false ? command(`jev ${f.id}`, 'Review', `batch-jev --set finding --state-b64 ${b64({ finding: { text: f.finding, file: f.file, line: f.line }, issue: { title: issuesById[f.issue] ? issuesById[f.issue].title : '' } })}`,
       { json: JEVF, retry: false }).then((v) => v && { keep: v.route.keep, kind: v.route.kind, raw: v.answers }) : null)),
   ])
+  // A finding Jev failed on stands, and the round keeps why. A relay that died or mistyped the call (exit 65) says nothing
+  // of Jev. Answering every one of a pass's again, it is known to answer again.
+  const lost = fs.map((f) => lapses[`jev ${f.id}`]).filter((x) => x && !x.startsWith('(exit 65)'))
+  if (lost.length) jevFailed(jevSaid(lost[0]))
+  else if (js.some(Boolean)) JEV = true
   // A finding stands when either refuter fails to refute it; the second runs only over what the first refuted.
   const once = refutedIds(v1, fs)
   const asked = fs.filter((f) => once.has(f.id))
@@ -1071,12 +1162,12 @@ Paths builds may share (BATCH_SHARED_OK) that two or more of these issues had, m
 // earlier batch's finding of the same number. One the panel didn't get waits too, but is never read there: an answer
 // to the issue's other questions isn't one to it.
 const decideOpen = async (asks) => {
-  const back = []
-  await parallel([...new Set(asks.map((a) => a.f.issue))].map((n) => async () => {
+  const back = [], w = jevWave('Fix', `review pass ${round}`)
+  const failed = await parallel([...new Set(asks.map((a) => a.f.issue))].map((n) => async () => {
     const mine = asks.filter((a) => a.f.issue === n).map((a) => ({ ...a, id: `review-${A.batch}-${a.f.id.replace(/[^\w.-]+/g, '-')}` }))
     const choices = mine.map(({ id, u }) => ({ id, kind: 'question', question: u.question, recommendation: u.recommendation, sources: u.sources }))
     const tag = ` r${round}`
-    const d = await decide(n, choices, 'Fix', tag)
+    const d = await decide(n, choices, 'Fix', w, '', tag)
     const open = questionsOf({ t: { ready: true, decisions: choices }, d }).filter((q) => mine.some((m) => m.id === q.id))
     const sent = await tell(n, issuesById[n].title, open, d, choices, 'Fix', tag)
     for (const { f, id } of mine) {
@@ -1084,7 +1175,9 @@ const decideOpen = async (asks) => {
       if (q) onOwner.push({ ...f, q, asked: sent })
       else back.push({ ...f, answer: d.settled.find((x) => x.id === id).answer, fresh: true })
     }
+    return d && d.failed
   }))
+  await w.end([], failed)
   return back
 }
 // answersIn: the waiting findings whose issues the owner has answered, moved to answered; whether there are any. wait:
