@@ -54,8 +54,8 @@
 # (bash, python, …) reads it, and the quoted text after -m, --title, --body and the like, unless it holds a command
 # substitution. A PR body or a merge subject that names .claude, batch-land or cargo is no command.
 #
-# Issue text (titles, questions, answers, reasons, findings) reaches a script as one base64 argument (batch-panel --b64,
-# batch-jev --state-b64), never as plain text, so an issue's words neither trip nor fool this guard: standard base64
+# The workflow passes issue text by reference or as one base64 argument (batch-panel --b64, batch-jev --state-b64).
+# A reader's own decision JSON stays subject to the ordinary checks. Standard base64
 # has no space, hyphen, dot, colon, underscore or $, which every pattern here needs. The guard never decodes it. The
 # --sum <bytes>:<crc32> after it is digits, a colon and hex: no word a pattern here matches.
 #

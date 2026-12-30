@@ -305,6 +305,7 @@ function fakes(o) {
     // batch-panel ask: the questions on the panel, and the Decider's answers saved (o.settleFails: GitHub refused them).
     if (l.startsWith('ask ')) {
       if (o.askFails) return null
+      if (o.stepExit && prompt.includes('--from-step ')) return { exit: o.stepExit, out: 'panel: step unavailable' }
       const j = JSON.parse(b64(prompt))
       return J({ asked: j.questions.length, saved: o.settleFails ? 0 : j.answers.length, unsaved: o.settleFails && j.answers.length ? 'GitHub refused' : '' })
     }
@@ -331,7 +332,7 @@ function fakes(o) {
       if (o.triageDies === n) return null
       if (o.triageOnce === n && !died[n]) { died[n] = 1; return null }
       const files = (o.files && o.files[n]) || (n === 3 ? ['shared'] : n === 1 ? ['shared', 'f1'] : ['f' + n])
-      return { number: n, title: 't' + n, ready: n !== 4, why: n === 4 ? 'no acceptance' : '', brief: 'b', files, migration: false, area: 'pipeline', size: 1, decisions: [...((o.asks || [2]).includes(n) && (!answeredOn.has(n) || (o.askAgain || []).includes(n)) ? [{ id: 'd1', kind: 'question', question: "what's q", recommendation: 'r', sources: [] }] : []), ...((o.tasks || []).includes(n) && !answeredOn.has(n) ? [{ id: 't1', kind: 'task', question: 'plug it in', recommendation: '', sources: [] }] : [])], jev: {}, ...((o.triageJev || {})[n] ? { jev_error: o.triageJev[n] } : {}), parts: partsOf(o, n) }
+      return { number: n, title: 't' + n, ready: n !== 4, why: n === 4 ? 'no acceptance' : '', brief: 'b', files, migration: (o.migrations || []).includes(n), area: 'pipeline', size: 1, decisions: [...((o.asks || [2]).includes(n) && (!answeredOn.has(n) || (o.askAgain || []).includes(n)) ? [{ id: 'd1', kind: 'question', question: "what's q", recommendation: 'r', sources: [] }] : []), ...((o.tasks || []).includes(n) && !answeredOn.has(n) ? [{ id: 't1', kind: 'task', question: 'plug it in', recommendation: '', sources: [] }] : [])], jev: {}, ...((o.triageJev || {})[n] ? { jev_error: o.triageJev[n] } : {}), parts: partsOf(o, n) }
     }
     if (l.startsWith('decide')) {
       if (o.decideDies) return null
@@ -682,11 +683,20 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
 
   // Triage and the Decider.
   const boss = { escalate: true }
+  for (const code of [65, 66]) {
+    const test = await run({ ...boss, stepExit: code })
+    const tries = test.seen.filter((x) => x.label === 'ask #2')
+    check('a missing session alone permits the checked fallback (' + code + ')', tries.length === 2 &&
+      /--from-step /.test(tries[0].prompt) && /ask --issue 2 --b64 /.test(tries[1].prompt) === (code === 66) &&
+      b64(tries[0].prompt) === b64(tries[1].prompt))
+  }
   ;({ r, calls, prompts } = await run(boss))
+  check('readers get a numbered triage command and write decision JSON directly',
+    prompts['triage #2'].includes('batch-jev --set triage --issue 2') && prompts['decide #2'].includes("batch-jev --set decision --state '<json>'"))
   check('a question goes to the panel, and the rest builds', r.outcome === 'merged' && JSON.stringify(r.merged) === '[1,3]' && calls.includes('ask #2') && r.waiting[0].number === 2 && r.dropped.some((d) => d.number === 2 && /answer/.test(d.why)))
   check('  with the place of the option the Decider recommends', JSON.parse(b64(prompts['ask #2'])).questions[0].recommended === 1)
   check('it is on the panel before anything builds', calls.indexOf('ask #2') < calls.indexOf('build #1'))
-  check('its JSON as one base64 argument, in one plain command', /\nbatch-panel ask --issue 2 --b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(prompts['ask #2']) && /^\{"title":"t2","batch":"2026-12-05-1","questions":\[\{"id":"d1","kind":"question"/.test(b64(prompts['ask #2'])))
+  check('the command passes only a reference and checksum', /\nbatch-panel ask --issue 2 --from-step 2026-12-05-1 --sum \d+:[0-9a-f]{8}\nStep data /.test(prompts['ask #2']) && /^\{"title":"t2","batch":"2026-12-05-1","questions":\[\{"id":"d1","kind":"question"/.test(b64(prompts['ask #2'])))
   ;({ prompts } = await run({ unanswered: true }))
   check('a decision the Decider left unanswered goes to the owner, its words as they are', /unanswered/.test(b64(prompts['ask #2'])) && /what's q/.test(b64(prompts['ask #2'])))
   // An issue's words, in its title or a question, never trip the role agents' guard: it reads the heredoc as data.
@@ -695,8 +705,8 @@ const cmdLine = (p) => String(p || '').split('\n').pop()
   check('the title survives the encoding, UTF-8 and all', JSON.parse(b64(prompts['ask #2'])).title === hostile)
   check('and the round carries it', b64(prompts.round).includes('"batch":"2026-12-05-1"'))
   for (const l of ['ask #2', 'round']) {
-    const cmd = (prompts[l] || '').split(/unchanged[^\n]*:\n/)[1] || ''
-    check(`the guard passes the ${l} command with hostile issue text`, /^batch-panel [^\n]*--b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(cmd) && guardPasses(cmd))
+    const cmd = ((prompts[l] || '').split(/unchanged[^\n]*:\n/)[1] || '').split('\n')[0]
+    check(`the guard passes the ${l} command with hostile issue text`, /^batch-panel [^\n]*(?:--b64 '[A-Za-z0-9+/=]+'|--from-step 2026-12-05-1) --sum \d+:[0-9a-f]{8}$/.test(cmd) && guardPasses(cmd))
   }
   // With Jev off or down the Decider settles nothing, whatever it answers: its answer is the question's recommendation.
   for (const [how, o] of [['off', { noJev: true }], ['down', { jevDown: true }]]) {
@@ -1284,6 +1294,14 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('a dead triage is listed, not lost', r.dropped.some((d) => d.number === 1 && /triage died/.test(d.why)))
 
   // Blockers.
+  ;({ r, calls } = await run({ ...boss, order: [1, 2, 5, 6], asks: [2], blocked: { 5: [2], 6: [5] } }))
+  check('a same-wave owner wait saves the whole dependent chain', !calls.includes('triage #5') && !calls.includes('triage #6') && leftOf(5) === waitsOn(5, 2) && leftOf(6) === waitsOn(6, 5))
+  ;({ r, calls } = await run({ ...boss, order: [1, 2, 5], asks: [2], blocked: { 5: [2] }, answerSeq: [[2, 2]] }))
+  check('one recheck per answered blocker releases its child once', calls.filter((s) => s === 'triage #2').length === 2 && calls.filter((s) => s === 'triage #5').length === 1 && r.merged.includes(5))
+  ;({ r, calls } = await run({ order: [1, 2, 5], asks: [], migrations: [1, 2], blocked: { 5: [2] } }))
+  check('no read behind a second migration', !calls.includes('triage #5') && leftOf(5) === waitsOn(5, 2) && r.dropped.some((d) => d.number === 2 && d.kind === 'migration'))
+  ;({ r } = await run({ order: [1, 5, 6], asks: [], blocked: { 5: [1] } }, { max: 2 }))
+  check('a later independent issue cannot displace an earlier dependent', JSON.stringify(r.merged) === '[1,5]')
   ;({ r, calls } = await run({ order: [1, 5], blocked: { 5: [1] }, files: { 5: ['f1'] } }))
   check('a blocked issue builds only after its blocker merges', calls.indexOf('build #5') > calls.indexOf('merge #1'))
   check("a blocked issue may share its blocker's files", JSON.stringify(r.merged) === '[1,5]')
@@ -1328,7 +1346,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   ;({ r, calls } = await run({ leftovers: null }))
   check('a dead leftovers step is tried again, then stops nothing', r.outcome === 'merged' && calls.filter((c) => c === 'leftovers').length === 2)
   ;({ r, calls, prompts } = await run({}))
-  check("the Decider's answers are saved on the issue, by the panel's ask", /\nbatch-panel ask --issue 2 --b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(prompts['ask #2']) && JSON.stringify(JSON.parse(b64(prompts['ask #2'])).answers) === '[{"id":"d1","question":"what\'s q","answer":"r","sources":[]}]' && JSON.parse(b64(prompts['ask #2'])).questions.length === 0 && !calls.includes('ask #1'))
+  check("the Decider's answers are saved on the issue, by the panel's ask", /\nbatch-panel ask --issue 2 --from-step 2026-12-05-1 --sum \d+:[0-9a-f]{8}\nStep data /.test(prompts['ask #2']) && JSON.stringify(JSON.parse(b64(prompts['ask #2'])).answers) === '[{"id":"d1","question":"what\'s q","answer":"r","sources":[]}]' && JSON.parse(b64(prompts['ask #2'])).questions.length === 0 && !calls.includes('ask #1'))
   check('triage starts from the saved brief, and saves its own', /brief saved on the issue/.test(prompts['triage #1']))
   ;({ r } = await run({ settleFails: true }))
   check("a failed save doesn't hold the issue", r.merged.includes(2))
@@ -1361,8 +1379,9 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('the Jev finding step gets its exact command', /\nbatch-jev --set finding --state-b64 '[A-Za-z0-9+/=]+' --sum \d+:[0-9a-f]{8}$/.test(jp) && JSON.parse(b64(jp, '--state-b64')).finding.text.length > 0)
   check('  and no text of the finding outside its base64', jp && !jp.includes(JSON.parse(b64(jp, '--state-b64')).finding.text))
   check("a quote in the finding reaches Jev as written, off the command line", JSON.parse(b64(jp, '--state-b64')).finding.text === "it's a bug" && !/\nbatch-jev[^\n]*it's/.test(jp))
-  ;({ r } = await run({ findings: true, twoOnLine: true }))
+  ;({ r, prompts } = await run({ findings: true, twoOnLine: true }))
   check('two different findings on one line are both verified', r.review.found === 2)
+  check('one diagnosis still requires independent answers', prompts['fix r1'].includes('Keep each id separate') && JSON.parse(prompts['fix r1'].split('Findings: ')[1]).length === 2)
   ;({ r, calls } = await run({ findings: true, findRounds: 3 }))
   check('findings are fixed round after round until none is left', r.outcome === 'merged' && r.review.rounds === 4 && calls.filter((c) => /^fix r\d+$/.test(c)).length === 3 && calls.filter((c) => c === 'gate').length === 1)
   ;({ r, calls } = await run({ findings: true, sticky: true }))
@@ -2359,8 +2378,8 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     { label: 'draft', cmd: `batch-land --hold 9 ${H(1)}`, model: 'haiku', o: { landAlways: 9 }, n: 1, died: 2, no: 2, noOpt: { draftFails: true } },
     { label: 'hold 42', cmd: 'batch-land --hold 42 --keep-passed', model: 'haiku', o: { landing: [42] }, n: 1, died: 2 },
     { label: 'sync r2', cmd: 'batch-branch sync 1-batch-x', model: 'haiku', o: { landSeq: [4, 0] }, n: 1, died: 2, no: 1, noOpt: { syncRefused: true }, noBy: 'exit 1, which it takes' },
-    { label: 'ask #2', cmd: /^batch-panel ask --issue 2 --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 1, noOpt: { settleFails: true }, noBy: 'its answers unsaved' },
-    { label: 'ask #4', cmd: /^batch-panel ask --issue 4 --b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 2, noOpt: { askFails: true }, noBy: 'null' },
+    { label: 'ask #2', cmd: /^batch-panel ask --issue 2 --from-step 2026-12-05-1 --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 1, noOpt: { settleFails: true }, noBy: 'its answers unsaved' },
+    { label: 'ask #4', cmd: /^batch-panel ask --issue 4 --from-step 2026-12-05-1 --sum \d+:[0-9a-f]{8}$/, model: 'haiku', n: 1, died: 2, no: 2, noOpt: { askFails: true }, noBy: 'null' },
     { label: 'select', cmd: 'batch-scope --queue --max 22', model: 'sonnet', n: 1, died: 1 },
     { label: 'split #1', cmd: /^batch-split 1 --from-issue --sum \d+:[0-9a-f]{8}$/, model: 'haiku', o: { parts: { 1: ['a', 'b'] } }, n: 1, died: 2, no: 2, noOpt: { splitFails: true }, noBy: 'null' },
     { label: 'integration branch', cmd: "batch-branch setup 1 2026-12-05-1 origin/main --worktrees '/wt'", model: 'haiku', n: 1, died: 1 },
@@ -2466,6 +2485,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   // Merge main: batch-main merges, or leaves a conflict (exit 3) to the gater.
   ;({ r, calls, prompts } = await run({ mainSeq: ['conflict'] }))
   const mc = (await run({ mainSeq: ['conflict'] })).seen.find((x) => x.label === 'main conflict')
+  check('merge repair checks changes and tests from both sides', mc.prompt.includes('git log --merge --oneline') && mc.prompt.includes("both sides' directly affected tests"))
   check('a conflict with main is the gater\'s to resolve, by the Merge main section, then reviewed and gated', calls.indexOf('main conflict') === calls.indexOf('merge main') + 1 && mc.opts.agentType === 'batch:batch-gater' && /\nSection: Merge main\./.test(mc.prompt) && /Cargo\.lock/.test(mc.prompt) && calls.includes('slices r2') && count2(calls, 'gate') === 1 && r.outcome === 'merged' && r.reviewed_head === H(2))
   ;({ r, calls } = await run({ mainSeq: ['failed'] }))
   check('a merge of main that failed short of a conflict stops with its why, and no gater', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'main could not be merged in: origin/1-batch-x has diverged' && !calls.includes('main conflict') && !calls.includes('gate'))

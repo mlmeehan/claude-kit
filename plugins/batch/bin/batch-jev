@@ -2,6 +2,8 @@
 # Ask TypeSafe's Jev typed questions (the runbook, Jev): the batch workflow's agents use it for
 # triage, decisions and review findings.
 #
+#   batch-jev --set triage --issue N
+#       fetch exactly the title, body and label names from the project's issue, without a model copying them
 #   batch-jev --set triage|decision|finding < state.json
 #       stdin is the state; the set's questions come from lib/jev.json; prints the routed verdict (below)
 #   batch-jev --set triage|decision|finding --state '<json>'
@@ -46,7 +48,7 @@ set_name=""
 probe=0
 # bad_call EXIT WHY: refuses the call as malformed.
 bad_call() { echo "batch-jev: bad call: $2" >&2; exit "$1"; }
-usage() { bad_call 2 "usage: batch-jev [--set triage|decision|finding [--state '<json>' | --state-b64 '<base64>' --sum <bytes>:<crc32>] | --probe] < json"; }
+usage() { bad_call 2 "usage: batch-jev [--set triage --issue N | --set triage|decision|finding [--state '<json>' | --state-b64 '<base64>' --sum <bytes>:<crc32>] | --probe] < json"; }
 # quoted TEXT: what TypeSafe said, fit to be kept: one line, no control character, 200 characters at most, and no 8
 # characters in a row of the key, which an error can echo, whole or in part. The key goes before the cut, which could
 # otherwise leave a piece of it.
@@ -57,10 +59,13 @@ quoted() {
         | if length > 200 then .[:199] + "…" else . end' 2>/dev/null || echo "(its words can't be shown)"
 }
 args=("$@")
-state_arg="" has_state=0 state_b64="" has_b64=0 sum=""
+state_arg="" has_state=0 state_b64="" has_b64=0 sum="" issue=""
 while (($#)); do
     case $1 in
     --set) set_name=${2:-}; shift 2 || usage ;;
+    --issue)
+        [[ -z $issue && ${2:-} =~ ^[1-9][0-9]*$ ]] || usage
+        issue=$2; shift 2 ;;
     --state) state_arg=${2:-}; has_state=1; shift 2 || usage ;;
     --state-b64)
         [[ ${2:-} =~ ^[A-Za-z0-9+/]*={0,2}$ ]] || usage
@@ -72,6 +77,19 @@ while (($#)); do
 done
 ((has_state)) && [[ -z $set_name ]] && usage
 [[ $set_name =~ ^(triage|decision|finding)?$ ]] || usage
+if [[ -n $issue ]]; then
+    [[ $set_name == triage && $has_state == 0 && $probe == 0 && -z $sum ]] || usage
+    # Pass the closed projection on stdin, including through a key wrapper.
+    # No comments, user records, arbitrary fields or GitHub error text.
+    state_arg=$(cd "$BATCH_ROOT" && env -u TYPESAFE_API_KEY "$BATCH_GH" issue view "$issue" --json number,title,body,labels 2>/dev/null |
+        jq -ces --arg n "$issue" 'select(length == 1) | .[0] |
+          select((.number | tostring) == $n and (.title | type) == "string" and (.body | type) == "string" and
+            (.labels | type) == "array" and all(.labels[]; (.name | type) == "string")) |
+          {issue: {title, body, labels: [.labels[].name]}}' 2>/dev/null) ||
+        bad_call 2 "could not read the triage fields of issue #$issue"
+    args=(--set triage)
+    exec 0<<<"$state_arg"
+fi
 if ((has_b64)); then
     # Checked before the key is read or anything sent: a mistyped character would change what Jev judges.
     state_arg=$(batch_payload "$state_b64" "$sum") || bad_call $? "--state-b64 doesn't match its --sum, or one of them is malformed or missing"
