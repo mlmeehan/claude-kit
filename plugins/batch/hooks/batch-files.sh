@@ -12,8 +12,9 @@
 #
 #   batch-files.sh < hook input JSON
 #
-# Exits 2 with the reason on stderr to refuse, 0 otherwise. Input it can't read, and its own errors, pass: the Bash
-# guard and GitHub's ruleset still stand (the plugin's README, Safety).
+# Exits 2 with the reason on stderr to refuse, 0 otherwise. Input it can't read (a path that isn't a string too: it
+# names no file, and read as text it would be a relative one, refused when the cwd is under a .claude), and its own
+# errors, pass: the Bash guard and GitHub's ruleset still stand (the plugin's README, Safety).
 set -uo pipefail
 input=$(cat)
 here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
@@ -21,7 +22,7 @@ here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
 . "$here/../lib/guard.sh" 2>/dev/null || exit 0
 batch_guard_role
 [[ -n $role ]] || exit 0
-path=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input" 2>/dev/null) || exit 0
+path=$(jq -r '.tool_input | (.file_path | strings) // (.notebook_path | strings) // empty' <<<"$input" 2>/dev/null) || exit 0
 [[ -n $path ]] || exit 0
 cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 [[ -z $cwd ]] || cd "$cwd" 2>/dev/null || true
