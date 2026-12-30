@@ -315,24 +315,27 @@ const died = (label, what = `the ${label} step`) => (lapses[label] ? `${what} fa
 // a note the relay put after the JSON on that line is dropped, and logged. Another exit, or a last line that isn't JSON
 // of that shape, counts as a dead step: the agent relays, the script reads. check: a further test of the parsed JSON,
 // given the relay ({ exit, out }) too, which it must pass or the step is dead (the land verdict's exit is held to the
-// relayed one). retry: a dead step gets one more try (false: one try, whatever it answers). wait: the command waits, so
-// the prompt names the Bash timeout to pass. once: the prompt says to run it once. The model and effort are the role's
-// (haiku, low), unless the step names a model.
-const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, wait = false, once = false, note = '', check = null } = {}) => {
+// relayed one). failAt1: for a command that exits 0 with a fail (the gate, CI): the relay often gives that fail as exit
+// 1, so exit 1 is taken too, but only with whole JSON of that shape whose state is fail, and check still holds: a fail
+// only starts a repair. retry: a dead step gets one more try (false: one try, whatever it answers). wait: the command
+// waits, so the prompt names the Bash timeout to pass. once: the prompt says to run it once. The model and effort are
+// the role's (haiku, low), unless the step names a model.
+const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, wait = false, once = false, note = '', check = null, failAt1 = false } = {}) => {
   const one = async () => {
     const r = await step(`Run exactly this one command, its arguments unchanged${wait ? ', in the foreground with a Bash timeout of 600000 ms' : ''}${once ? ', once' : ''}, and return its exit code as exit and the last line it printed, exactly as printed, as out:
 ${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: ph, schema: CMD, ...(model ? { model } : {}) })
     if (!r) return null
-    if (exits && !exits.includes(r.exit)) {
+    let extra = false
+    const v = json ? jsonHead(String(r.out).trim().split('\n').pop(), () => { extra = true }) : null
+    const whole = v !== null && fits(v, json)
+    if (exits && !exits.includes(r.exit) && !(failAt1 && r.exit === 1 && whole && v.state === 'fail')) {
       const said = `(exit ${r.exit}): ${errorOf(r.out)}`
       if (lapses[label] !== said) log(`${label} failed ${said}`)
       lapses[label] = said
       return null
     }
     if (!json) { delete lapses[label]; return r }
-    let extra = false
-    const v = jsonHead(String(r.out).trim().split('\n').pop(), () => { extra = true })
-    if (v === null || !fits(v, json) || (check && !check(v, r))) return null
+    if (!whole || (check && !check(v, r))) return null
     if (extra) log(`relay for ${label} carried extra text`)
     delete lapses[label]
     return v
@@ -1214,18 +1217,19 @@ Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with
 }
 
 let gate = null, ship = null, ci = null, land = null, landed = false, cleanup = ''
-// gateRun: batch-gate --into <branch> --at <reviewed head>, a command step, asked up to GATE_TRIES times while its run is
-// pending: each ask waits up to BATCH_GATE_WAIT_S on the same run, which goes on between asks, and a run that finished
-// is never run again for that sha. Its word counts only at the reviewed head, its crc matching state, head and failed as
-// relayed: a relay can't compute a CRC-32, so a pass it made up, a character it miscopied, or a line of another head's is
-// a dead step, asked again within the tries. again: the first ask carries --again, which runs a finished gate once more
-// (a repair's rerun); the asks after it only wait on that run, and never send --again, which the script refuses while a
-// run goes on. Returns the last word it took (pending when the tries ran out), or null when every ask died.
+// gateRun: batch-gate --into <branch> --at <reviewed head>, a command step, asked up to GATE_TRIES times while its run
+// is pending: each ask waits up to BATCH_GATE_WAIT_S on the same run, which goes on between asks, and a run that
+// finished is never run again for that sha. A fail relayed as exit 1 is taken (failAt1). Its word counts only at the
+// reviewed head, its crc matching state, head and failed as relayed: a relay can't compute a CRC-32, so a pass it made
+// up, a character it miscopied, or a line of another head's is a dead step, asked again within the tries. again: the
+// first ask carries --again, which runs a finished gate once more (a repair's rerun); the asks after it only wait on
+// that run, and never send --again, which the script refuses while a run goes on. Returns the last word it took
+// (pending when the tries ran out), or null when every ask died.
 const gateRun = async (again) => {
   let g = null
   for (let i = 0; i < GATE_TRIES && !(g && g.state !== 'pending'); i++) {
     const v = await command('gate', 'Gate', `batch-gate --into ${setup.branch} --at ${reviewedHead}${again && i === 0 ? ' --again' : ''}`,
-      { json: GATE, retry: false, wait: true, check: (v) => v.head === reviewedHead && v.crc === sumOf({ state: v.state, head: v.head, failed: v.failed }) })
+      { json: GATE, retry: false, wait: true, failAt1: true, check: (v) => v.head === reviewedHead && v.crc === sumOf({ state: v.state, head: v.head, failed: v.failed }) })
     g = v || g
   }
   return g
@@ -1405,7 +1409,7 @@ const green = async ({ dirty = false } = {}) => {
       ci = null
       for (let i = 0; i < CI_TRIES && !(ci && ci.state !== 'pending'); i++) {
         ci = await command('ci', 'Ship', `batch-ci ${ship.pr} --wait`,
-          { json: CI, retry: false, wait: true })
+          { json: CI, retry: false, wait: true, failAt1: true })
         // CI's word on a head that isn't a full sha is no word: asked again.
         if (ci && ci.state !== 'pending' && !SHA_RE.test(ci.head)) ci = null
       }
