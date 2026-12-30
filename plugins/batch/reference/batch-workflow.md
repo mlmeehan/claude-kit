@@ -352,7 +352,7 @@ When the run names issues (a milestone differs as below), only they and what the
 
 ### Selection
 
-With no named issues and no milestone, `batch-scope --queue [--exclude <issues>] --max <n>` (with `--on <base>` for a round on a batch PR's branch) ranks the queue in code, as far down as two [triage](#triage) waves reach when they pass over no issue (`<n>` is 22 when `max` is 10; one passed over at the end of the order isn't replaced): the open issues labeled `ready-for-agent` or `needs-triage`, by a `P1` to `P3` label where there is one (none comes after `P3`), then how many of those issues wait on it, then age. It then skips as Scope does, and also skips one labeled `needs-info` or `ready-for-human`, or with open sub-issues or an open blocker outside the queue. `queue_empty` is true when nothing eligible is left past the order.
+With no named issues and no milestone, `batch-scope --queue [--exclude <issues>] --max <n>` (with `--on <base>` for a round on a batch PR's branch) ranks the queue in code, as far down as two [triage](#triage) waves reach when they pass over no issue (`<n>` is 22 when `max` is 10; one passed over at the end of the order isn't replaced): the open issues labeled `ready-for-agent` or `needs-triage`, by a `P1` to `P3` label where there is one (none comes after `P3`), then how many of those issues wait on it, then age. It then skips as Scope does, and also skips one labeled `needs-info` or `ready-for-human`, or with open sub-issues or an open blocker outside the queue (kind `blocker-outside`). A blocker in the queue counts as outside it while one of its sub-issues, at any depth, is open and not in the queue. `queue_empty` is true when nothing eligible is left past the order.
 
 ### Leftovers
 
