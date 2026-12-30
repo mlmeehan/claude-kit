@@ -29,6 +29,7 @@
 #                            each other part of the start, each read whatever the others found, so the workflow's
 #                            script decides on all of them (the runbook, Settings):
 #     jev_ok   with BATCH_JEV=1, whether Jev answers (batch-jev --probe); null when Jev is off, and nothing is asked
+#     jev_why  why it doesn't, when jev_ok is false: batch-jev's last line, whole. Else empty
 #     landing  the open PRs left labeled batch-landing (batch-scope --landing, asked twice when it fails), or null when
 #              they couldn't be listed
 #     preflight_ok  with BATCH_PREFLIGHT set, {"ok": bool, "why": "..."}: the command run once, as `bash -c`, from the
@@ -94,9 +95,18 @@ if [[ -n $t ]]; then
         problems+=("BATCH_PR_TITLE ($t) must be printable, at most 120 characters, with no quote, backquote, \$, \\, ;, &, |, < or >, and {batch} and {issues} its only fields")
 fi
 
+# jev_says: the Jev check. It fails when Jev doesn't answer, and prints why: batch-jev's own line, fit to be kept. What
+# another program said (a wrapper, BATCH_JEV_RUN) is left out: it may hold a secret.
+jev_says() {
+    local out
+    out=$("$here/batch-jev" --probe 2>&1 >/dev/null) && return 0
+    out=$(grep '^batch-jev: ' <<<"$out" | tail -1)
+    echo "${out:-batch-jev: it failed and gave no reason (run batch-jev --probe)}"
+    return 1
+}
 if ((check)); then
-    if [[ ${BATCH_JEV:-0} == 1 ]] && ! "$here/batch-jev" --probe >/dev/null 2>&1; then
-        problems+=("BATCH_JEV is 1, but Jev doesn't answer: run batch-jev --probe")
+    if [[ ${BATCH_JEV:-0} == 1 ]] && ! why=$(jev_says); then
+        problems+=("BATCH_JEV is 1, but Jev doesn't answer: ${why#batch-jev: }")
     fi
     ((${#problems[@]} == 0)) || { printf '%s\n' "${problems[@]}"; exit 1; }
     exit 0
@@ -108,9 +118,9 @@ settings=$(jq -nc --arg o "$BATCH_OWNER_PATHS" --arg j "${BATCH_JEV:-0}" --arg w
 settings=$(jq -c --arg f "${BATCH_WT_FREE:-}" '.wt_free = $f' <<<"$settings") || exit 2
 ((start)) || { echo "$settings"; exit 0; }
 # The start's other parts, each its own result: none decides whether another runs.
-jev_ok=null
+jev_ok=null jev_why=''
 if [[ ${BATCH_JEV:-0} == 1 ]]; then
-    if "$here/batch-jev" --probe >/dev/null 2>&1; then jev_ok=true; else jev_ok=false; fi
+    if jev_why=$(jev_says); then jev_ok=true; else jev_ok=false; fi
 fi
 # Only a list of PR numbers counts as listed; anything else is asked once more, then null.
 listed() {
@@ -151,5 +161,5 @@ if [[ -n ${BATCH_PREFLIGHT:-} ]]; then
     else why="exit $rc${last:+: $last}"; fi
     preflight_ok=$(jq -nc --argjson ok "$( ((rc == 0)) && echo true || echo false)" --arg w "$why" '{ok: $ok, why: $w}')
 fi
-jq -c --argjson j "$jev_ok" --argjson l "$landing" --argjson p "$preflight_ok" --argjson m "$milestone" --arg no "$not_open" \
-    '. + {jev_ok: $j, landing: $l, preflight_ok: $p, milestone: $m} | if $no == "" then . else .problems += [$no] end' <<<"$settings"
+jq -c --argjson j "$jev_ok" --arg jw "$jev_why" --argjson l "$landing" --argjson p "$preflight_ok" --argjson m "$milestone" --arg no "$not_open" \
+    '. + {jev_ok: $j, jev_why: $jw, landing: $l, preflight_ok: $p, milestone: $m} | if $no == "" then . else .problems += [$no] end' <<<"$settings"

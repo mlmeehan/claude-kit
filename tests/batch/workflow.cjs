@@ -205,6 +205,7 @@ function fakes(o) {
   // then o.prAlways, else it opens.
   const prSeq = [...(o.prSeq || [])]
   const prCheckSeq = [...(o.prCheckSeq || [])]
+  const jevChecks = [...(o.jevChecks || [])], downWhy = typeof o.jevDown === 'string' ? o.jevDown : 'TypeSafe answered HTTP 500'
   // The gate's runs by sha, each run started (its sha, " again" for --again), the gate's calls, the pushes it found, and
   // the gate repairs.
   const gates = { runs: { ...left.runs }, starts: [], calls: 0, moves: 0, repairs: 0 }
@@ -303,13 +304,19 @@ function fakes(o) {
     }
     if (l.startsWith('split ')) return o.splitFails ? null : J({ created: [71, 72] })
     if (l === 'settings') {
-      // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer) and the PRs
+      // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer, true or why) and the PRs
       // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
       // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set. o.settles: BATCH_SETTLE_TOPICS.
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, settle_topics: o.settles || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, settle_topics: o.settles || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, jev_why: !o.noJev && o.jevDown ? `batch-jev: ${downWhy}` : '', landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
       return o.settings === null ? null : J(v)
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
+    // The Jev check before a wave's Deciders: each takes the next of o.jevChecks ('up', or why it is down), then goes by
+    // o.jevDown, as batch-jev --probe prints it.
+    if (l === 'jev check') {
+      const x = jevChecks.length ? jevChecks.shift() : o.jevDown ? downWhy : 'up'
+      return x === 'up' ? J({ ok: true }) : { exit: 1, out: `batch-jev: ${x}` }
+    }
     if (l === 'scope' || l === 'select') {
       const v = { order: (o.order || [1, 2, 3, 4]).map((k) => ({ number: k, title: (o.titles || {})[k] || 't' + k, blocked_by: blocked[k] || [] })), parents: [], skipped: [], queue_empty: !!o.queueEmpty, ...(o.ignored ? { ignored: o.ignored } : {}) }
       return J(v)
@@ -318,7 +325,7 @@ function fakes(o) {
       if (o.triageDies === n) return null
       if (o.triageOnce === n && !died[n]) { died[n] = 1; return null }
       const files = (o.files && o.files[n]) || (n === 3 ? ['shared'] : n === 1 ? ['shared', 'f1'] : ['f' + n])
-      return { number: n, title: 't' + n, ready: n !== 4, why: n === 4 ? 'no acceptance' : '', brief: 'b', files, migration: false, area: 'pipeline', size: 1, decisions: [...((o.asks || [2]).includes(n) && (!answeredOn.has(n) || (o.askAgain || []).includes(n)) ? [{ id: 'd1', kind: 'question', question: "what's q", recommendation: 'r', sources: [] }] : []), ...((o.tasks || []).includes(n) && !answeredOn.has(n) ? [{ id: 't1', kind: 'task', question: 'plug it in', recommendation: '', sources: [] }] : [])], jev: {}, parts: partsOf(o, n) }
+      return { number: n, title: 't' + n, ready: n !== 4, why: n === 4 ? 'no acceptance' : '', brief: 'b', files, migration: false, area: 'pipeline', size: 1, decisions: [...((o.asks || [2]).includes(n) && (!answeredOn.has(n) || (o.askAgain || []).includes(n)) ? [{ id: 'd1', kind: 'question', question: "what's q", recommendation: 'r', sources: [] }] : []), ...((o.tasks || []).includes(n) && !answeredOn.has(n) ? [{ id: 't1', kind: 'task', question: 'plug it in', recommendation: '', sources: [] }] : [])], jev: {}, ...((o.triageJev || {})[n] ? { jev_error: o.triageJev[n] } : {}), parts: partsOf(o, n) }
     }
     if (l.startsWith('decide')) {
       if (o.decideDies) return null
@@ -797,6 +804,110 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     check('a value the script does not know turns nothing on', !('rulings' in r.measured))
     check("the Decider's section has the rule its prompt points to, and the retro's says where the topic goes", /`BATCH_SETTLE_TOPICS`/.test(section('Decider')) && /`\["product_direction"\]`/.test(section('Decider')) && /BATCH_SETTLE_TOPICS=product_direction/.test(section('Retro')))
     check("  and the README's Settings lists it", /^\| `BATCH_SETTLE_TOPICS` \| none \| .*`product_direction`.*`BATCH_JEV=1`/m.test(fs.readFileSync(path.join(plugin, 'README.md'), 'utf8')))
+  }
+  // Jev down: why is kept, and Jev is asked again before the Deciders run, one check for all that run side by side.
+  const CREDITS = 'TypeSafe answered HTTP 402: {"error": "out of credits"}'
+  const askedOf = (prompts, n) => JSON.parse(b64(prompts[`ask #${n}`]))
+  const roundOf = (prompts) => JSON.parse(b64(prompts.round))
+  const three = { asks: [1, 2, 3], order: [1, 2, 3] }
+  {
+    let { r, calls, prompts } = await run({ ...three, jevDown: CREDITS })
+    check('with Jev down at the start, one check before the wave\'s Deciders, not one for each', count2(calls, 'jev check') === 1 && [1, 2, 3].every((n) => calls.indexOf(`decide #${n}`) > calls.indexOf('jev check')))
+    check('  a command step that waits, its place in the round named', relayed(prompts['jev check']) && /\nbatch-jev --probe\n/.test(prompts['jev check']) && /with a Bash timeout of 600000 ms/.test(prompts['jev check']) && /#1 #2 #3/.test(prompts['jev check']))
+    check('  still down: each Decider is told so and to ask it nothing, and nothing settles', [1, 2, 3].every((n) => /Jev doesn't answer now: make no Jev call/.test(prompts[`decide #${n}`]) && !/ask Jev the decision set/.test(prompts[`decide #${n}`]) && askedOf(prompts, n).answers.length === 0 && askedOf(prompts, n).questions.length === 1) && r.outcome === 'nothing')
+    check('  each question says why, on the panel at once', [1, 2, 3].every((n) => askedOf(prompts, n).questions[0].why.includes(`Jev didn't answer (${CREDITS})`)))
+    check('  the record keeps the reason, and how many decisions went to the owner for it', JSON.stringify(r.jev_down) === JSON.stringify({ why: CREDITS, back: false, decisions: 3 }) && JSON.stringify(roundOf(prompts).jev_down) === JSON.stringify(r.jev_down) && r.measured.jev === false && !('without_jev' in r.measured))
+    check('  and next says it, quoted', r.next.includes(`Jev doesn't answer`) && r.next.includes(JSON.stringify(CREDITS)) && /3 decisions/.test(r.next))
+    // What the Decider sends itself says so too: with no Jev it sends every decision.
+    ;({ prompts } = await run({ jevDown: CREDITS, escalate: true }))
+    check("  also one the Decider sent itself, after its own reason", askedOf(prompts, 2).questions[0].why === `policy. Jev didn't answer (${CREDITS}): without it, every open decision comes to you.`)
+    // The relay of the check that dies is asked again; dead twice, Jev counts as down, for the reason known.
+    ;({ r, calls } = await run({ jevDown: CREDITS, deaths: { 'jev check': 2 }, jevChecks: ['up'] }))
+    check('  a check that dies twice leaves it down, for the reason it had', count2(calls, 'jev check') === 2 && r.jev_down.why === CREDITS && r.jev_down.back === false && r.waiting.some((w) => w.number === 2))
+    // Only batch-jev's own yes, at its own exit, is one: a relay that mistook the exit doesn't turn a refusal into it.
+    for (const [how, said, why] of [['a refusal relayed at exit 0', { exit: 0, out: `batch-jev: ${CREDITS}` }, CREDITS], ['no word at all', { exit: 0, out: '' }, 'it failed and gave no reason (run batch-jev --probe)']]) {
+      ;({ r, prompts } = await run({ jevDown: 'TypeSafe answered HTTP 500', raw: { 'jev check': said } }))
+      check(`  ${how} is no answer`, askedOf(prompts, 2).answers.length === 0 && r.measured.jev === false && r.jev_down.why === why)
+    }
+    // With no open decision there is nothing to ask it for.
+    ;({ r, calls } = await run({ asks: [], jevDown: CREDITS }))
+    check('  with no Decider to run, no check, and the reason is kept all the same', !calls.includes('jev check') && r.jev_down.why === CREDITS && r.jev_down.decisions === 0 && r.next.includes(JSON.stringify(CREDITS)))
+    // Down for good, each later wave asks once more; answering or off, nothing is asked and nothing said.
+    for (const [how, o] of [['answering', {}], ['off', { noJev: true }]]) {
+      const { r, calls, prompts } = await run({ ...three, ...o, findings: true })
+      check(`with Jev ${how}, no check and no notice`, !calls.includes('jev check') && !('jev_down' in r) && !('jev_down' in roundOf(prompts)) && !/Jev/.test(r.next) && !/didn't answer/.test(b64(prompts['ask #2'])))
+    }
+  }
+  // Back at the check: from there on the round is one whose Jev answered, in its prompts, its answers and its record.
+  {
+    const o = { ...three, jevDown: CREDITS, jevChecks: ['up'], findings: true }
+    let { r, calls, prompts, seen, logs } = await run(o)
+    check('with Jev back at the check, the Deciders ask it, and what they settle is settled', count2(calls, 'jev check') === 1 && [1, 2, 3].every((n) => /, and ask Jev the decision set for each\./.test(prompts[`decide #${n}`]) && !/Jev doesn't answer/.test(prompts[`decide #${n}`]) && askedOf(prompts, n).answers.length === 1 && !askedOf(prompts, n).questions.length) && r.outcome === 'merged')
+    check('  so are the findings put to it', calls.includes('jev 0 r1'))
+    check('  the record says it answered, that it had not, and that it cost no decision', r.measured.jev === true && !('without_jev' in r.measured) && JSON.stringify(roundOf(prompts).jev_down) === JSON.stringify({ why: CREDITS, back: true, decisions: 0 }))
+    check('  next says both', /Tell the owner that Jev didn't answer for part of this round, and does again, with the error it gave, "TypeSafe answered HTTP 402/.test(r.next) && !/decisions? went to them/.test(r.next))
+    check('  and the log', logs.some((x) => /^Jev answers again/.test(x)))
+    check("  no step that makes no Jev call says a word of it, so none changes when it comes back", seen.filter((x) => !/^(triage|decide|jev) /.test(x.label)).every((x) => !/Jev/.test(x.prompt)))
+    for (const how of ['any', 'prefix']) {
+      const { r: again, calls: made } = await run({ ...o, jevChecks: ['asked anew'], replay: { seen, how } })
+      check(`a resumed round (${how}) replays the check with the rest, and starts nothing anew`, JSON.stringify(again) === JSON.stringify(r) && made.length === calls.length)
+    }
+    // Back in time for one wave and not another: what each decision had is told apart.
+    ;({ r, calls, prompts, seen } = await run({ ...three, asks: [1, 2], askAgain: [1], answerSeq: [[1]], jevDown: CREDITS, jevChecks: [CREDITS, 'up'] }))
+    const checks2 = seen.filter((x) => x.label === 'jev check').map((x) => x.prompt)
+    check('  each later wave of Deciders has a check of its own while Jev is down', checks2.length === 2 && checks2[0] !== checks2[1] && calls.lastIndexOf('jev check') < calls.lastIndexOf('decide #1') && r.merged.includes(1) && !r.merged.includes(2))
+    check('  and the record names the decisions left without it, since what another settled stands', r.measured.jev === true && JSON.stringify(r.measured.without_jev) === '[{"number":2,"id":"d1"}]' && r.jev_down.back && r.jev_down.decisions === 1 && /: 1 decision went to them for it\. /.test(r.next))
+  }
+  // It stops answering while the round runs: whoever was using it says so, and the next Decider asks again.
+  {
+    const ERR = `batch-jev: ${CREDITS}`, two = [{ id: 'd1', kind: 'question', question: 'one', recommendation: 'r', sources: [] }, { id: 'd2', kind: 'question', question: 'two', recommendation: 's', sources: [] }]
+    const triage2 = { number: 2, title: 't2', ready: true, why: '', brief: 'b', files: ['f2'], migration: false, area: 'pipeline', size: 1, decisions: two, jev: {}, parts: [] }
+    const none = routeOf({ product_direction: 0.1 })
+    // A Decider that got one route and then the error: what has a route settles, the rest is the owner's.
+    let { r, calls, prompts } = await run({ order: [1, 2, 3], raw: { 'triage #2': triage2 }, decideSays: { settled: [{ id: 'd1', answer: 'a', sources: [] }, { id: 'd2', answer: 'b', sources: ['doc'] }], jev: { d1: none }, jev_error: ERR } })
+    check('a Decider Jev stopped answering settles only what has its route', !calls.includes('jev check') && askedOf(prompts, 2).answers.map((x) => x.id).join() === 'd1' && askedOf(prompts, 2).questions.map((x) => x.id).join() === 'd2' && r.waiting.some((w) => w.number === 2))
+    check('  the question says why', askedOf(prompts, 2).questions[0].why === `the Decider would answer as recommended, but settles nothing without Jev. Its sources: doc. Jev didn't answer (${CREDITS}): without it, every open decision comes to you.`)
+    check("  and so do the record, the panel's round and next", r.measured.jev === true && JSON.stringify(r.measured.without_jev) === '[{"number":2,"id":"d2"}]' && JSON.stringify(roundOf(prompts).jev_down) === JSON.stringify({ why: CREDITS, back: false, decisions: 1 }) && r.next.includes(JSON.stringify(CREDITS)))
+    // Findings are put to it all the same, and one it answers shows it is back: the review's Decider needs no check.
+    const review = { findings: true, undecides: true, order: [1, 2, 3], asks: [2] }
+    const sentOn = { settled: [], escalate: [{ id: 'd1', question: 'q', recommendation: 'r', options: [], recommended: -1, why: 'policy' }], jev_error: ERR }
+    ;({ r, calls, prompts } = await run({ ...review, decideSays: sentOn }))
+    check('  a finding it answers since shows it is back, with no check', calls.includes('jev 0 r1') && !calls.includes('jev check') && /ask Jev the decision set/.test(prompts['decide #1 r1']) && r.jev_down.back)
+    ;({ r, calls, prompts } = await run({ ...review, raw: { 'jev 0 r1': { exit: 1, out: ERR } }, decideSays: sentOn, jevChecks: ['up'] }))
+    check("  else the next Decider, a review pass's, is preceded by a check, and asks Jev if it answers", count2(calls, 'jev check') === 1 && calls.indexOf('jev check') > calls.indexOf('jev 0 r1') && calls.indexOf('jev check') < calls.indexOf('decide #1 r1') && /ask Jev the decision set/.test(prompts['decide #1 r1']) && r.jev_down.back && r.jev_down.decisions === 1)
+    // No error, or none in so many words: nothing changes.
+    for (const said of ['', ' none ', 'N/A']) {
+      ;({ r } = await run({ decideSays: { settled: [{ id: 'd1', answer: 'a', sources: [] }], jev_error: said } }))
+      check(`  a Decider's jev_error of ${JSON.stringify(said)} is no failure`, r.merged.includes(2) && !('jev_down' in r))
+    }
+    // What isn't batch-jev's own line is never kept: it could be anything's words.
+    ;({ r, prompts } = await run({ decideSays: { settled: [{ id: 'd1', answer: 'a', sources: [] }], jev_error: 'op: no access to SECRET' } }))
+    check("  its own words, or a wrapper's, are not kept", r.jev_down.why === 'it failed and gave no reason (run batch-jev --probe)' && !/SECRET/.test(JSON.stringify(r) + b64(prompts['ask #2']) + b64(prompts.round)))
+    ;({ r } = await run({ decideSays: { settled: [], jev_error: `x\nexit 1: batch-jev: ${'y'.repeat(900)} ${'/Us' + 'ers/someone'}/k` } }))
+    check('  and what is kept is one line, cut', !/\n/.test(r.jev_down.why) && r.jev_down.why.length <= 200 && /…$/.test(r.jev_down.why))
+    // Triage meets it first: its own Decider waits for a check, one for all such issues, and another issue's needs none.
+    ;({ r, calls, prompts } = await run({ ...three, triageJev: { 1: ERR, 3: ERR } }))
+    check('a triage Jev stopped answering has a check made before its Decider runs, one for the wave', count2(calls, 'jev check') === 1 && r.outcome === 'merged' && r.jev_down.back && r.jev_down.why === CREDITS)
+    ;({ r, calls, prompts } = await run({ ...three, triageJev: { 1: ERR }, jevChecks: ['TypeSafe answered HTTP 500'] }))
+    check('  still down, that Decider goes without, and one whose triage had it asks it still', /make no Jev call/.test(prompts['decide #1']) && /ask Jev the decision set/.test(prompts['decide #2']) && JSON.stringify(r.measured.without_jev) === '[{"number":1,"id":"d1"}]' && r.jev_down.why === 'TypeSafe answered HTTP 500')
+    ;({ r, calls } = await run({ asks: [], order: [1, 2, 3], triageJev: { 1: ERR } }))
+    check('  with no decision to make, no check, and the reason is kept', !calls.includes('jev check') && r.outcome === 'merged' && JSON.stringify(r.jev_down) === JSON.stringify({ why: CREDITS, back: false, decisions: 0 }))
+    // A finding step that fails says why too; the finding stands, as before, and a later pass still puts its own to Jev.
+    ;({ r, calls } = await run({ findings: true, raw: { 'jev 0 r1': { exit: 1, out: ERR } } }))
+    check('a finding Jev failed on keeps the reason, and stands', r.review.confirmed === 1 && r.outcome === 'merged' && r.jev_down.why === CREDITS && !calls.includes('jev check'))
+    ;({ r, calls } = await run({ findings: true, raw: { 'jev 0 r1': { exit: 65, out: "batch: the base64 argument doesn't match its --sum" } } }))
+    check("  but not one the relay mistyped, or whose relay died: that is no word of Jev's", r.review.confirmed === 1 && !('jev_down' in r) && !('jev_down' in (await run({ findings: true, raw: { 'jev 0 r1': null } })).r))
+    ;({ r, calls } = await run({ ...review, asks: [], raw: { 'jev 0 r1': { exit: 1, out: ERR } }, jevChecks: ['TypeSafe answered HTTP 500'] }))
+    check('  and the Decider of that pass is preceded by a check', count2(calls, 'jev check') === 1 && r.jev_down.why === 'TypeSafe answered HTTP 500' && r.jev_down.decisions === 1 && r.measured.jev === true)
+  }
+  // BATCH_SETTLE_TOPICS goes by the same word: on once Jev is back, off for a Decider that has none.
+  {
+    const product = routeOf({}), says = { settles: 'product_direction', jevDown: CREDITS, decideSays: { settled: [{ id: 'd1', answer: 'the short one', sources: [] }], jev: { d1: product } } }
+    let { r, prompts } = await run({ ...says, jevChecks: ['up'] })
+    check('with Jev back, the setting settles, and is told to the Decider, the issue and the record', /BATCH_SETTLE_TOPICS=product_direction is set: /.test(prompts['decide #2']) && askedOf(prompts, 2).answers[0].setting === 'BATCH_SETTLE_TOPICS=product_direction' && r.merged.includes(2)
+      && r.measured.jev === true && JSON.stringify(r.measured.rulings) === '[{"number":2,"id":"d1","by":"setting","setting":"BATCH_SETTLE_TOPICS=product_direction"}]')
+    ;({ r, prompts } = await run(says))
+    check('  still down, it settles nothing and is not named', !/BATCH_SETTLE_TOPICS/.test(prompts['decide #2']) && askedOf(prompts, 2).answers.length === 0 && r.measured.jev === false && !('rulings' in r.measured))
   }
   ;({ prompts } = await run({ decideDies: true }))
   check('so do those of a dead Decider', /Decider died/.test(b64(prompts['ask #2'])))
@@ -1519,7 +1630,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   ;({ r, calls } = await run({ findings: true, fixDies: true }))
   check('a fix step that keeps dying stops', r.outcome === 'escalated' && calls.filter((c) => /^fix r\d+$/.test(c)).length === 3)
   ;({ r, calls } = await run({ findings: true, jevDown: true }))
-  check('with Jev down, no Jev step runs and findings still verify', !calls.some((c) => c.startsWith('jev ')) && r.review.confirmed === 1)
+  check('with Jev down, no Jev step runs and findings still verify', !calls.some((c) => /^jev \d/.test(c)) && r.review.confirmed === 1)
 
   // Gate, owner paths and CI.
   // The gate is batch-gate --into, a command step; the gater only repairs a failure.
@@ -1726,7 +1837,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   ;({ r, calls, logs } = await run({ landing: [42], markedSays: 'unheld' }))
   check("one found open that can't be held is asked once more, then logged as unheld", count2(calls, 'hold 42') === 2 && logs.some((x) => /#42 is left .*couldn't be held/.test(x)) && r.outcome === 'merged')
   // The start's parts must agree with the settings: Jev asked only when on, the PRs listed as numbers.
-  for (const [why, over] of [['Jev on, not asked', { jev: true, jev_ok: null }], ['Jev off, yet asked', { jev: false, jev_ok: true }], ['PRs that are no numbers', { landing: ['x'] }], ['no landing part', { landing: undefined }],
+  for (const [why, over] of [['Jev on, not asked', { jev: true, jev_ok: null }], ['Jev down for no reason', { jev_ok: false, jev_why: '' }], ['Jev off, yet asked', { jev: false, jev_ok: true }], ['PRs that are no numbers', { landing: ['x'] }], ['no landing part', { landing: undefined }],
     ['a preflight set, not run', { preflight: 'check-it' }], ['a preflight run, none set', { preflight_ok: { ok: true, why: '' } }], ['a preflight with no word', { preflight: 'check-it', preflight_ok: { ok: 'yes' } }]]) {
     ;({ r, calls } = await run({ settings: over }))
     check(`a start with ${why} is a dead step, tried again, and the round fails before its claim`, r.outcome === 'failed' && r.step === 'settings' && count2(calls, 'settings') === 2 && !calls.includes('batch id'))
@@ -2100,7 +2211,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('a run given no id fails at its settings with batch null, and claims none', r.outcome === 'failed' && r.batch === null && calls.join() === 'settings')
   ;({ r, calls, seen } = await run({ jevDown: true, landing: [42] }))
   check('the steps before the claim are tagged batch=unclaimed, though the run was given an id', ['settings', 'hold 42', 'batch id'].every((l) => seen.find((x) => x.label === l).prompt.startsWith('[batch-step batch=unclaimed ')) && seen.find((x) => x.label === 'panel').prompt.startsWith('[batch-step batch=2026-12-05-1 '))
-  check('a Jev check that fails turns Jev off, and the run goes on', r.outcome === 'merged' && !calls.some((c) => c.startsWith('jev ')) && /Jev is off this run/.test(seen.find((x) => x.label === 'triage #1').prompt))
+  check('a Jev check that fails leaves Jev out, and the run goes on', r.outcome === 'merged' && !calls.some((c) => /^jev \d/.test(c)) && /Jev doesn't answer now: make no Jev call/.test(seen.find((x) => x.label === 'triage #1').prompt))
   // A command step's prompt is its tag and its command: the relay's rules are its agent definition's, and it reads no
   // runbook. Every other step reads its section through batch-runbook, and its prompt names the section.
   {
@@ -2181,6 +2292,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     { label: 'owner check', cmd: 'batch-land --owner 9', model: 'haiku', args: { land: false }, n: 1, died: 2 },
     { label: 'land', cmd: `batch-land 9 '${H(1)}'`, model: 'sonnet', n: 1, died: 1 },
     { label: 'parents', cmd: 'batch-parents 1 2 3', model: 'haiku', n: 1, died: 1 },
+    { label: 'jev check', cmd: 'batch-jev --probe', model: 'haiku', o: { jevDown: true }, n: 1, died: 2 },
     { label: 'jev 0 r1', cmd: /^batch-jev --set finding --state-b64 '[A-Za-z0-9+/]+=*' --sum \d+:[0-9a-f]{8}$/, model: 'haiku', o: { findings: true }, n: 1, died: 1 },
     { label: 'passed', cmd: 'batch-land --passed 9', model: 'haiku', args: { land: false }, n: 1, died: 2, no: 2, noOpt: { passedFails: true } },
     { label: 'draft', cmd: `batch-land --hold 9 ${H(1)}`, model: 'haiku', o: { landAlways: 9 }, n: 1, died: 2, no: 2, noOpt: { draftFails: true } },

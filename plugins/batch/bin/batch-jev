@@ -32,6 +32,8 @@
 # once), or else from what BATCH_JEV_KEY_CMD (a command such as a secret manager's read) prints. It never reaches argv,
 # a file or the output. Never send a user's data or a secret. Exits 0 on an answer, 1 when TypeSafe refused or failed, 2
 # on usage, 65 when --state-b64 doesn't match its --sum or has none (nothing is sent).
+# Why it failed is the last line on stderr, "batch-jev: ...", which a round keeps in its record and shows on the panel
+# (the runbook, Jev): one line, with no address in it, and what TypeSafe said only as quoted() below leaves it.
 set -euo pipefail
 here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=../lib/common.sh
@@ -39,6 +41,15 @@ here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
 set_name=""
 probe=0
 usage() { echo "usage: batch-jev [--set triage|decision|finding [--state '<json>' | --state-b64 '<base64>' --sum <bytes>:<crc32>] | --probe] < json" >&2; exit 2; }
+# quoted TEXT: what TypeSafe said, fit to be kept: one line, no control character, 200 characters at most, and no 8
+# characters in a row of the key, which an error can echo, whole or in part. The key goes before the cut, which could
+# otherwise leave a piece of it.
+quoted() {
+    printf '%s' "${1:0:4000}" | _BATCH_JEV_KEY=$TYPESAFE_API_KEY jq -Rrs 'env._BATCH_JEV_KEY as $k | ($k | length) as $n
+        | reduce (if $n < 8 then $k else range($n - 7) as $i | $k[$i:$i + 8] end) as $part (.; split($part) | join("\ue000"))
+        | gsub("\ue000[^\\s\"]*"; "<key>") | gsub("[\\p{C}\\s]+"; " ") | ltrimstr(" ") | rtrimstr(" ")
+        | if length > 200 then .[:199] + "…" else . end' 2>/dev/null || echo "(its words can't be shown)"
+}
 args=("$@")
 state_arg="" has_state=0 state_b64="" has_b64=0 sum=""
 while (($#)); do
@@ -89,10 +100,26 @@ else
 fi
 out=$(curl -sS --max-time 120 -w '\n%{http_code}' -X POST "${BATCH_JEV_URL:-https://api.typesafe.ai/v1/systemone}" \
     -H @<(printf 'Authorization: Bearer %s\n' "$TYPESAFE_API_KEY") -H 'Content-Type: application/json' \
-    --data-binary @- <<<"$req") || { echo "batch-jev: the request failed" >&2; exit 1; }
+    --data-binary @- <<<"$req") || {
+    # curl's own message names the address, so the last line has its exit in words instead.
+    rc=$?
+    case $rc in
+    6) how=': the address was not found' ;;
+    7) how=": it couldn't connect" ;;
+    28) how=': it timed out' ;;
+    35 | 60) how=': no secure connection' ;;
+    *) how='' ;;
+    esac
+    echo "batch-jev: the request failed$how (curl exit $rc)" >&2
+    exit 1
+}
 code=${out##*$'\n'}
 body=${out%$'\n'*}
-[[ $code == 200 ]] || { echo "batch-jev: TypeSafe answered HTTP $code: ${body:0:200}" >&2; exit 1; }
+if [[ $code != 200 ]]; then
+    said=$(quoted "$body")
+    echo "batch-jev: TypeSafe answered HTTP $code${said:+: $said}" >&2
+    exit 1
+fi
 if ((probe)); then echo '{"ok":true}'; exit 0; fi
 [[ -n $set_name ]] || { echo "$body"; exit 0; }
 
