@@ -117,8 +117,9 @@ SECOND = panel_address()
 # since Serve may be on all the same. A browser on this computer sends none of these.
 PROXIED = re.compile(r"(?i)x-forwarded-.*|forwarded|tailscale-.*")
 ENCODED = re.compile(r"=\?utf-8\?q\?[!->@-~]+\?=( =\?utf-8\?q\?[!->@-~]+\?=)*")
-# Whether `up` opens the page in the owner's browser when it starts the server: 1 or 0.
-OPEN = setting("BATCH_PANEL_OPEN", "1") != "0"
+# What `up` opens in the owner's browser when it starts the server: 1 the local address, 0 nothing, url the second one, for
+# a browser that isn't on this computer (the local one while there is no second address it can use).
+OPEN = {"0": "", "url": SECOND.origin or ADDRESS}.get(setting("BATCH_PANEL_OPEN", "1"), ADDRESS)
 CLOSE = "Close the issue"
 KINDS = ("question", "task", "notready", "stuck")
 SETTLED_MAX = 30  # the settled decisions the page lists, of as many rounds at most
@@ -684,7 +685,7 @@ def up(goal, milestone=None):
             # Only on a fresh start, so a round doesn't open another tab on a page the owner already has.
             opener = "open" if sys.platform == "darwin" else "xdg-open"
             with contextlib.suppress(OSError):
-                subprocess.Popen([opener, ADDRESS], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                subprocess.Popen([opener, OPEN], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     # The local address last: a round's log says the last line up printed (workflows/batch.js), and the second address can
     # name private things.
     if SECOND.origin:

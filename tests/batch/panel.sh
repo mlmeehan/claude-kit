@@ -670,6 +670,22 @@ PATH=$tmp/stub:$PATH BATCH_PANEL_OPEN=1 farpanel up --issues 5
 check "up prints the second address, then the local one" test "$(cat "$tmp/out")" = "$(printf 'https://%s\n%s' "$far" "$base4")"
 sleep 0.5
 check "  and opens only the local one" test "$(cat "$tmp/opened")" = "$base4"
+# BATCH_PANEL_OPEN=url is for a browser that isn't on this computer: the second address, or the local one with none set.
+fresh() { # fresh <function> [arg...]: up with no server running, BATCH_PANEL_OPEN=url, and what it opened in $tmp/opened
+    pkill -f "$tmp/p/bin/batch-panel serve"
+    for _ in $(seq 50); do curl -s "$base4/api/version" >/dev/null || break; sleep 0.1; done
+    rm -f "$tmp/opened"
+    PATH=$tmp/stub:$PATH BATCH_PANEL_OPEN=url "$@"
+    sleep 0.5
+}
+fresh farpanel up --issues 5
+check "with BATCH_PANEL_OPEN=url it opens only the second one" test "$(cat "$tmp/opened")" = "https://$far"
+check "  and still prints the local one last" test "$(tail -1 "$tmp/out")" = "$base4"
+url="https://$far/x" fresh farpanel up --issues 5
+check "  an address that can't be used isn't opened: the local one is" test "$(cat "$tmp/opened")" = "$base4"
+BATCH_STATE=$tmp/state4 BATCH_PANEL_PORT=$port4 fresh panel up --issues 5
+check "  with none set, the local one is" test "$(cat "$tmp/opened")" = "$base4"
+fresh farpanel up --issues 5
 was=$(pid4)
 farpanel up --issues 5
 check "up again with the same settings keeps the server, and prints both" test "$(pid4)/$(wc -l <"$tmp/out" | tr -d ' ')" = "$was/2"
