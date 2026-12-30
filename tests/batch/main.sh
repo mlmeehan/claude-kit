@@ -123,14 +123,38 @@ sed -i.bak 's/^five$/FIVE/' "$r/schema.py" && rm "$r/schema.py.bak"; g add -A; g
 run --into "$I" --since "$own"
 check "one file both changed, the branch after that commit, merges" test $rc = 0
 check "  and may hold a clash" clash true
+# The same change on both sides, as two migrations that raise one version number: once merged, the branch no longer
+# differs from main there.
+on_main version 5
+run --into "$I"
+echo 6 >"$w/version"; gw add -A; gw commit -qm "GH #9: version"; gw push -q origin "$I"
+own=$(gw rev-parse HEAD)
+on_main version 6
+run --into "$I" --since "$own"
+check "a file both changed alike may hold a clash" test "$rc $(field may_clash)" = "0 true"
+run --into "$I" --since "$own"
+check "  and asked again, though the branch has main's version now" test "$rc $(field may_clash)" = "0 true"
+# What the gater changed in a merge commit is the branch's own too; what the merge brought from main isn't.
+on_main orders.py "$(printf 'one\ntwo\nthree\nfour\nfive')"
+gw fetch -q origin; gw merge -q --no-ff --no-commit origin/main >/dev/null 2>&1
+sed -i.bak 's/^one$/ONE/' "$w/orders.py" && rm "$w/orders.py.bak"; gw add -A; gw commit -q --no-edit; gw push -q origin "$I"
+own=$(gw rev-parse HEAD)
+on_main a main4c
+run --into "$I" --since "$own"
+check "a file only main ever changed is none, though a merge brought it before" clash false
+on_main orders.py "$(printf 'one\ntwo\nthree\nfour\nFIVE')"
+for asked in once again; do
+    run --into "$I" --since "$own"
+    check "one the branch changed only as it merged main may hold a clash, asked $asked" test "$rc $(field may_clash)" = "0 true"
+done
 tip=$(gw rev-parse HEAD)
 # A SHA that isn't a commit of the branch's (a relay may miscopy one) rules no clash out, and never fails the merge.
-on_main a main4c
+on_main a main4d
 run --into "$I" --since 0123456789012345678901234567890123456789
 check "a --since git doesn't know merges all the same" test $rc = 0
 check "  ok, holding main" bash -c "tail -1 '$tmp/out' | jq -e .ok >/dev/null && git -C '$w' merge-base --is-ancestor origin/main HEAD"
 check "  and may clash, since nothing rules one out" clash true
-on_main a main4d
+on_main a main4e
 run --into "$I" --since "$(g rev-parse HEAD)"
 check "nor does a commit the branch doesn't hold rule one out" test "$rc $(field may_clash)" = "0 true"
 for cut in "${tip%?}" HEAD; do
@@ -139,7 +163,7 @@ for cut in "${tip%?}" HEAD; do
 done
 tip=$(gw rev-parse HEAD)
 echo int5 >"$w/b"; gw add -A; gw commit -qm "GH #8: b"; gw push -q origin "$I"
-on_main b main4e
+on_main b main4f
 run --into "$I" --since "$tip"
 check "a conflict says so, with --since too" says false true
 gw merge -q --no-edit origin/main >/dev/null 2>&1

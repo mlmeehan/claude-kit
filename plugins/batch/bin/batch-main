@@ -64,16 +64,18 @@ def worktree(root, branch):
 
 
 def may_clash(since, at):
-    """Whether main gained, since the branch's commit since, a file, or a change to one the branch changed too. Read
-    before the merge or after it alike: A...B is what B has of its own past where it left A."""
+    """Whether main gained, since the branch's commit since, a file, or a change to one the branch changed too. Each side
+    is read from its own commits, which the merge doesn't change, so it says the same before the merge or after it: a diff
+    of the branch against main would lose, once merged, a file both changed alike."""
     if not SHA.fullmatch(since) or not ok("merge-base", "--is-ancestor", since, "HEAD", at=at):
         return True
 
-    def changed(what, *how):
-        return set(git("diff", "--name-only", "--no-renames", *how, what, "--", at=at).splitlines())
+    def files(*args):
+        return set(git(*args, "--name-only", "--no-renames", "--", at=at).splitlines())
 
-    main = f"{since}...origin/main"
-    return bool(changed(main, "--diff-filter=A") or changed(main) & changed("origin/main...HEAD"))
+    main = ("diff", f"{since}...origin/main")
+    # -c: of a merge commit, only what differs from both its parents, so nothing that main alone brought.
+    return bool(files(*main, "--diff-filter=A") or files(*main) & files("log", "-c", "--format=", "origin/main..HEAD"))
 
 
 def out(code, ok_, conflict, why, head, clash=None):
