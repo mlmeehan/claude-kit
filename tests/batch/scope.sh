@@ -95,7 +95,11 @@ EOF
 chmod +x "$tmp/gh"
 export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state
 mkdir -p "$tmp/state"
-scope() { (cd "$tmp" && python3 -I "$root/batch-scope" "$@") >"$tmp/out" 2>"$tmp/err"; }
+# A checkout whose origin can be read and has no branch: batch-scope stops at one that can't.
+git init -q --bare "$tmp/bare.git"
+git init -q "$tmp/plain"
+git -C "$tmp/plain" remote add origin "$tmp/bare.git"
+scope() { (cd "$tmp/plain" && python3 -I "$root/batch-scope" "$@") >"$tmp/out" 2>"$tmp/err"; }
 q() { python3 -c "import json,sys; d=json.load(open('$tmp/out')); print($1)"; }
 is() { [[ $(q "$1") == "$2" ]] || { echo "  $1 = $(q "$1"), want $2" >&2; return 1; }; }
 
@@ -258,6 +262,12 @@ check "--on: the rest builds from main" is "{s['number']: s['why'] for s in d['s
 check "--on: which isn't final" is "[(s['kind'], s['final']) for s in d['skipped']]" "[('builds-from-main', False)]"
 rscope --named 50 --on origin/none
 check "--on: an unreadable branch exits 1" test $? = 1
+g remote set-url origin "$tmp/none.git"
+rscope --named 500 200 301
+check "origin unreadable: exits 1, rather than take each issue for free" test $? = 1
+check "  prints no order" test ! -s "$tmp/out"
+check "  and says so in one line, since a relay passes on the last" bash -c "[[ \$(wc -l <'$tmp/err') -eq 1 ]] && grep -q \"^scope: can't read origin's branches: .*none.git\" '$tmp/err'"
+g remote set-url origin "$tmp/origin.git"
 
 rscope --milestone 3 --on origin/51-batch-x
 check "--on: a milestone's round takes only what needs the branch" is "$(orders)" "[]"

@@ -59,9 +59,9 @@ may be ready, auto-merge on. The workflow holds each (batch-land --hold <pr> --k
 go on after the round chose it: {"number", "ok", "why"}, exit 0, or 3 when it is closed or has a label that skips it.
 
 Otherwise prints one JSON object (with --milestone, plus `milestone`): {"order": [{"number", "title", "blocked_by"}], "parents": [n], "skipped": [{"number", "kind", "final", "why"}],
-"finished": [{"number", "child"}], "queue_empty": bool}, and, only when there is one, `ignored`: [{"number", "branch"}]. Exits 0, 2 on usage, 1 when GitHub can't be read. Reads GitHub
-through batch-gh (BATCH_GH overrides it, for tests) and branches through `git ls-remote origin`. The issues come through
-GraphQL, CHUNK to a call: REST took three calls an issue.
+"finished": [{"number", "child"}], "queue_empty": bool}, and, only when there is one, `ignored`: [{"number", "branch"}]. Exits 0, 2 on usage, 1 when GitHub or
+origin's branches can't be read. Reads GitHub through batch-gh (BATCH_GH overrides it, for tests) and branches through
+`git ls-remote origin`. The issues come through GraphQL, CHUNK to a call: REST took three calls an issue.
 """
 import argparse
 import json
@@ -132,6 +132,17 @@ def carried_by(branch):
         sys.stderr.write(f"scope: git log origin/main..{branch} failed\n")
         sys.exit(1)
     return set(found)
+
+
+def origin_branches():
+    """`git ls-remote`'s lines for origin's branches. When they can't be read there is no scope: read as no branches, they
+    would let an issue already being worked on into the round."""
+    out = subprocess.run(["git", "ls-remote", "--heads", "origin"], capture_output=True, text=True)
+    if out.returncode != 0:
+        # On one line: the workflow's relay passes on only the last, and git's own last line doesn't name the cause.
+        sys.stderr.write(f"scope: can't read origin's branches: {' '.join(out.stderr.split())[:300]}\n")
+        sys.exit(1)
+    return out.stdout
 
 
 def is_empty(tip):
@@ -394,7 +405,7 @@ def main():
     open_prs = gh("pr", "list", "--state", "open", "--limit", "500", "--json", "number,headRefName,closingIssuesReferences")
     closing = {r["number"]: p["number"] for p in open_prs for r in (p.get("closingIssuesReferences") or [])}
     from_pr = {p.get("headRefName") for p in open_prs}
-    branches = subprocess.run(["git", "ls-remote", "--heads", "origin"], capture_output=True, text=True).stdout
+    branches = origin_branches()
     branched, ignored = set(), []
     for line in branches.splitlines():
         tip, name = line.split("\t")[0], line.split("\t")[-1].removeprefix("refs/heads/")
