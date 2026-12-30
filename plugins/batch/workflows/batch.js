@@ -534,7 +534,7 @@ const rulings = [], withoutJev = []
 // jevDown: what a Jev that didn't answer cost the round, for its record, the panel and next; null when it always did, or
 // is off. why: its last error; back: whether it answered since; decisions: how many went to the owner for it.
 const jevDown = () => (JEV.why ? { why: JEV.why, back: JEV.is === 'up', decisions: withoutJev.filter((x) => x.down).length } : null)
-const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, jev: JEV.seen, ...(SETTLING && JEV.seen ? { rulings } : {}), ...(JEV.seen && withoutJev.length ? { without_jev: withoutJev.map(({ number, id }) => ({ number, id })) } : {}), built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after, after_migration: c.turns.filter((k) => !c.shares.includes(k)) })) } }
+const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, jev: JEV.seen, ...(SETTLING && JEV.seen ? { rulings } : {}), ...(JEV.seen && withoutJev.length ? { without_jev: withoutJev.map(({ number, id }) => ({ number, id })) } : {}), built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after, after_migration: c.after.filter((k) => !c.shares.includes(k)) })) } }
 const finish = async ({ report = null, ...result }) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
   const silent = jevDown(), down = silent ? { jev_down: silent } : {}
@@ -779,7 +779,7 @@ const patternOf = (name, text) => {
 const GENERATED = patternOf('BATCH_GENERATED', conf.generated), SHARED_OK = patternOf('BATCH_SHARED_OK', conf.shared_ok)
 const unshared = (f) => [LOCKFILE, GENERATED, SHARED_OK].some((p) => p !== null && p.test(f))
 const MIGRATIONS = conf.migrations > 0 ? conf.migrations : 1
-const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: [] })
+const freshPick = () => ({ chosen: [], fileOwners: {} })
 const numbersIn = (p) => new Set(p.chosen.map((x) => x.number))
 const blank = (c) => ({ c, t: null, d: null, open: [], split: false }) // an issue with no triage
 const missingFor = (n, held) => blockersOf[n].filter((b) => !held.has(b))
@@ -797,16 +797,15 @@ const admitMore = (p) => {
     const waitsOn = blockersOf[n], missing = missingFor(n, inRound)
     if (missing.length) { dropped.push(waitsFor(n, missing)); continue }
     if (p.chosen.length >= MAX) { dropped.push(noRoom(n)); continue }
-    if (t.migration && p.migrations.length >= MIGRATIONS) { dropped.push({ number: n, kind: 'migration', why: MIGRATIONS === 1 ? 'second migration' : `more migrations than BATCH_MIGRATIONS takes (${MIGRATIONS})` }); continue }
+    const migrations = t.migration ? p.chosen.filter((x) => x.migration).map((x) => x.number) : []
+    if (migrations.length >= MIGRATIONS) { dropped.push({ number: n, kind: 'migration', why: MIGRATIONS === 1 ? 'second migration' : `more migrations than BATCH_MIGRATIONS takes (${MIGRATIONS})` }); continue }
     const shared = t.files.filter((f) => !unshared(f))
-    // after: what it builds after, beside its blockers: shares, for a file of theirs, and turns, for a migration. The
-    // round's earlier migrations are its own to read, a blocker's among them (migrations).
+    // after: what it builds after, beside its blockers: shares, those it shares a file with, and migrations, the round's
+    // earlier ones when it adds one (a blocker's among them there: its own to read too).
     const inOrder = (xs) => [...new Set(xs)].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
-    const shares = inOrder(shared.flatMap((f) => p.fileOwners[f] || [])), migrations = t.migration ? [...p.migrations] : []
-    const turns = inOrder(migrations), after = inOrder([...shares, ...turns])
+    const shares = inOrder(shared.flatMap((f) => p.fileOwners[f] || [])), after = inOrder([...shares, ...migrations])
     shared.forEach((f) => { (p.fileOwners[f] = p.fileOwners[f] || []).push(n) })
-    if (t.migration) p.migrations.push(n)
-    const entry = { ...t, number: n, title: c.title, blocked_by: waitsOn, after, shares, turns, migrations, settled: d ? d.settled : [], jev_decide: d ? d.jev : null }
+    const entry = { ...t, number: n, title: c.title, blocked_by: waitsOn, after, shares, migrations, settled: d ? d.settled : [], jev_decide: d ? d.jev : null }
     p.chosen.push(entry); added.push(entry); inRound.add(n)
   }
   // Those left untriaged, by what the round holds now. One with nothing missing and room for it is triaged next
@@ -915,9 +914,9 @@ const lateJoin = async (ph, last = false) => {
 // Answers given while the rest was triaged count before anything builds.
 await lateJoin('Triage')
 log(`chosen ${chosen.map((c) => '#' + c.number).join(' ') || 'none'}; ${dropped.length} left for a later round`)
-for (const [what, of] of [['sharing files', 'shares'], ['migrations', 'turns']]) {
-  const ordered = chosen.filter((c) => c[of].length)
-  if (ordered.length) log(`${what}, built in turn: ${ordered.map((c) => `#${c.number} after ${c[of].map((k) => '#' + k).join(' ')}`).join('; ')}`)
+for (const [what, field] of [['sharing files', 'shares'], ['migrations', 'migrations']]) {
+  const ordered = chosen.map((c) => ({ n: c.number, after: c.after.filter((k) => c[field].includes(k)) })).filter((x) => x.after.length)
+  if (ordered.length) log(`${what}, built in turn: ${ordered.map((x) => `#${x.n} after ${x.after.map((k) => '#' + k).join(' ')}`).join('; ')}`)
 }
 if (!chosen.length) return finish({ ...common, outcome: 'nothing' })
 
@@ -1364,16 +1363,14 @@ Section: Repair. On ${setup.branch} (worktree ${setup.worktree}): ${what}`,
 const migrating = merged.filter((n) => issuesById[n] && issuesById[n].migration)
 const mergeMain = async () => {
   const asks = migrating.length > 0
-  const whose = asks ? `Of this round, ${migrating.map((n) => '#' + n).join(', ')} ${migrating.length === 1 ? 'has' : 'have'} a migration. What main gained since they were last known to fit it: git diff ${fitsMain}...origin/main. Where a migration there clashes with the round's, renumber the round's own, never main's, and keep their order (Merge main, Migrations).` : ''
+  const gater = (label, what) => twice(async () => headless(await step(`${ctx()}
+Section: Merge main. ${what}`, { agentType: 'batch-gater', label, phase: 'Gate', schema: MAIN })))
+  const renumber = asks ? `Of this round, ${migrating.map((n) => '#' + n).join(', ')} ${migrating.length === 1 ? 'has' : 'have'} a migration. What main gained since they were last known to fit it: git diff ${fitsMain}...origin/main. Where a migration there clashes with the round's, renumber the round's own, never main's, and keep their order (Merge main, Migrations).` : ''
   const m = await twice(async () => headless(await command('merge main', 'Gate', `batch-main --into ${setup.branch}${asks ? ` --since ${fitsMain}` : ''}`,
     { json: MAINED, exits: [0, 1, 3], retry: false, check: (v) => !asks || !v.ok || v.may_clash !== null })))
-  const r = m && m.conflict ? await twice(async () => headless(await step(`${ctx()}
-Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it. Before staging, inspect git log --merge --oneline for the affected issues on both sides. Check each side's invariants and run both sides' directly affected tests.${asks ? `\n${whose}` : ''}`,
-    { agentType: 'batch-gater', label: 'main conflict', phase: 'Gate', schema: MAIN }))) : m
+  const r = m && m.conflict ? await gater('main conflict', `${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it. Before staging, inspect git log --merge --oneline for the affected issues on both sides. Check each side's invariants and run both sides' directly affected tests.${asks ? `\n${renumber}` : ''}`) : m
   if (!r || !r.ok) return { ok: false, why: `main could not be merged in: ${r ? r.why : m ? 'the step died' : died('merge main', 'the step')}` }
-  const fit = r === m && m.may_clash ? await twice(async () => headless(await step(`${ctx()}
-Section: Merge main. batch-main merged origin/main into ${setup.branch} (worktree ${setup.worktree}) with no conflict and pushed it, but it may have brought a migration that clashes. ${whose} When none clashes, change nothing.`,
-    { agentType: 'batch-gater', label: 'main migrations', phase: 'Gate', schema: MAIN }))) : r
+  const fit = r === m && m.may_clash ? await gater('main migrations', `batch-main merged origin/main into ${setup.branch} (worktree ${setup.worktree}) with no conflict and pushed it, but it may have brought a migration that clashes. ${renumber} When none clashes, change nothing.`) : r
   if (!fit || !fit.ok) return { ok: false, why: `main is merged in, but its migrations and the round's aren't settled: ${fit ? fit.why : 'the step died'}` }
   fitsMain = same(fit.head, reviewedHead) ? reviewedHead : '' // moved: the next review's, which reads what this left
   return { ok: true, why: '', head: fit.head }
