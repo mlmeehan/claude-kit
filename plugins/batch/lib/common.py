@@ -21,6 +21,7 @@ import subprocess
 import sys
 import zlib
 from pathlib import Path
+from typing import NamedTuple
 
 LIB = Path(__file__).resolve().parent
 BIN = LIB.parent / "bin"
@@ -120,14 +121,19 @@ _PANEL_URL = re.compile(r"https://(?=[a-z0-9.-]{1,253}(?:[:/]|$))((?:[a-z0-9](?:
                         r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([0-9]{1,5}))?/?")
 
 
+class PanelAddress(NamedTuple):
+    origin: str  # as a browser gives it, the host lowercase and port 443 left out; "" when it is unset or can't be used
+    host: str  # the origin's, with its port, as Host gives it; "" likewise
+    users: frozenset  # the logins listed, apart by commas or spaces
+    problems: list  # what is wrong, one string each
+
+
 def panel_address():
-    """BATCH_PANEL_URL and BATCH_PANEL_USERS, as (origin, users, problems): the origin a browser gives a page there, its
-    host lowercase and port 443 left out, or "" when the address is unset or can't be used; the logins listed, apart by
-    commas or spaces; and what is wrong, one string each. Both can name private things, so a problem names the setting,
-    never its value."""
+    """BATCH_PANEL_URL and BATCH_PANEL_USERS, as a PanelAddress. Both can name private things, so a problem names the
+    setting, never its value."""
     url, users = setting("BATCH_PANEL_URL"), frozenset(re.split(r"[\s,]+", setting("BATCH_PANEL_USERS"))) - {""}
     if not url:
-        return "", users, []
+        return PanelAddress("", "", users, [])
     m = _PANEL_URL.fullmatch(url.lower()) if url.isascii() else None
     port = int(m.group(2) or 443) if m else 0
     out = []
@@ -135,7 +141,10 @@ def panel_address():
         out.append("BATCH_PANEL_URL isn't https://<full host name>, with :<port> unless it is 443 and nothing after it: the panel answers no second address")
     if not users:
         out.append("BATCH_PANEL_URL is set, but BATCH_PANEL_USERS names nobody: list the Tailscale logins that may use the panel there. Until then it answers no second address")
-    return ("" if out else f"https://{m.group(1)}" + (f":{port}" if port != 443 else "")), users, out
+    if out:
+        return PanelAddress("", "", users, out)
+    host = m.group(1) + (f":{port}" if port != 443 else "")
+    return PanelAddress(f"https://{host}", host, users, [])
 
 
 # The integration branch's name: BATCH_BRANCH_FORMAT, {lead} the lead issue's number and {batch} the batch id in it,

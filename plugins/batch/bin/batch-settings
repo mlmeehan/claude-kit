@@ -77,7 +77,7 @@ port=${BATCH_PANEL_PORT:-8790}
     problems+=("BATCH_PANEL_PORT ($port) isn't a port number")
 while IFS= read -r p; do problems+=("$p"); done < <(batch_land_problems; batch_gate_problems)
 # The branch names' settings and the panel's second address, read as lib/common.py reads them.
-while IFS= read -r p; do [[ -n $p ]] && problems+=("$p"); done < <(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print("\n".join(common.branch_problems() + common.panel_address()[2]))' "$here/../lib" 2>/dev/null || echo "BATCH_BRANCH_FORMAT, BATCH_ISSUE_BRANCH and BATCH_PANEL_URL couldn't be checked (python3)")
+while IFS= read -r p; do [[ -n $p ]] && problems+=("$p"); done < <(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print("\n".join(common.branch_problems() + common.panel_address().problems))' "$here/../lib" 2>/dev/null || echo "BATCH_BRANCH_FORMAT, BATCH_ISSUE_BRANCH and BATCH_PANEL_URL couldn't be checked (python3)")
 BATCH_PREFLIGHT_S=${BATCH_PREFLIGHT_S:-120}
 [[ $BATCH_PREFLIGHT_S =~ ^[1-9][0-9]{0,2}$ ]] && ((BATCH_PREFLIGHT_S <= 300)) ||
     problems+=("BATCH_PREFLIGHT_S ($BATCH_PREFLIGHT_S) isn't a whole number of seconds from 1 to 300")

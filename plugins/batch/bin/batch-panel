@@ -109,9 +109,8 @@ DIR = STATE
 PORT = int(setting("BATCH_PANEL_PORT", "8790"))
 # The page's address: the IPv4 loopback the server binds, never localhost, which may resolve to ::1 first.
 ADDRESS = f"http://127.0.0.1:{PORT}"
-# The second address, for the owner's other devices through Tailscale Serve, "" when there is none: its origin, and the
-# logins that may use the page there.
-FAR, USERS, _ = panel_address()
+# The second address, for the owner's other devices through Tailscale Serve, and the logins that may use the page there.
+SECOND = panel_address()
 # What a request carries once a proxy passed it on. Serve picks where a request goes by its TLS name, not its Host, so any
 # device that reaches it can ask for the local address: one that came so is refused there, with BATCH_PANEL_URL unset too,
 # since Serve may be on all the same. A browser on this computer sends none of these.
@@ -125,7 +124,7 @@ SETTLED_MAX = 30  # the settled decisions the page lists, of as many rounds at m
 BATCH_HEAD = BATCH_BRANCH
 # The server's version: `up` replaces one started from other code, or with another second address or other logins there,
 # which only this hash says anything of.
-VERSION = hashlib.sha256(Path(__file__).read_bytes() + json.dumps([FAR, sorted(USERS)]).encode()).hexdigest()[:12]
+VERSION = hashlib.sha256(Path(__file__).read_bytes() + json.dumps([SECOND.origin, sorted(SECOND.users)]).encode()).hexdigest()[:12]
 TOKEN = secrets.token_urlsafe(24)
 PASSED = setting("BATCH_PASSED_LABEL", "batch-passed")
 LANDING = "batch-landing"  # batch-land's marker
@@ -563,19 +562,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # localhost too: a page bookmarked before the address was 127.0.0.1 still works.
         return [f"{h}:{self.server.server_address[1]}" for h in ("127.0.0.1", "localhost")]
 
-    def origins(self):
-        """The origins a change may come from at the address this request is for; none when it isn't answered there."""
+    def may_ask(self):
+        """Whether the panel answers this request at all, reads included: one for a local name that no proxy passed on, or
+        one for the second address from a login listed."""
         host = self.headers.get("Host")
         if host in self.names():
-            if any(PROXIED.fullmatch(k) for k in self.headers):
-                return []
-            return [f"http://{n}" for n in self.names()]
-        if FAR and host == FAR.removeprefix("https://") and login(self.headers.get_all("Tailscale-User-Login", [])) in USERS:
-            return [FAR]
-        return []
+            return not any(PROXIED.fullmatch(k) for k in self.headers)
+        return bool(SECOND.host) and host == SECOND.host and login(self.headers.get_all("Tailscale-User-Login", [])) in SECOND.users
+
+    def from_page(self):
+        """Whether a request that may ask comes from the panel's own page: the origin of the address it is for, and the
+        page's token."""
+        local = self.headers.get("Host") in self.names()
+        origins = [f"http://{n}" for n in self.names()] if local else [SECOND.origin]
+        return self.headers.get("Origin") in origins and secrets.compare_digest(self.headers.get("X-Panel-Token", ""), TOKEN)
 
     def do_GET(self):
-        if not self.origins():
+        if not self.may_ask():
             return self.send(403, {"error": "not this address"})
         if self.path == "/":
             # Only the page's own <style> and <script>, by a nonce new on each load, and fetches to this server.
@@ -590,7 +593,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send(404, {"error": "no such page"})
 
     def do_POST(self):
-        if self.headers.get("Origin") not in self.origins() or not secrets.compare_digest(self.headers.get("X-Panel-Token", ""), TOKEN):
+        if not (self.may_ask() and self.from_page()):
             return self.send(403, {"error": "Reload the page: it is from an earlier start of the panel."})
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -683,8 +686,8 @@ def up(goal, milestone=None):
                 subprocess.Popen([opener, ADDRESS], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     # The local address last: a command step answers with the last line up printed, which goes in the round's log and
     # files, and the second address can name private things.
-    if FAR:
-        print(FAR)
+    if SECOND.origin:
+        print(SECOND.origin)
     print(ADDRESS)
 
 
