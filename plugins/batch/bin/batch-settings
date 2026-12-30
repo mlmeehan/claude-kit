@@ -14,7 +14,9 @@
 #     settle_topics  BATCH_SETTLE_TOPICS (empty: none): the owner topic the Decider may settle a decision on
 #     problems     what --check finds, but Jev, which --start asks (jev_ok)
 #   batch-settings --check   checks them without claiming or changing anything: the gate is set, BATCH_OWNER_PATHS,
-#                            BATCH_GENERATED and BATCH_SHARED_OK are patterns grep -E accepts, the panel port is a port, the land settings are sound (lib/
+#                            BATCH_GENERATED and BATCH_SHARED_OK are patterns grep -E accepts, the panel port is a port, BATCH_PANEL_URL, when set, is an https address and
+#                            BATCH_PANEL_USERS names who may use it (lib/common.py's panel_address; the line never
+#                            says either value, which can be private), the land settings are sound (lib/
 #                            common.sh's batch_land_problems: BATCH_LAND gh, ready or command (with BATCH_LAND_CMD set),
 #                            BATCH_LAND_EXITS N=next words, its waits whole seconds above
 #                            0 (BATCH_LAND_CALL_S 1 to 60), the settle shorter than the wait, the two together 540 s or under), the
@@ -73,8 +75,8 @@ port=${BATCH_PANEL_PORT:-8790}
 [[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) ||
     problems+=("BATCH_PANEL_PORT ($port) isn't a port number")
 while IFS= read -r p; do problems+=("$p"); done < <(batch_land_problems; batch_gate_problems)
-# The branch names' settings, read as lib/common.py reads them.
-while IFS= read -r p; do [[ -n $p ]] && problems+=("$p"); done < <(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print("\n".join(common.branch_problems()))' "$here/../lib" 2>/dev/null || echo "BATCH_BRANCH_FORMAT and BATCH_ISSUE_BRANCH couldn't be checked (python3)")
+# The branch names' settings and the panel's second address, read as lib/common.py reads them.
+while IFS= read -r p; do [[ -n $p ]] && problems+=("$p"); done < <(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print("\n".join(common.branch_problems() + common.panel_address()[2]))' "$here/../lib" 2>/dev/null || echo "BATCH_BRANCH_FORMAT, BATCH_ISSUE_BRANCH and BATCH_PANEL_URL couldn't be checked (python3)")
 BATCH_PREFLIGHT_S=${BATCH_PREFLIGHT_S:-120}
 [[ $BATCH_PREFLIGHT_S =~ ^[1-9][0-9]{0,2}$ ]] && ((BATCH_PREFLIGHT_S <= 300)) ||
     problems+=("BATCH_PREFLIGHT_S ($BATCH_PREFLIGHT_S) isn't a whole number of seconds from 1 to 300")

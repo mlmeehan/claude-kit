@@ -5,7 +5,7 @@ turns telemetry off.
 
   sys.path.insert(0, <the plugin's lib/>)
   from common import ROOT, STATE, GH, LIB, BIN, setting, issues_logged, SKIP_KINDS, skip_label, payload, BadSum, SUM_EXIT,
-                     gate_problems
+                     gate_problems, panel_address
 
 Exits 2, after one line on stderr, when the current folder is in no git repository or the project has no settings file.
 
@@ -111,6 +111,31 @@ def gate_problems():
     if _SECONDS.fullmatch(wait) and int(wait) > 540:
         out.append(f"BATCH_GATE_WAIT_S ({wait}) is over 540: one batch-gate call has to end inside the workflow's 600 s Bash call")
     return out
+
+
+# The panel's second address, for the owner's other devices through Tailscale Serve (batch-panel): BATCH_PANEL_URL, off
+# when unset. A full host name, since a browser sends that name as Host and Origin: letters, digits and hyphens, with a
+# dot, and the last part no number, so neither localhost nor an IP address.
+_PANEL_URL = re.compile(r"https://(?=[a-z0-9.-]{1,253}(?:[:/]|$))((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?![0-9]+(?:[:/]|$))"
+                        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([0-9]{1,5}))?/?")
+
+
+def panel_address():
+    """BATCH_PANEL_URL and BATCH_PANEL_USERS, as (origin, users, problems): the origin a browser gives a page there, its
+    host lowercase and port 443 left out, or "" when the address is unset or can't be used; the logins listed, apart by
+    commas or spaces; and what is wrong, one string each. Both can name private things, so a problem names the setting,
+    never its value."""
+    url, users = setting("BATCH_PANEL_URL"), frozenset(re.split(r"[\s,]+", setting("BATCH_PANEL_USERS"))) - {""}
+    if not url:
+        return "", users, []
+    m = _PANEL_URL.fullmatch(url.lower()) if url.isascii() else None
+    port = int(m.group(2) or 443) if m else 0
+    out = []
+    if not 1 <= port <= 65535:
+        out.append("BATCH_PANEL_URL isn't https://<full host name>, with :<port> unless it is 443 and nothing after it: the panel answers no second address")
+    if not users:
+        out.append("BATCH_PANEL_URL is set, but BATCH_PANEL_USERS names nobody: list the Tailscale logins that may use the panel there. Until then it answers no second address")
+    return ("" if out else f"https://{m.group(1)}" + (f":{port}" if port != 443 else "")), users, out
 
 
 # The integration branch's name: BATCH_BRANCH_FORMAT, {lead} the lead issue's number and {batch} the batch id in it,
