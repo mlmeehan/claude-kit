@@ -124,12 +124,22 @@ run --into "$I" --since "$own"
 check "one file both changed, the branch after that commit, merges" test $rc = 0
 check "  and may hold a clash" clash true
 tip=$(gw rev-parse HEAD)
+# A SHA that isn't a commit of the branch's (a relay may miscopy one) rules no clash out, and never fails the merge.
 on_main a main4c
 run --into "$I" --since 0123456789012345678901234567890123456789
-check "a --since git doesn't know exits 1, before it merges anything" test "$rc $(gw rev-parse HEAD)" = "1 $tip"
-check "  ok false, no conflict" says false false
+check "a --since git doesn't know merges all the same" test $rc = 0
+check "  ok, holding main" bash -c "tail -1 '$tmp/out' | jq -e .ok >/dev/null && git -C '$w' merge-base --is-ancestor origin/main HEAD"
+check "  and may clash, since nothing rules one out" clash true
+on_main a main4d
+run --into "$I" --since "$(g rev-parse HEAD)"
+check "nor does a commit the branch doesn't hold rule one out" test "$rc $(field may_clash)" = "0 true"
+for cut in "${tip%?}" HEAD; do
+    run --into "$I" --since "$cut"
+    check "nor what isn't a full sha: '$cut'" test "$rc $(field may_clash)" = "0 true"
+done
+tip=$(gw rev-parse HEAD)
 echo int5 >"$w/b"; gw add -A; gw commit -qm "GH #8: b"; gw push -q origin "$I"
-on_main b main4d
+on_main b main4e
 run --into "$I" --since "$tip"
 check "a conflict says so, with --since too" says false true
 gw merge -q --no-edit origin/main >/dev/null 2>&1
@@ -158,7 +168,7 @@ check "not a conflict" says false false
 check "head is the worktree's HEAD" test "$(field head)" = "$tip"
 check "the worktree is untouched" test "$(gw rev-parse HEAD)" = "$tip"
 
-for args in "" "--into" "--into a;b" "--into -x" "--into a b" "--into a --since" "--into a --since HEAD" "--into a --since abc1234"; do
+for args in "" "--into" "--into a;b" "--into -x" "--into a b" "--into a --since"; do
     # shellcheck disable=SC2086 # the words are the arguments
     run $args
     check "usage exits 2: '$args'" test $rc = 2

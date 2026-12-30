@@ -13,13 +13,13 @@ A conflict is aborted, and left for the gater's Merge main step to resolve: the 
 could be a migration that clashes with one of the branch's: a file it added, or one it changed that the branch changed
 too. A new migration is a new file, or an entry in a list both had to edit, and two files with one number merge without
 a conflict; which files are migrations, and whether two clash, is the gater's to read. It counts from SHA, not from this
-call's merge, so asked again after a call that merged and died it says the same.
+call's merge, so asked again after a call that merged and died it says the same. A SHA that isn't a commit the branch
+holds (one miscopied on its way here) rules nothing out, so `may_clash` is true, and the merge goes on.
 
 Prints, as its last line, {"ok": bool, "conflict": bool, "why": "...", "head": "<HEAD sha>", "may_clash": bool or null};
 head is "" when unknown, may_clash null without --since or when it stopped before reading that.
 Exits 0 merged (or nothing to merge) and pushed; 3 a conflict, aborted; 1 any other failure (no worktree for BRANCH,
-the fetch, diverged from origin/BRANCH, a SHA git doesn't know, a merge refused without a conflict, the push); 2 usage
-or no settings.
+the fetch, diverged from origin/BRANCH, a merge refused without a conflict, the push); 2 usage or no settings.
 """
 import argparse
 import json
@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 REF = re.compile(r"[\w./-]+")
+SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class Failed(Exception):
@@ -65,6 +66,9 @@ def worktree(root, branch):
 def may_clash(since, at):
     """Whether main gained, since the branch's commit since, a file, or a change to one the branch changed too. Read
     before the merge or after it alike: A...B is what B has of its own past where it left A."""
+    if not SHA.fullmatch(since) or not ok("merge-base", "--is-ancestor", since, "HEAD", at=at):
+        return True
+
     def changed(what, *how):
         return set(git("diff", "--name-only", "--no-renames", *how, what, "--", at=at).splitlines())
 
@@ -86,8 +90,6 @@ def main():
     a = ap.parse_args()
     if not REF.fullmatch(a.into) or a.into.startswith("-"):
         ap.error(f"{a.into} isn't a branch name")
-    if a.since is not None and not re.fullmatch(r"[0-9a-f]{40}", a.since):
-        ap.error(f"{a.since} isn't a full sha")
     from common import ROOT
 
     branch, head, clash = a.into, "", None
@@ -103,7 +105,7 @@ def main():
             if not ok("merge", "--ff-only", "-q", f"origin/{branch}", at=at):
                 raise Failed(f"{branch} can't be brought to origin/{branch}'s tip: they diverged, or changes are in the way")
             head = git("rev-parse", "HEAD", at=at).strip()
-        if a.since:
+        if a.since is not None:
             clash = may_clash(a.since, at)
         merge = run("merge", "--no-edit", "origin/main", at=at)
         if merge.returncode != 0:
