@@ -652,8 +652,7 @@ done
 
 # Set, but not so that it can be used: the second address is refused, the local one goes on as it was, and a proxied
 # request for it is refused all the same.
-for bad in "|ann@example.com" "http://$far|ann@example.com" "https://$far/x|ann@example.com" "https://$far|" "https://$far|,"; do
-    [[ $bad == "|"* ]] && bad="https://|ann@example.com"
+for bad in "https://|ann@example.com" "http://$far|ann@example.com" "https://$far/x|ann@example.com" "https://$far|" "https://$far|,"; do
     url=${bad%%|*} users=${bad#*|} farpanel up --issues 5
     check "with BATCH_PANEL_URL=${bad%%|*} for '${bad#*|}', up still exits 0" test $? = 0
     check "  the second address is refused" test "$(served "$far" ann@example.com "$base4/")$(served '' ann@example.com "$base4/")" = 403403
