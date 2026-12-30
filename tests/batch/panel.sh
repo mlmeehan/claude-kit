@@ -467,6 +467,20 @@ draft="A draft: either still being worked on, or it stopped short. Don’t merge
 check "a draft that didn't pass: not to merge it" test "$(prs '{"passed": false, "isDraft": true}')" = "$draft"
 check "  one a land's label is on: the same" test "$(prs '{"passed": false, "landing": true, "auto": true, "isDraft": true}')" = "$draft"
 
+# jev JSON: what the page's own script says of a round whose Jev didn't answer.
+jev() { node -e '
+const page = require("fs").readFileSync(process.argv[1], "utf8")
+const src = (/^const jevSays=.*$/m.exec(page) || ["const jevSays=()=>\"(no jevSays)\""])[0]
+console.log(new Function(src + "; return jevSays")()(JSON.parse(process.argv[2])))
+' "$plugin/lib/panel.html" "$1"; }
+panel round <<<'{"batch":"B8","outcome":"nothing","jev_down":{"why":"TypeSafe answered HTTP 402: <b>out of credits</b>","back":false,"decisions":2}}'
+check "a round whose Jev didn't answer keeps why" is "d['rounds'][-1]['jev_down']['why']" "TypeSafe answered HTTP 402: <b>out of credits</b>"
+check "  the page says so, and what it cost" test "$(jev '{"why": "HTTP 402", "back": false, "decisions": 2}')" = 'Jev didn’t answer: HTTP 402. 2 decisions came to you for it.'
+check "  one, and that it is back" test "$(jev '{"why": "HTTP 402", "back": true, "decisions": 1}')" = 'Jev didn’t answer: HTTP 402. 1 decision came to you for it. It answered again later in the round.'
+check "  none" test "$(jev '{"why": "HTTP 402", "back": false, "decisions": 0}')" = 'Jev didn’t answer: HTTP 402.'
+# The reason is a service's words: the page only ever sets it as text, never as markup.
+check "  as text, on the round's row alone" bash -c "grep -q 'textContent:jevSays(r.jev_down)' '$plugin/lib/panel.html' && ! grep -qE 'innerHTML|insertAdjacentHTML|outerHTML|document.write' '$plugin/lib/panel.html'"
+
 # --- what an action costs: the server reads the scope (with --status) when it starts, and not after an answer
 reads() { grep -c -- --status "$tmp/scoped"; }
 why() { curl -s "$base/api/state" | python3 -c 'import json,sys; print(*[x["why"] for x in json.load(sys.stdin)["scope"]["skipped"]], sep="|")'; }

@@ -159,7 +159,7 @@ B5=2031-02-03-5 s=$BATCH_JOURNALS_DIR/-proj/s6
 d5=$s/subagents/workflows/wf_1
 mkdir -p "$d5" "$s/workflows"
 python3 "$(dirname "$0")/round.py" "$s" "$d5" "$B5" "$BATCH_ROOT"
-jq --argjson r "{\"batch\": \"$B5\", \"outcome\": \"escalated\", \"pr\": 43, \"merged\": [1, 2, 3], \"stuck\": [], \"reasons\": [\"SECRET reason\"], \"plugin\": \"abcdef012345\", \"workflow\": \"aaaa11112222\", \"settings\": {\"BATCH_LAND\": \"gh\", \"BATCH_GATE\": \"SECRET gate\"}}" '.rounds += [$r]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
+jq --argjson r "{\"batch\": \"$B5\", \"outcome\": \"escalated\", \"pr\": 43, \"merged\": [1, 2, 3], \"stuck\": [], \"reasons\": [\"SECRET reason\"], \"jev_down\": {\"why\": \"SECRET HTTP 402\", \"back\": true, \"decisions\": 1}, \"plugin\": \"abcdef012345\", \"workflow\": \"aaaa11112222\", \"settings\": {\"BATCH_LAND\": \"gh\", \"BATCH_GATE\": \"SECRET gate\"}}" '.rounds += [$r]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
 tally --batch "$B5" --send
 rec=$state/history/$B5.json
 k() { jq -e "$1" "$rec" >/dev/null 2>&1 || { jq -c "${2:-.}" "$rec" >>"$tmp/err"; false; }; }
@@ -174,6 +174,8 @@ check "  each finding's fate" k '[.findings[] | "\(.id) \(.fate)"] == ["0 r1 fix
 check "  found by both lenses, it is one finding" k '.findings[0].lenses == ["spec", "standards"]' .findings
 check "  as many as the script counted" k '.findings_agree' .findings_agree
 check "  why an issue was left out" k '.left == [{"number": 4, "kind": "owner-answer", "why": "SECRET answer"}]' .left
+check "  why Jev didn't answer" k '.jev_down == {"why": "SECRET HTTP 402", "back": true, "decisions": 1}' .jev_down
+check "    and nothing of it for a round whose Jev did" test "$(jq -c 'has("jev_down")' "$state/history/$B.json")" = false
 check "  a helper's tokens are its step's" k '.steps[] | select(.label == "build #1") | .helpers == 1 and .tokens_by_model."claude-haiku".output_tokens == 9' .steps
 check "  a step that never answered" k '[.steps[] | select(.answered | not) | .label] == ["ci"]' .steps
 check "  its words stay here" test "$(grep -c SECRET "$spool")" = 0

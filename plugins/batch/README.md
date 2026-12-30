@@ -149,6 +149,7 @@ All are off until set.
   `batch-gh` then runs `gh` as the App, so a run spends the App's API quota and not the owner's. Without it, `batch-gh` runs `gh` as the owner. `batch-gh` runs only `gh`'s repository commands (`api`, `issue`, `pr`, `repo`, `run`, `label`, `workflow`, `release`, `search` and `status`), never one that could show the App's token or run a shell with it, such as `auth`, `alias` or `extension`. See the runbook's *The batch App*.
 - **Jev.** TypeSafe's Jev is an outside service that answers typed questions with probabilities. Each step has a rule for running without it.
   - `BATCH_JEV=1` turns it on, to add a second opinion to triage, the Decider and review findings.
+  - When it stops answering, such as when its credits run out, a round goes on without it, and every open decision comes to you until it answers. The panel and the round's end say so, with the error it gave. It is asked again before decisions are made, and used as soon as it answers.
   - The key comes from `TYPESAFE_API_KEY`, from `BATCH_JEV_RUN`, or from `BATCH_JEV_KEY_CMD`:
     - `BATCH_JEV_RUN` is a command that runs the one after it with the key in its environment, such as `op run --env-file <file> --`. The key is never printed.
     - `BATCH_JEV_KEY_CMD` is a command that prints the key, such as `op read <reference>`. `op run` can't be used here: it masks a key in what it prints.
