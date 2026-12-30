@@ -31,7 +31,8 @@
 #            gater's
 #   all      never a forced worktree removal, or a leaf or unfinished branch deleted by hand (batch-leaf does both
 #            without losing work); never the panel's server (its port on this computer, the host BATCH_PANEL_URL names in
-#            any letter case and on any port, or that setting expanded) or state, which take the owner's answers, or a gate record (batch-gate --into writes them; its log is fine to read) (batch-panel's
+#            any letter case and on any port, or that setting expanded or read in code) or state, which take the
+#            owner's answers, or a gate record (batch-gate --into writes them; its log is fine to read) (batch-panel's
 #            up, ask, decided, answered and round are fine); never gh pr merge or gh pr ready (gh pr -R <repo> merge
 #            too), and never batch-land outside the command role (the Land steps: only batch-land marks a PR ready and
 #            merges it); never gh pr edit --base (-B), which retargets a PR; never a push to the default branch
@@ -206,9 +207,11 @@ has 'git[^;&|]*branch[[:space:]][^;&|]*(-[dD]|--delete)[^;&|]*(leaf|unfinished)-
 has 'batch-leaf[[:space:]]+drop' && refuse "an unfinished branch is the owner's to delete"
 has '(^|[/[:space:]"'"'"'=])gate/[^[:space:];&|]*\.json' && refuse "the gate's records are batch-gate's: read its log, never write a result"
 has '(^|[^[:alnum:]_-])batch-(bucket|retro)|BATCH_S3_KEY_CMD' && refuse "the records' bucket, its credentials and the retro are the owner's session's"
-# The panel's server and state, besides its address (names_panel, above), and a command that expands BATCH_PANEL_URL.
+# The panel's server and state, besides its address (names_panel, above), and a command that expands BATCH_PANEL_URL or
+# reads it in code (os.environ["…"], os.getenv("…"), process.env.…, ENV{…}). A plain mention, as in a grep, passes.
 has 'panel\.json|batch-panel[[:space:]]+serve' && refuse "$panel_refusal"
 has '\$\{?[!#]?BATCH_PANEL_URL([^[:alnum:]_]|$)|printenv[^;&|]*[[:space:]]BATCH_PANEL_URL([^[:alnum:]_]|$)' && refuse "$panel_refusal"
+hasi '(^|[^[:alnum:]_])(get)?env(iron)?([.:]+[a-z]+)*[[:space:]]*\??[[({.][^[:alnum:]_;&|]*BATCH_PANEL_URL([^[:alnum:]_]|$)' && refuse "$panel_refusal"
 has "${ghpr}(merge|ready)([[:space:]]|\$)" && refuse "a batch PR is marked ready and merged only by batch-land, in the Land step"
 [[ $role == command ]] || { has 'batch-land' && refuse "only the Land steps run batch-land"; }
 exit 0

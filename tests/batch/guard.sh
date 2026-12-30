@@ -82,6 +82,18 @@ for c in 'curl $BATCH_PANEL_URL/api/state' 'curl "${BATCH_PANEL_URL}/api/state"'
     check reader 2 "$c"
     check runner 2 "$c"
 done
+# Read in code, too.
+# shellcheck disable=SC2016
+for c in "python3 -c 'import os, urllib.request as u; u.urlopen(os.environ[\"BATCH_PANEL_URL\"])'" 'python3 -c "import os; print(os.environ.get('\''BATCH_PANEL_URL'\''))"' \
+    "python3 -c 'import os; print(os.getenv(\"BATCH_PANEL_URL\", \"\"))'" "node -e 'fetch(process.env.BATCH_PANEL_URL)'" "node -e 'fetch(process.env[\"BATCH_PANEL_URL\"])'" \
+    'node -e "fetch(process.env[\"BATCH_PANEL_URL\"])"' "ruby -e 'puts ENV.fetch(\"BATCH_PANEL_URL\")'" "perl -e 'print \$ENV{BATCH_PANEL_URL}'" "awk 'BEGIN {print ENVIRON[\"BATCH_PANEL_URL\"]}'" \
+    'jq -n env.BATCH_PANEL_URL' "python3 - <<'EOF'"$'\nimport os\nprint(os.environ["BATCH_PANEL_URL"])\nEOF'; do
+    check reader 2 "$c"
+done
+for c in "grep -rn 'BATCH_PANEL_URL' plugins" "grep -rnE 'setting\(.BATCH_PANEL_URL' plugins" "grep -rn 'env BATCH_PANEL_URL' docs" 'grep -n "BATCH_PANEL_URL" .env' 'sed -n /BATCH_PANEL_URL/p env.sh' \
+    'python3 -c "import os; print(os.environ[\"HOME\"])"; grep BATCH_PANEL_URL x' 'node -e "console.log(process.env.BATCH_PANEL_URLS)"' "batch-gh issue comment 9 --body 'reads os.environ[\"BATCH_PANEL_URL\"]'"; do
+    check reader 0 "$c"
+done
 for c in 'grep -rn BATCH_PANEL_URL plugins' 'grep -n box .claude/batch.env' 'curl https://box-example.ts.net/' 'curl https://boxXexample.ts.net/' \
     'curl https://mybox.example.ts.net/' 'curl https://box.example.ts.network/' 'curl https://api.example.ts.net/' 'batch-gh pr view 9'; do
     check reader 0 "$c"
