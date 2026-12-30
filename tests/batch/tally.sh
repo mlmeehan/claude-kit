@@ -253,7 +253,17 @@ tally --batch "$B5"
 check "a resumed round: its time without the gap" q '.run.legs == 2 and .run.seconds == 1450 and .run.between_runs_s == 3870 and .run.role_s.gate == 350'
 check "  its builds keep their own times" q '.run.builds == {"average": 1.25, "most": 2}'
 check "  the gate that was stopped never answered" q '.run.dead_steps == 2 and .run.steps == 28'
-rm -r "$d5" && mv "$tmp/whole" "$d5" && mv "$tmp/whole.json" "$s/workflows/wf_1.json"
+rm -r "$d5" && mv "$tmp/whole" "$d5" && cp "$tmp/whole.json" "$s/workflows/wf_1.json"
+
+# A wait for a migration's turn is told from one for a shared file, and a migration over the round's limit is one left
+# out for that, in the words of either limit when the run gave no kind.
+f=$s/workflows/wf_1.json
+jq '(.result.measured.built[] | select(.number == 3)) |= (.after = [1, 2] | .after_migration = [1]) | .result.dropped += [{"number": 5, "why": "second migration"}, {"number": 6, "why": "more migrations than BATCH_MIGRATIONS takes (3)"}]' "$tmp/whole.json" >"$f"
+tally --batch "$B5"
+check "a build that shares a file, then waits its migration's turn: each wait apart" q '.issues[] | select(.issue == 3) | .wait_shared_files_s == 206 and .wait_migration_s == 95 and .wait_blocker_s == 0 and .wait_slot_s == 1'
+check "  one whose version said nothing of a migration has none" q '.issues[] | select(.issue == 2) | .wait_migration_s == 0'
+check "  what the limit left out counts as migration, whatever the limit" q '.run.left == {"owner-answer": 1, "migration": 2}'
+cp "$tmp/whole.json" "$f"
 
 # A run file of another shape, or none: less is known, and nothing fails.
 for odd in '{"workflowProgress":{"a":1},"result":["x"],"startTime":"noon","logs":7,"args":"1"}' '[]' 'not json' ''; do

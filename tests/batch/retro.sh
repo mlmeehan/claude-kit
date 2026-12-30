@@ -45,7 +45,7 @@ for arg in sys.argv[2:]:
            "runs": [f"wf_{k}"], "legs": 1, "untimed_steps": 0, "unread_steps": 0, "outcome": {"workflow": "merged", "none": "nothing"}.get(o["pr"], "escalated"),
            "pr": None if o["pr"] == "none" else k, "reasons": ["SECRET reason"], "started_at": t0, "ended_at": end, "seconds": end - t0, "between_runs_s": 0,
            "waited_on": {"phase": phase, "role": role, "idle_s": end - t0 - sum(phase.values()), "path": None}, "build_parallelism": {"average": 1.5, "most": 2},
-           "issues": [{"issue": i, "outcome": "merged" if o["pr"] != "none" else "left", "triaged_at": t0, "merged_at": t0 + 400, "wait_shared_files_s": 7} for i in issues],
+           "issues": [{"issue": i, "outcome": "merged" if o["pr"] != "none" else "left", "triaged_at": t0, "merged_at": t0 + 400, "wait_shared_files_s": 7, "wait_migration_s": 2} for i in issues],
            "left": [{"number": 9, "kind": "owner-answer", "why": "SECRET why"}], "passes": [] if o["pr"] == "none" else [{"pass": 1}, {"pass": 2}],
            "findings": [{"id": str(i), "lenses": ["spec"], "fate": f, "doubted": f in ("refuted", "disputed"), "finding": "SECRET finding", "file": "SECRET/file"} for i, f in enumerate(fates)],
            "findings_agree": True, "failures": {"gate SECRET/test": 2}, "steps": steps, **o["more"]}
@@ -111,7 +111,7 @@ check "  lead time: first triage to merge" q '.current.baseline.figures.lead_s =
 check "refuting: what it removed, its cost, what got by it" q '.current.refuting | .findings == 28 and .fates.refuted == 7 and .fates.disputed == 7 and .refuting.waited_s == 140 and .refuting.each.output_tokens == 60 and .refuting.each.waited_s == 20 and .fixing.each.output_tokens == 20'
 check "  what the first refuter doubted, by what became of it: a dispute that held is no find saved" q '.current.refuting.doubted == {"all": 14, "refuted": 7, "jev-dropped": 0, "fixed": 0, "disputed": 7, "open": 0}'
 check "time by phase adds up" q '.current.spent | ([.waited_s[]] | add) + .idle_s == .rounds_s'
-check "build waits, issues left out, failures by kind" q '.current.spent | .build_waits_s.wait_shared_files_s == 126 and .left_out == {"owner-answer": 8} and .failures == {"gate": 16}'
+check "build waits, issues left out, failures by kind" q '.current.spent | .build_waits_s.wait_shared_files_s == 126 and .build_waits_s.wait_migration_s == 36 and .left_out == {"owner-answer": 8} and .failures == {"gate": 16}'
 check "what held the PRs" q '.current.owner.topics["owner-paths"] | .asked == 6 and .merged == 4 and .wait_s == 600'
 check "no wording in the report" test "$(grep -c SECRET "$tmp/out")" = 0
 

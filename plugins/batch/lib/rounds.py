@@ -43,7 +43,7 @@ SHAPING = ("BATCH_JEV", "BATCH_JEV_MODEL", "BATCH_SETTLE_TOPICS", "BATCH_LAND", 
            "BATCH_WORKTREE_GB", "BATCH_MIN_FREE_GB", "BATCH_MIN_MEM_GB", "BATCH_MAX_LOAD")
 # The kinds of reason an issue is left out for, in the words of versions of the workflow that gave no kind.
 LEFT_WORDS = (("waits on the owner", "owner-answer"), ("triage died", "triage-died"), ("too large", "split"), ("round full", "full"),
-              ("second migration", "migration"), ("overlaps ", "overlap"), ("open PR", "open-pr"), ("every sub-issue", "finished"),
+              ("second migration", "migration"), ("more migrations than", "migration"), ("overlaps ", "overlap"), ("open PR", "open-pr"), ("every sub-issue", "finished"),
               ("waits on skipped", "waits-skipped"))
 
 
@@ -554,13 +554,14 @@ def passes(xs, found):
 # --- issues ----------------------------------------------------------------------
 
 def order_of(run, xs):
-    """{issue: {"blocked_by", "after"}} of the issues the round chose to build: the script's result, or, from a version
-    that didn't give it, the scope step's answer and the run's log."""
+    """{issue: {"blocked_by", "after", "after_migration"}} of the issues the round chose to build: the script's result, or,
+    from a version that didn't give it, the scope step's answer and the run's log. after_migration: those of after it
+    shares no file with, and only waited its turn for a migration."""
     out = {}
     measured = run.result.get("measured")
     for b in dicts(measured.get("built")) if isinstance(measured, dict) else []:
         if isinstance(b.get("number"), int):
-            out[b["number"]] = {"blocked_by": ints(b.get("blocked_by")), "after": ints(b.get("after"))}
+            out[b["number"]] = {"blocked_by": ints(b.get("blocked_by")), "after": ints(b.get("after")), "after_migration": ints(b.get("after_migration"))}
     if out:
         return out
     blocked = {}
@@ -575,13 +576,14 @@ def order_of(run, xs):
     for x in xs:
         if x["role"] in ("build", "capacity"):
             for n in x["issues"]:
-                out.setdefault(n, {"blocked_by": blocked.get(n, []), "after": after.get(n, [])})
+                out.setdefault(n, {"blocked_by": blocked.get(n, []), "after": after.get(n, []), "after_migration": []})
     return out
 
 
 def waits(xs, order):
     """{issue: times}: when each was triaged, built and merged, and how long its build waited once it could have
-    started: for a blocker, then for an issue it shares files with, then for a build slot, then for capacity."""
+    started: for a blocker, then for an issue it shares files with, then for its migration's turn, then for a build slot,
+    then for capacity."""
     by = {}
     for x in xs:
         if x["start"] is None or x["end"] is None:
@@ -601,7 +603,9 @@ def waits(xs, order):
             begin = asked[0]["start"]
             own = max([x["end"] for k in ("triage", "decide", "ask") for x in roles.get(k, []) if x["end"] <= begin], default=ready)
             at = max(ready, own)
-            for name, ns in (("blocker", order.get(n, {}).get("blocked_by", [])), ("shared_files", order.get(n, {}).get("after", []))):
+            of = order.get(n, {})
+            turn = of.get("after_migration", [])
+            for name, ns in (("blocker", of.get("blocked_by", [])), ("shared_files", [k for k in of.get("after", []) if k not in turn]), ("migration", turn)):
                 free = max([settled[k] for k in ns if settled.get(k) is not None], default=at)
                 t[f"wait_{name}_s"] = max(0, min(free, begin) - at)
                 at = max(at, min(free, begin))
