@@ -296,7 +296,7 @@ It runs before each gate, when CI finds the PR conflicts with main, and when `ba
 
 **Migrations.** Two migrations that take the same number are two files, so git merges them without a conflict. When the round merged an issue with a migration, and `main` has gained a file since, or changed one the round changed too, the prompt says so: as a step of its own after a clean merge, or with the conflict you resolve. The files alone don't say whether anything clashes, so read them:
 
-- **What to compare:** what `main` gained, by the `git diff` the prompt gives, with the round's own migrations, `git diff origin/main...HEAD` in the integration worktree, once it is at origin's tip.
+- **What to compare:** what `main` gained, by the `git diff` the prompt gives, with the round's own migrations, `git diff origin/main...HEAD` in the integration worktree, once it is at origin's tip (once `main` is merged in, that leaves out what both changed alike, such as one version number: `git log -c -p origin/main..HEAD` shows it).
 - **A clash** goes by the project's own scheme: two with one number or version, two that follow the same parent revision, or a timestamp of the round's before `main`'s last, where the project's tool skips or refuses such a one.
 - **Renumber the round's own, never `main`'s,** which may have run already. They go after `main`'s last one, in the order they have now. Change what names them too: a list of migrations, a parent revision, a checksum, a test.
 - **Then check that they still fit** the schema `main`'s leave, and run the tests of what you moved. Two that make the same change, or undo each other's, need more than a number: fix the round's when its issues say how, else return `ok` false with why.
@@ -427,9 +427,9 @@ With Jev on, and not found down by the last [check](#jev-check), each finding a 
 
 ### Merging main in
 
-`batch-main --into <integration branch>`, in the integration worktree, brought to origin's tip, runs `git fetch origin`, then `git merge origin/main`, and pushes: nothing to merge or a clean merge is exit 0, `{"ok": true, "head": <the pushed sha>}`. A conflict it aborts, exit 3, naming the files, and the gater resolves it ([Merge main](#merge-main)); anything else that fails (a branch that has diverged from origin's, a push refused) is exit 1 with why, and the round stops with it.
+`batch-main --into <integration branch>`, in the integration worktree, brought to origin's tip, runs `git fetch origin`, then merges `origin/main` as that fetch left it, and pushes: nothing to merge or a clean merge is exit 0, `{"ok": true, "head": <the pushed sha>}`. A conflict it aborts, exit 3, naming the files, and the gater resolves it ([Merge main](#merge-main)); anything else that fails (a branch that has diverged from origin's, a push refused) is exit 1 with why, and the round stops with it.
 
-Once the round merged an issue with a migration, the script adds `--since <sha>`, the last head whose migrations were known to fit `main`'s. `may_clash` in its answer then says whether `main` has gained a file since, or changed one the branch changed too, by `git diff` alone: a new migration is a new file, or an entry in a list both sides had to edit. When it is true, the gater reads whether any clashes ([Merge main](#merge-main), Migrations). Without `--since` it is null, and nothing is looked at.
+Once the round merged an issue with a migration, the script adds `--since <sha>`, the last reviewed head whose migrations were known to fit `main`'s. `may_clash` in its answer then says whether `main` has gained a file since, or changed one the branch changed too, by git's file names alone: a new migration is a new file, or an entry in a list both sides had to edit. When it is true, the gater reads whether any clashes ([Merge main](#merge-main), Migrations). A sha that isn't a commit the branch holds rules nothing out: `may_clash` is true, and the merge goes on. Without `--since` it is null, and nothing is looked at.
 
 ### Sync
 

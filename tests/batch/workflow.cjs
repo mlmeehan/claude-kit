@@ -36,6 +36,7 @@ const causeOf = (x) => (typeof x === 'number' ? Object.keys(LANDS).find((c) => L
 // The fake heads: full shas, as the script requires of every head it compares. H(k) is the integration branch's tip
 // after k pushes; OTHER is a head no step of this run pushed.
 const H = (k) => 'ab'.repeat(18) + String(k).padStart(4, '0')
+const miscopied = (sha) => 'e' + sha.slice(1) // still a full sha, but no commit's
 const OTHER = 'f'.repeat(40)
 // landJson: batch-land's line for cause (or exit) x, echoing the PR and sha the land prompt's command names, as
 // batch-land does; over: fields to change.
@@ -478,23 +479,26 @@ function fakes(o) {
       return say(run.failed.length ? 'fail' : 'pass', run.failed)
     }
     // batch-main: 'same' (nothing to merge), 'moved' (merged and pushed), 'conflict' (exit 3: the gater's main conflict
-    // step resolves it, moving the tip), 'blocked' (exit 3, and the gater can't), 'failed' (exit 1), 'badhead', 'clash'
-    // (merged and pushed, and with --since it may hold a clashing migration; without, it says nothing of one).
+    // step resolves it, moving the tip), 'blocked' (exit 3, and the gater can't), 'failed' (exit 1), 'badhead', 'miscopied'
+    // (moved, its head relayed a character off), 'clash' (merged and pushed, and with --since it may hold a clashing
+    // migration; without, it says nothing of one). A --since the branch doesn't hold rules none out.
     if (l === 'merge main') {
       const x = lastMain = mainSeq.shift() || 'same'
-      const may_clash = /\nbatch-main --into 1-batch-x --since [0-9a-f]{40}$/.test(prompt) ? x === 'clash' : null
-      if (x === 'moved' || x === 'clash') push('main')
+      const [, since] = /\nbatch-main --into 1-batch-x --since (\S+)$/.exec(prompt) || []
+      const may_clash = since ? x === 'clash' || !Array.from({ length: k + 1 }, (_x, j) => H(j)).includes(since) : null
+      if (['moved', 'clash', 'miscopied'].includes(x)) push('main')
       if (x === 'conflict' || x === 'blocked') return J({ ok: false, conflict: true, why: 'conflicts with origin/main in: Cargo.lock', head: tip(), may_clash }, 3)
       if (x === 'failed') return J({ ok: false, conflict: false, why: 'origin/1-batch-x has diverged', head: '', may_clash }, 1)
-      return J({ ok: true, conflict: false, why: '', head: x === 'badhead' ? 'HEAD' : tip(), may_clash })
+      return J({ ok: true, conflict: false, why: '', head: x === 'badhead' ? 'HEAD' : x === 'miscopied' ? miscopied(tip()) : tip(), may_clash })
     }
     // The gater's look at a merge that may hold a clashing migration: the next of o.clashSeq, 'renumbered' (pushed),
-    // 'fits' (no clash, nothing pushed), 'blocked' or 'badhead', else 'renumbered'.
+    // 'fits' (no clash, nothing pushed), 'blocked', 'badhead' or 'miscopied' (fits, its head a character off), else
+    // 'renumbered'.
     if (l === 'main migrations') {
       const x = clashSeq.shift() || 'renumbered'
       if (x === 'blocked') return { ok: false, why: 'both add the column plan', head: '' }
       if (x === 'renumbered') push('renumber')
-      return { ok: true, why: '', head: x === 'badhead' ? 'HEAD' : tip() }
+      return { ok: true, why: '', head: x === 'badhead' ? 'HEAD' : x === 'miscopied' ? miscopied(tip()) : tip() }
     }
     if (l === 'main conflict') {
       if (lastMain === 'blocked') return { ok: false, why: 'too tangled', head: '' }
@@ -2553,6 +2557,12 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     check('  with none that clashes the merge stands as it was', r.outcome === 'merged' && r.reviewed_head === H(2) && count2(calls, 'main migrations') === 1 && count2(calls, 'gate') === 1)
     ;({ r, calls, seen } = await run({ ...mig, mainSeq: ['moved'] }))
     check('  a merge that brought nothing that could be one costs no step', r.outcome === 'merged' && !calls.includes('main migrations') && r.reviewed_head === H(2) && mains(seen)[1].endsWith(H(2)))
+    for (const [who, o] of [['merge', { mainSeq: ['miscopied'] }], ["gater's look", { mainSeq: ['clash'], clashSeq: ['miscopied'] }]]) {
+      ;({ r, calls, seen } = await run({ ...mig, ...o }))
+      check(`  a head the ${who} relayed a character off is no --since: the next merge counts from the tip the review read`, r.outcome === 'merged' && count2(calls, 'main migrations') === (o.clashSeq ? 1 : 0) && JSON.stringify(mains(seen)) === JSON.stringify([H(1), H(2)].map((x) => `batch-main --into 1-batch-x --since ${x}`)))
+    }
+    ;({ r, calls, seen } = await run({ ...mig, landSeq: [4, 0] }))
+    check("  after a push no step of the run made, which may hold a merge of main, it counts from the tip before it", r.outcome === 'merged' && calls.includes('sync r2') && r.reviewed_head === H(2) && JSON.stringify(mains(seen)) === JSON.stringify([H(1), H(1)].map((x) => `batch-main --into 1-batch-x --since ${x}`)))
     for (const [why, o] of [['no migration', { ...mig, migrations: [] }], ['none that merged', { ...mig, stuck: 1 }]]) {
       ;({ r, calls, seen } = await run({ ...o, mainSeq: ['clash'] }))
       check(`  nor does any in a round with ${why}, which isn't asked`, r.outcome === 'merged' && !calls.includes('main migrations') && mains(seen).every((x) => x === 'batch-main --into 1-batch-x'))

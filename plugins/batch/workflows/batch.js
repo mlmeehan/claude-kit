@@ -1127,6 +1127,11 @@ const answered = [] // findings the owner has answered since: the next fix gets 
 // takeAnswered: those, and with each the ones set aside as it again, which its answer decides too.
 const takeAnswered = () => answered.splice(0).flatMap(({ again = [], ...f }) => [f, ...again.map((x) => ({ ...x, answer: f.answer, fresh: true }))])
 let reviewedHead = null // the tip the last review read
+// fitsMain: the last tip known to hold no migration that clashes with one of main's (mergeMain): the first one, built
+// from main, then the first one reviewed after each merge of main. A reviewed one, whose sha batch-slices' crc covers: a
+// head that a merge or a gater relays may be a character off. Not simply reviewedHead: a push since then that no step of
+// this run made (moved) may have merged main in, and nothing has looked at that.
+let fitsMain = ''
 let round = 0
 let stillOpen = [] // the findings open when the review gave up
 let redo = false // a lens found more than it may report: the next round reads the whole branch again
@@ -1285,6 +1290,7 @@ const reviewClean = async () => {
     }
     claimed = []
     reviewedHead = r.head
+    fitsMain = fitsMain || r.head
     open = [...open, ...takeAnswered(), ...r.confirmed]
     if (!open.length) {
       if (!redo) return { ok: true, why: '' }
@@ -1353,13 +1359,10 @@ Section: Repair. On ${setup.branch} (worktree ${setup.worktree}): ${what}`,
 // that isn't a full sha is a dead step.
 // Two migrations with one number are two files, which git merges with no conflict. So in a round that merged an issue
 // with a migration (migrating), batch-main also says whether main gained what could be one that clashes (may_clash),
-// since the last head whose migrations fitted main's (fitsMain: at first the tip the first review read, built from
-// main); a gater then looks, and renumbers the round's own. The head returned is the tip after that, and a look that
-// failed or died is no clean merge.
+// since fitsMain; a gater then looks, and renumbers the round's own. The head returned is the tip after that, and a look
+// that failed or died is no clean merge.
 const migrating = merged.filter((n) => issuesById[n] && issuesById[n].migration)
-let fitsMain = ''
 const mergeMain = async () => {
-  fitsMain = fitsMain || reviewedHead
   const asks = migrating.length > 0
   const whose = asks ? `Of this round, ${migrating.map((n) => '#' + n).join(', ')} ${migrating.length === 1 ? 'has' : 'have'} a migration. What main gained since they were last known to fit it: git diff ${fitsMain}...origin/main. Where a migration there clashes with the round's, renumber the round's own, never main's, and keep their order (Merge main, Migrations).` : ''
   const m = await twice(async () => headless(await command('merge main', 'Gate', `batch-main --into ${setup.branch}${asks ? ` --since ${fitsMain}` : ''}`,
@@ -1372,7 +1375,7 @@ Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with
 Section: Merge main. batch-main merged origin/main into ${setup.branch} (worktree ${setup.worktree}) with no conflict and pushed it, but it may have brought a migration that clashes. ${whose} When none clashes, change nothing.`,
     { agentType: 'batch-gater', label: 'main migrations', phase: 'Gate', schema: MAIN }))) : r
   if (!fit || !fit.ok) return { ok: false, why: `main is merged in, but its migrations and the round's aren't settled: ${fit ? fit.why : 'the step died'}` }
-  fitsMain = fit.head
+  fitsMain = same(fit.head, reviewedHead) ? reviewedHead : '' // moved: the next review's, which reads what this left
   return { ok: true, why: '', head: fit.head }
 }
 
