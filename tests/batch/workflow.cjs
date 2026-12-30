@@ -1232,6 +1232,19 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     check('  a middle one stuck early on its own blocker lets the last start no sooner', JSON.stringify(r.merged) === '[1,3]' && !calls.includes('build #5') && calls.indexOf('build #2') < calls.indexOf('merge #1') && calls.indexOf('build #3') > calls.indexOf('merge #1'))
     ;({ r, calls } = await run({ ...alone, ...three, order: [1, 2], migrations: [1, 2], blocked: { 2: [1] }, stuck: 1 }, { parallel: 4 }))
     check('  one that is its blocker too still sticks it', !calls.includes('build #2') && r.stuck.some((x) => x.number === 2 && /blocker #1/.test(x.why)) && !r.measured.built.find((x) => x.number === 2).after.length)
+    // The prompt and the log say what each waited for: its turn, a shared file, or both.
+    const turnOf = (n) => (/\nAdds a migration: [^\n]*/.exec(prompts[`build #${n}`]) || [''])[0]
+    ;({ r, calls, prompts, logs } = await run({ ...alone, ...three, migrations: [1, 2, 3], files: { ...alone.files, 3: ['c', 'a'], 5: ['b'] } }, { parallel: 4 }))
+    check("one that only waited its turn is told it adds a migration, and whose are there, not that it shares files", /#1 of this round among them, and give yours the next free number there, whatever the brief or an earlier try says \(Build, Migrations\)\.$/.test(turnOf(2)) && !/Shares files/.test(prompts['build #2']))
+    check('  one that shares a file as well is told both', /#1, #2 of this round among them/.test(turnOf(3)) && /\nShares files with #1, merged into/.test(prompts['build #3']))
+    check('  one that only shares a file, that alone', !turnOf(5) && /\nShares files with #2, merged into/.test(prompts['build #5']))
+    check('  the log says which is which', logs.includes('sharing files, built in turn: #3 after #1; #5 after #2') && logs.includes('migrations, built in turn: #2 after #1; #3 after #1 #2'))
+    check("  and the round's record can tell a wait for a migration from one for a file", JSON.stringify(r.measured.built.map((x) => [x.number, x.after, x.after_migration])) === '[[1,[],[]],[2,[1],[1]],[3,[1,2],[2]],[5,[2],[]]]')
+    ;({ prompts } = await run({ ...alone, ...three, migrations: [1, 2, 3], stuck: 1, order: [1, 2, 3], blocked: { 3: [2] } }, { parallel: 4 }))
+    check('  one that got stuck is no migration to read, and one that is a blocker too is', /: read those already on 1-batch-x first, and give/.test(turnOf(2)) && /first, #2 of this round among them,/.test(turnOf(3)))
+    ;({ prompts } = await run({ ...alone, migrations: [1] }, { parallel: 4 }))
+    check('with one a round too, its number comes from the branch', /: read those already on 1-batch-x first, and give yours the next free number there/.test(turnOf(1)))
+    check('  and the runbook says so to the builder and to triage', /\*\*Migrations:\*\*/.test(section('Build')) && /next free number/.test(section('Build')) && /"the next free number"/.test(section('Triage')))
     // One that joins late, answered while the first builds: after all the round holds, and no more of them than its limit.
     const late = { ...alone, order: [2, 1, 3], asks: [2], escalate: true, answerSeq: [[], [2]], slow: { 1: 20, 3: 60 } }
     ;({ r, calls } = await run({ ...late, ...three, migrations: [1, 2, 3], order: [2, 1, 3, 5] }, { parallel: 4 }))

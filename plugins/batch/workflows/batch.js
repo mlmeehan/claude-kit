@@ -520,7 +520,8 @@ const ignoredBranches = []
 const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
-// the arguments that shape a round, what each issue built after, how often each failure came back, and why the PR is
+// the arguments that shape a round, what each issue built after (after_migration: those of them it shares no file with,
+// and only waited its turn for a migration), how often each failure came back, and why the PR is
 // the owner's to merge, by kind (held: owner-paths, stacked, question, problem or land-off). jev: whether Jev answered at
 // all, so whether a Decider could settle anything; false: none could. rulings, only with BATCH_SETTLE_TOPICS on and jev:
 // what the script ruled on each decision the Decider settled (ruled), { number, id, by }: settled by the setting, which it
@@ -533,7 +534,7 @@ const rulings = [], withoutJev = []
 // jevDown: what a Jev that didn't answer cost the round, for its record, the panel and next; null when it always did, or
 // is off. why: its last error; back: whether it answered since; decisions: how many went to the owner for it.
 const jevDown = () => (JEV.why ? { why: JEV.why, back: JEV.is === 'up', decisions: withoutJev.filter((x) => x.down).length } : null)
-const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, jev: JEV.seen, ...(SETTLING && JEV.seen ? { rulings } : {}), ...(JEV.seen && withoutJev.length ? { without_jev: withoutJev.map(({ number, id }) => ({ number, id })) } : {}), built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
+const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, jev: JEV.seen, ...(SETTLING && JEV.seen ? { rulings } : {}), ...(JEV.seen && withoutJev.length ? { without_jev: withoutJev.map(({ number, id }) => ({ number, id })) } : {}), built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after, after_migration: c.turns.filter((k) => !c.shares.includes(k)) })) } }
 const finish = async ({ report = null, ...result }) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
   const silent = jevDown(), down = silent ? { jev_down: silent } : {}
@@ -798,11 +799,13 @@ const admitMore = (p) => {
     if (p.chosen.length >= MAX) { dropped.push(noRoom(n)); continue }
     if (t.migration && p.migrations.length >= MIGRATIONS) { dropped.push({ number: n, kind: 'migration', why: MIGRATIONS === 1 ? 'second migration' : `more migrations than BATCH_MIGRATIONS takes (${MIGRATIONS})` }); continue }
     const shared = t.files.filter((f) => !unshared(f))
-    const earlier = t.migration ? [...p.migrations] : []
-    const after = [...new Set([...shared.flatMap((f) => p.fileOwners[f] || []), ...earlier])].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
+    // after: what it builds after, beside its blockers: shares, for a file of theirs, and turns, its migration's turn.
+    const inOrder = (xs) => [...new Set(xs)].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
+    const shares = inOrder(shared.flatMap((f) => p.fileOwners[f] || [])), migrations = t.migration ? [...p.migrations] : []
+    const turns = inOrder(migrations), after = inOrder([...shares, ...turns])
     shared.forEach((f) => { (p.fileOwners[f] = p.fileOwners[f] || []).push(n) })
     if (t.migration) p.migrations.push(n)
-    const entry = { ...t, number: n, title: c.title, blocked_by: waitsOn, after, settled: d ? d.settled : [], jev_decide: d ? d.jev : null }
+    const entry = { ...t, number: n, title: c.title, blocked_by: waitsOn, after, shares, turns, migrations, settled: d ? d.settled : [], jev_decide: d ? d.jev : null }
     p.chosen.push(entry); added.push(entry); inRound.add(n)
   }
   // Those left untriaged, by what the round holds now. One with nothing missing and room for it is triaged next
@@ -911,8 +914,10 @@ const lateJoin = async (ph, last = false) => {
 // Answers given while the rest was triaged count before anything builds.
 await lateJoin('Triage')
 log(`chosen ${chosen.map((c) => '#' + c.number).join(' ') || 'none'}; ${dropped.length} left for a later round`)
-const ordered = chosen.filter((c) => c.after.length)
-if (ordered.length) log(`sharing files, built in turn: ${ordered.map((c) => `#${c.number} after ${c.after.map((k) => '#' + k).join(' ')}`).join('; ')}`)
+for (const [what, of] of [['sharing files', 'shares'], ['migrations', 'turns']]) {
+  const ordered = chosen.filter((c) => c[of].length)
+  if (ordered.length) log(`${what}, built in turn: ${ordered.map((c) => `#${c.number} after ${c[of].map((k) => '#' + k).join(' ')}`).join('; ')}`)
+}
 if (!chosen.length) return finish({ ...common, outcome: 'nothing' })
 
 // --- Build -------------------------------------------------------------------
@@ -938,9 +943,11 @@ const buildOne = async (t) => {
     const blockerResults = await Promise.all(t.blocked_by.map((b) => mergedOf[b]))
     const failedBlocker = t.blocked_by.find((_b, i) => !blockerResults[i])
     if (failedBlocker) return { number: n, status: 'stuck', why: `blocker #${failedBlocker} didn't merge` }
-    // What shares a file with it goes first, merged or not: it builds on what merged, and one that failed holds nothing.
+    // What shares a file with it, or has a migration before its own, goes first, merged or not: it builds on what merged,
+    // and one that failed holds nothing.
     const afterResults = await Promise.all(t.after.map((k) => mergedOf[k]))
-    const before = t.after.filter((_k, i) => afterResults[i])
+    const there = [...t.blocked_by, ...t.after.filter((_k, i) => afterResults[i])]
+    const before = t.shares.filter((k) => there.includes(k)), migrated = t.migrations.filter((k) => there.includes(k))
     await acquire()
     let b = null
     try {
@@ -961,7 +968,7 @@ const buildOne = async (t) => {
         b = await step(`${ctx()}
 Section: Build. Build issue #${n} (${t.title}) in its own worktree, ${conf.worktrees}/batch-${A.batch}-leaf-${n}, on local branch batch-${A.batch}/leaf-${n} from ${setup.branch}'s tip. Test-first; run only new or directly affected tests; review your own diff in this same context against the issue and the project's conventions, fix what you find, and commit. Do not merge.
 Brief:\n${t.brief}
-Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files with ${before.map((k) => '#' + k).join(', ')}, merged into ${setup.branch} before this build: build on their changes there (Build, Shared files).` : ''}${earlierOf(n).length ? `\nAn earlier try at it is on ${earlierOf(n).join(', ')}, local and unreviewed: continue from it where it is sound (Build, An earlier try), and say in your summary what you took.` : ''}`,
+Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files with ${before.map((k) => '#' + k).join(', ')}, merged into ${setup.branch} before this build: build on their changes there (Build, Shared files).` : ''}${t.migration ? `\nAdds a migration: read those already on ${setup.branch} first${migrated.length ? `, ${migrated.map((k) => '#' + k).join(', ')} of this round among them` : ''}, and give yours the next free number there, whatever the brief or an earlier try says (Build, Migrations).` : ''}${earlierOf(n).length ? `\nAn earlier try at it is on ${earlierOf(n).join(', ')}, local and unreviewed: continue from it where it is sound (Build, An earlier try), and say in your summary what you took.` : ''}`,
           { agentType: 'batch-builder', label: `build #${n}`, phase: 'Build', schema: BUILD })
       } finally { running-- }
     } finally { release(); tellReader() }
