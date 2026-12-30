@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Sourced by the guards, hooks/batch-guard.sh (Bash) and hooks/batch-files.sh (Edit, Write, MultiEdit, NotebookEdit),
-# never run. batch_guard_role reads the hook input in $input and sets:
+# Sourced by the guards, hooks/batch-guard.sh (Bash, WebFetch) and hooks/batch-files.sh (Edit, Write, MultiEdit,
+# NotebookEdit), never run. batch_guard_role reads the hook input in $input and sets:
 #   role   builder, gater, reader, runner or command: one of the plugin's five agents (agent_type batch:batch-<role>);
 #          agent: any other subagent (an agent_type that isn't one of the five) in a session where one of the five is
 #          running, such as one a builder started with its Agent tool, which the guards hold to the rules every batch

@@ -4,7 +4,8 @@ run's progress and takes the owner's answers.
 
   batch-panel up [--issues N ... | --milestone M]
                                            starts the server unless it runs already, records what the run works on
-                                           (neither: the queue), and prints the page's address
+                                           (neither: the queue), and prints the page's address, the local one, last;
+                                           when a second address is set and can be used, that one on a line before it
   batch-panel ask --issue N --from-step B --sum SUM   read the checked data from the current workflow command step
   batch-panel ask --issue N --b64 B64 --sum SUM     B64: {"title": T, "batch": B, "questions": [...], "answers": [...]}
                                            puts an issue's questions to the owner: [{id, kind, question, options,
@@ -57,15 +58,32 @@ an issue.
 
 The server listens on 127.0.0.1 only, on BATCH_PANEL_PORT (.claude/batch.env): each project its own. Its address is
 http://127.0.0.1:<port>, never localhost, which may name ::1 first, where another program can listen on the same port.
-It answers only requests addressed to it by that name (or localhost:<port>, for an old bookmark), and changes something
-only for a request from its own page carrying the token it put there, so no web page the owner visits can answer for
-them. The page's project name and remote are escaped into it, and its Content-Security-Policy runs only the page's own
-script. `up` stops an older panel on the port, and nothing else: whatever else answers there, it leaves running and
-exits 1. Uses batch-gh (BATCH_GH overrides it, for tests).
+It answers only requests addressed to it by that name (or localhost:<port>, for an old bookmark) that no proxy passed on,
+and changes something only for a request from its own page carrying the token it put there, so no web page the owner
+visits can answer for them.
+
+A second address, off by default, opens the page on the owner's other devices through Tailscale Serve, which runs on this
+computer, brings HTTPS and passes each request on to the port above (the runbook, Panel). BATCH_PANEL_URL is that address,
+https://<full host name>[:<port>], and BATCH_PANEL_USERS the Tailscale logins that may use it (lib/common.py,
+panel_address). A request for that host is answered, reads included, only with exactly one Tailscale-User-Login header
+that names one of them: Serve takes that header off what the client sent and sets its own, and sends none for a tagged
+device or for Funnel. A change there needs that exact origin, https included, and one at a local address a local origin.
+Serve picks where a request goes by its TLS name, so its Host can say anything: a request for a local address that carries
+a proxy's header (X-Forwarded-*, Forwarded, Tailscale-*) is refused, whatever the settings. So an `up` that doesn't see
+the two settings, while Serve is on, starts a panel that answers nobody but this computer. Another program on this
+computer can send the login header itself, but it can use the local address as well. Both settings can name private
+things. The logins are said nowhere, and the address only in the line up prints: a round's log and record leave it out,
+but the raw files kept of the round (lib/rounds.py, keep), which stay on this computer, hold what up printed.
+
+The page's project name and remote are escaped into it, and its Content-Security-Policy runs only the page's own
+script. `up` stops an older panel on the port, or one started with another second address or other logins there, and
+nothing else: whatever else answers there, it leaves running and exits 1. Uses batch-gh (BATCH_GH overrides it, for
+tests).
 """
 import argparse
 import contextlib
 import datetime
+import email.header
 import fcntl
 import hashlib
 import html
@@ -84,7 +102,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from common import BATCH_BRANCH, BATCH_ID, GH, PROJECT, STATE, batch_authors, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
+from common import BATCH_BRANCH, BATCH_ID, GH, PROJECT, STATE, batch_authors, panel_address, setting, BIN, LIB, ROOT, payload, BadSum, SUM_EXIT  # noqa: E402
 import escalations  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -92,14 +110,22 @@ DIR = STATE
 PORT = int(setting("BATCH_PANEL_PORT", "8790"))
 # The page's address: the IPv4 loopback the server binds, never localhost, which may resolve to ::1 first.
 ADDRESS = f"http://127.0.0.1:{PORT}"
+# The second address, for the owner's other devices through Tailscale Serve, and the logins that may use the page there.
+SECOND = panel_address()
+# What a request carries once a proxy passed it on. Serve picks where a request goes by its TLS name, not its Host, so any
+# device that reaches it can ask for the local address: one that came so is refused there, with BATCH_PANEL_URL unset too,
+# since Serve may be on all the same. A browser on this computer sends none of these.
+PROXIED = re.compile(r"(?i)x-forwarded-.*|forwarded|tailscale-.*")
+ENCODED = re.compile(r"=\?utf-8\?q\?[!->@-~]+\?=( =\?utf-8\?q\?[!->@-~]+\?=)*")
 # Whether `up` opens the page in the owner's browser when it starts the server: 1 or 0.
 OPEN = setting("BATCH_PANEL_OPEN", "1") != "0"
 CLOSE = "Close the issue"
 KINDS = ("question", "task", "notready", "stuck")
 SETTLED_MAX = 30  # the settled decisions the page lists, of as many rounds at most
 BATCH_HEAD = BATCH_BRANCH
-# The server's version: `up` replaces one started from other code.
-VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
+# The server's version: `up` replaces one started from other code, or with another second address or other logins there,
+# which only this hash says anything of.
+VERSION = hashlib.sha256(Path(__file__).read_bytes() + json.dumps([SECOND.origin, sorted(SECOND.users)]).encode()).hexdigest()[:12]
 TOKEN = secrets.token_urlsafe(24)
 PASSED = setting("BATCH_PASSED_LABEL", "batch-passed")
 LANDING = "batch-landing"  # batch-land's marker
@@ -501,6 +527,22 @@ def view():
     }
 
 
+def login(values):
+    """The Tailscale login of a request, from its Tailscale-User-Login headers: "" with none, more than one, or one that
+    can't be read. Serve sends one, ASCII as it is, and any other login as RFC 2047's Q encoding of its UTF-8."""
+    if len(values) != 1 or not values[0].isascii():
+        return ""
+    if not values[0].startswith("=?"):
+        return values[0]
+    if not ENCODED.fullmatch(values[0]):
+        return ""
+    try:
+        name = b"".join(x for x, _ in email.header.decode_header(values[0])).decode("utf-8")
+    except ValueError:
+        return ""
+    return "" if name.isascii() else name  # Serve encodes no ASCII one: this is somebody's login made to look like another
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -521,8 +563,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # localhost too: a page bookmarked before the address was 127.0.0.1 still works.
         return [f"{h}:{self.server.server_address[1]}" for h in ("127.0.0.1", "localhost")]
 
+    def may_ask(self):
+        """Whether the panel answers this request at all, reads included: one for a local name that no proxy passed on, or
+        one for the second address from a login listed."""
+        host = self.headers.get("Host")
+        if host in self.names():
+            return not any(PROXIED.fullmatch(k) for k in self.headers)
+        return bool(SECOND.host) and host == SECOND.host and login(self.headers.get_all("Tailscale-User-Login", [])) in SECOND.users
+
+    def from_page(self):
+        """Whether a request that may ask comes from the panel's own page: the origin of the address it is for, and the
+        page's token."""
+        local = self.headers.get("Host") in self.names()
+        origins = [f"http://{n}" for n in self.names()] if local else [SECOND.origin]
+        return self.headers.get("Origin") in origins and secrets.compare_digest(self.headers.get("X-Panel-Token", ""), TOKEN)
+
     def do_GET(self):
-        if self.headers.get("Host") not in self.names():
+        if not self.may_ask():
             return self.send(403, {"error": "not this address"})
         if self.path == "/":
             # Only the page's own <style> and <script>, by a nonce new on each load, and fetches to this server.
@@ -537,7 +594,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send(404, {"error": "no such page"})
 
     def do_POST(self):
-        if self.headers.get("Host") not in self.names() or self.headers.get("Origin") not in [f"http://{n}" for n in self.names()] or not secrets.compare_digest(self.headers.get("X-Panel-Token", ""), TOKEN):
+        if not (self.may_ask() and self.from_page()):
             return self.send(403, {"error": "Reload the page: it is from an earlier start of the panel."})
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -628,6 +685,10 @@ def up(goal, milestone=None):
             opener = "open" if sys.platform == "darwin" else "xdg-open"
             with contextlib.suppress(OSError):
                 subprocess.Popen([opener, ADDRESS], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    # The local address last: a round's log says the last line up printed (workflows/batch.js), and the second address can
+    # name private things.
+    if SECOND.origin:
+        print(SECOND.origin)
     print(ADDRESS)
 
 

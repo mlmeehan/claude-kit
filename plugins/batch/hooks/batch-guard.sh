@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# PreToolUse (Bash) for the batch workflow's role agents (the runbook): it refuses the commands a role's steps never
-# need, so a step can't drift into another's work. It reads the command's text, not its shell parse: it catches an
+# PreToolUse (Bash, WebFetch) for the batch workflow's role agents (the runbook): it refuses the commands a role's steps
+# never need, so a step can't drift into another's work. It reads the command's text, not its shell parse: it catches an
 # honest mistake or a steered step's plain attempt, not a determined agent (a script it writes, a variable expanded
 # where it can't see it). The real barrier against a wrong merge is GitHub's: a ruleset on the default branch and
 # agent credentials that can't merge or push to it (the plugin's README, Safety). The plugin runs it for every Bash
-# call, and for every Agent call so it can mark a running step; it acts only inside the batch plugin's own agents,
-# whose agent_type is batch:batch-<role>, and in any other subagent of a session one of them is running in (role
-# agent: lib/guard.sh), and passes everything else at once: the owner's own thread always.
+# call, for every Agent call so it can mark a running step, and for every WebFetch call, whose url it reads, and nothing
+# else, to refuse the panel's two addresses. It acts only inside the batch plugin's own agents, whose agent_type is
+# batch:batch-<role>, and in any other subagent of a session one of them is running in (role agent: lib/guard.sh), and
+# passes everything else at once: the owner's own thread always.
 #
 #   batch-guard.sh < hook input JSON          PreToolUse
 #   batch-guard.sh stop < hook input JSON     SubagentStop of a batch agent: its step no longer runs (lib/guard.sh)
@@ -29,7 +30,9 @@
 #            command role's and the builder's; batch-main (it pushes the integration branch) the command role's and the
 #            gater's
 #   all      never a forced worktree removal, or a leaf or unfinished branch deleted by hand (batch-leaf does both
-#            without losing work); never the panel's server or state, which take the owner's answers, or a gate record (batch-gate --into writes them; its log is fine to read) (batch-panel's
+#            without losing work); never the panel's server (its port on this computer, the host BATCH_PANEL_URL names in
+#            any letter case and on any port, or that setting expanded or read in code) or state, which take the
+#            owner's answers, or a gate record (batch-gate --into writes them; its log is fine to read) (batch-panel's
 #            up, ask, decided, answered and round are fine); never gh pr merge or gh pr ready (gh pr -R <repo> merge
 #            too), and never batch-land outside the command role (the Land steps: only batch-land marks a PR ready and
 #            merges it); never gh pr edit --base (-B), which retargets a PR; never a push to the default branch
@@ -72,11 +75,14 @@ if [[ ${1:-} == stop ]]; then
 fi
 batch_guard_role
 [[ -n $role ]] || exit 0
-cmd=$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null) || exit 0
+# What the rules read: the command, or for WebFetch the url.
+reads='command'
+[[ $(jq -r '.tool_name // empty' <<<"$input" 2>/dev/null) != WebFetch ]] || reads=url
+cmd=$(jq -r --arg k "$reads" '.tool_input[$k] // empty' <<<"$input" 2>/dev/null) || exit 0
 [[ -n $cmd ]] || exit 0
 cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 [[ -z $cwd ]] || cd "$cwd" 2>/dev/null || true
-# The project's settings, for the panel's port and the builder's limits; none is no limit beyond the defaults.
+# The project's settings, for the panel's addresses and the builder's limits; none is no limit beyond the defaults.
 # shellcheck source=../lib/common.sh
 . "$here/../lib/common.sh" 2>/dev/null
 
@@ -90,6 +96,19 @@ text=$cmd norm=$cmd shell=$cmd
     python3 -I "$here/../lib/guard_views.py" <<<"$cmd" 2>/dev/null)
 has() { grep -Eq -- "$1" <<<"$text" || grep -Eq -- "$1" <<<"$norm"; }
 hasi() { grep -Eqi -- "$1" <<<"$text" || grep -Eqi -- "$1" <<<"$norm"; }
+# Whether it names the panel's address: its port on this computer, or the host BATCH_PANEL_URL names, on any port. The
+# host is taken from the value here, not by lib/common.py's panel_address: one the panel can't use still keeps its host
+# refused, and it needs no settings file. A value with no dotted name in it, or an IP address, adds no rule.
+names_panel() {
+    hasi "(127\\.0\\.0\\.1|localhost):${BATCH_PANEL_PORT:-8790}" && return 0
+    local far=${BATCH_PANEL_URL:-}
+    far=${far#*://} far=${far%%[/?#]*} far=${far##*@} far=${far%%:*}
+    [[ $far =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$ ]] &&
+        hasi "(^|[^[:alnum:]_-])${far//./\\.}([^[:alnum:]_-]|\$)"
+}
+panel_refusal="the panel takes only the owner's answers"
+names_panel && refuse "$panel_refusal"
+[[ $reads == command ]] || exit 0
 
 leaf_push='git[[:space:]]+push[^;&|]*leaf-'
 # gh pr <sub>, with -R/--repo before the subcommand too.
@@ -188,7 +207,11 @@ has 'git[^;&|]*branch[[:space:]][^;&|]*(-[dD]|--delete)[^;&|]*(leaf|unfinished)-
 has 'batch-leaf[[:space:]]+drop' && refuse "an unfinished branch is the owner's to delete"
 has '(^|[/[:space:]"'"'"'=])gate/[^[:space:];&|]*\.json' && refuse "the gate's records are batch-gate's: read its log, never write a result"
 has '(^|[^[:alnum:]_-])batch-(bucket|retro)|BATCH_S3_KEY_CMD' && refuse "the records' bucket, its credentials and the retro are the owner's session's"
-has "(127\\.0\\.0\\.1|localhost):${BATCH_PANEL_PORT:-8790}|panel\\.json|batch-panel[[:space:]]+serve" && refuse "the panel takes only the owner's answers"
+# The panel's server and state, besides its address (names_panel, above), and a command that expands BATCH_PANEL_URL or
+# reads it in code (os.environ["…"], os.getenv("…"), process.env.…, ENV{…}). A plain mention, as in a grep, passes.
+has 'panel\.json|batch-panel[[:space:]]+serve' && refuse "$panel_refusal"
+has '\$\{?[!#]?BATCH_PANEL_URL([^[:alnum:]_]|$)|printenv[^;&|]*[[:space:]]BATCH_PANEL_URL([^[:alnum:]_]|$)' && refuse "$panel_refusal"
+hasi '(^|[^[:alnum:]_])(get)?env(iron)?([.:]+[a-z]+)*[[:space:]]*\??[[({.][^[:alnum:]_;&|]*BATCH_PANEL_URL([^[:alnum:]_]|$)' && refuse "$panel_refusal"
 has "${ghpr}(merge|ready)([[:space:]]|\$)" && refuse "a batch PR is marked ready and merged only by batch-land, in the Land step"
 [[ $role == command ]] || { has 'batch-land' && refuse "only the Land steps run batch-land"; }
 exit 0

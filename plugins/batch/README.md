@@ -30,7 +30,7 @@ The workflow's rules live in its runbook, [`reference/batch-workflow.md`](refere
 - **Claude Code 2.1.305 or later.** Before that, a resumed run could run finished steps again. Resuming with `p` in `/workflows` needs 2.1.345.
 - **A long session.** The owner's session runs the rounds and must stay open.
 
-The panel is a page on `127.0.0.1` that only this computer reaches. It takes answers only from its own page. It also lists what the batch settled without you, where you can mark a decision you'd have made differently; you never have to.
+The panel is a page on `127.0.0.1` that only this computer reaches, unless you [open it to your other devices](#optional-parts). It takes answers only from its own page. It also lists what the batch settled without you, where you can mark a decision you'd have made differently; you never have to.
 
 ## What it ships
 
@@ -43,7 +43,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches. It takes ans
   - `batch:batch-runner` writes the PR (the verdict on it is `batch-panel round`'s, worded by the script);
   - `batch:batch-command` (haiku, Bash only) runs each step that is only a command, such as `batch-slices`, which reads what the review covers, or `batch-gate`, which runs the gate, and relays what it printed.
 - **Three hooks:**
-  - `hooks/batch-guard.sh` refuses a role the commands its steps never run, such as a reader's commit or a builder's PR, and lets the command role run nothing but one plain `batch-*` command. Every role is refused a merge or a ready, a push to the default branch, a PR's base changed, a write into a `.claude` folder or the settings, and the App's token.
+  - `hooks/batch-guard.sh` refuses a role the commands its steps never run, such as a reader's commit or a builder's PR, and lets the command role run nothing but one plain `batch-*` command. Every role is refused a merge or a ready, a push to the default branch, a PR's base changed, a write into a `.claude` folder or the settings, the App's token, and the panel's server, by Bash or WebFetch.
   - `hooks/batch-files.sh` refuses the Edit and Write tools a `.claude` folder (but a build worktree's own), the settings file and the state folder.
   - `hooks/batch-step.sh` feeds the panel's live view, and telemetry when it is on.
 
@@ -63,7 +63,7 @@ The real protection against a wrong merge is GitHub's, and the owner sets it up:
 The plugin's own checks are a second line behind that:
 
 - **`batch-land`** merges only a PR it has checked: at the reviewed head, on the default branch, its checks passed, none of the owner's paths. With `BATCH_LAND=gh` it merges at the reviewed head or not at all. `BATCH_LAND=ready` is **not pinned**: the repository's own auto-merge merges whatever head the PR has, and `batch-land` only watches.
-- **The guards** (`batch-guard.sh`, `batch-files.sh`) read a command's text and a file's path. They catch an honest mistake, or a steered step's plain attempt: `gh pr merge`, a push to `main`, an edit of `.claude/batch.env`. They don't stop a determined agent, which can write a script and run it, or build a command they can't read.
+- **The guards** (`batch-guard.sh`, `batch-files.sh`) read a command's text, a fetch's URL and a file's path. They catch an honest mistake, or a steered step's plain attempt: `gh pr merge`, a push to `main`, an edit of `.claude/batch.env`. They don't stop a determined agent, which can write a script and run it, or build a command they can't read.
 - **What neither stops.** A ruleset stops a merge with no PR or with CI not green; it doesn't stop an agent merging a batch's own PR early, once CI is green and before its review is done. Require a review the agents can't give if that matters to you. With no App set, every agent has your own `gh` login and all it may do. With one, `batch-guard.sh` refuses a command that names the App's cached token, but a search over the state folder that doesn't name it (`grep -r`) prints it. The token lasts an hour at most.
 - **The `batch-landing` label** is on a PR while `batch-land` may have made it ready. A PR still carrying it was left by a land that never finished. A run lists those at its start; look at each before anything else.
 - **Merge queues aren't supported.** On a default branch that requires one, the merge call only queues the PR, and `batch-land` can't take a queued PR back out.
@@ -88,7 +88,7 @@ A path that isn't under your home folder starts with two slashes: `Read(//<path>
 
 Put them in `.claude/batch.env` at the project's root, one `KEY=value` a line; `~` and `$HOME` are expanded. Only `BATCH_` keys are read: a line for any other name (`PATH`, `GH_TOKEN`, …) is skipped, never exported. One rule holds for each, in the shell and in Python alike: an environment variable of the same name wins when it is set and not empty; otherwise the file's first line for it, when not empty; otherwise its default. An empty value means the default, never "off", with one exception: `BATCH_OTLP_URL` set and empty in the environment turns telemetry off. Every script reads the main checkout's file, so the worktrees see the same settings. The file holds no secret, and can be committed. The role agents may not set a batch setting inline on a command (`BATCH_X=… cmd`, `env`, `export`), nor write the file: the guards refuse both.
 
-`batch-settings --check` checks them without changing anything: the gate is set, `BATCH_OWNER_PATHS` is a pattern `grep -E` accepts, the panel's port is a port, and, with `BATCH_JEV=1`, Jev answers. It prints one line a problem and exits 1 when there is any. Run it after changing the file.
+`batch-settings --check` checks them without changing anything: the gate is set, `BATCH_OWNER_PATHS` is a pattern `grep -E` accepts, the panel's port is a port, its second address, when set, is one and has somebody who may use it, and, with `BATCH_JEV=1`, Jev answers. It prints one line a problem and exits 1 when there is any. Run it after changing the file.
 
 ```
 # .claude/batch.env
@@ -113,6 +113,8 @@ BATCH_PANEL_PORT=8790
 | `BATCH_LAND_CALL_S` | `30` | The longest, in seconds, one GitHub call of `batch-land`'s may take before it is cut off (the PR's file list, three times that): 1 to 60. |
 | `BATCH_PANEL_PORT` | `8790` | The panel's port on `127.0.0.1`. Give each project its own. |
 | `BATCH_PANEL_OPEN` | `1` | `0` prints the panel's address instead of opening it in the browser. |
+| `BATCH_PANEL_URL` | none | A second address for the panel, for your other devices: `https://<machine>.<tailnet>.ts.net:<port>`, a full host name with no path, the port left out for 443. It works only with `BATCH_PANEL_USERS`, and only once Tailscale Serve is on: see [Optional parts](#optional-parts). It can name something private, so never in a `batch.env` you commit: the same part says where it goes. |
+| `BATCH_PANEL_USERS` | none | Your own Tailscale logins, the ones that may use the panel at `BATCH_PANEL_URL`, such as `you@example.com`, apart by commas, each as Tailscale shows it. With the address set and nobody here, the panel refuses that address, and a round stops at its settings. It goes where `BATCH_PANEL_URL` does. |
 | `BATCH_BRANCH_FORMAT` | `{lead}-batch-{batch}` | The integration branch's name: `{lead}` the lead issue's number, `{batch}` the batch id, once each; letters, digits, `.`, `_`, `-` and `/`. For a repository whose ruleset lets agents push only some names, such as `issue-{lead}/batch-{batch}`. Never `batch-…`: the build branches are `batch-<id>/leaf-<n>`. |
 | `BATCH_ISSUE_BRANCH` | `{n}-` | How an issue's own branch name starts, `{n}` its number: a branch on origin that starts so marks the issue taken, and a run skips it, unless it is empty and old (`BATCH_EMPTY_BRANCH_H`). A batch's branch with no PR marks its lead issue so too. |
 | `BATCH_EMPTY_BRANCH_H` | `24` | How many hours after the last push to it a branch with no commit of its own, and no open PR from it, still marks its issue taken (1 to 9999). An older one is ignored, and the round's result names it (`ignored_branches`) for you to delete. The time comes from GitHub's list of the repository's activity, which takes read access to contents; when it can't be read, the branch counts. |
@@ -148,6 +150,21 @@ All are off until set.
   The App needs read and write access to issues and pull requests (comments, the PR, and its labels, `batch-landing` and `batch-passed` among them), to actions for reruns, and, for `BATCH_LAND=gh`, to contents: GitHub's merge needs contents write (otherwise contents read, for the age of an empty branch: `BATCH_EMPTY_BRANCH_H`). That also lets the App write any branch through the API, so the default branch's ruleset must give it no bypass ([Safety](#safety)).
 
   `batch-gh` then runs `gh` as the App, so a run spends the App's API quota and not the owner's. Without it, `batch-gh` runs `gh` as the owner. `batch-gh` runs only `gh`'s repository commands (`api`, `issue`, `pr`, `repo`, `run`, `label`, `workflow`, `release`, `search` and `status`), never one that could show the App's token or run a shell with it, such as `auth`, `alias` or `extension`. See the runbook's *The batch App*.
+- **The panel on your other devices.** On a phone or a laptop you can answer questions while the run goes on at home. [Tailscale Serve](https://tailscale.com/kb/1312/serve) passes requests from your tailnet on to the panel, which still listens on `127.0.0.1` alone. The plugin doesn't run `tailscale` itself. Do these in order:
+  1. Set `BATCH_PANEL_URL` and `BATCH_PANEL_USERS`, where every `batch-panel up` sees them: a round's, and one you type. They can name private things (your tailnet, your account), and `.claude/batch.env` is often committed.
+     - If git ignores your `batch.env`, put them there: every `up` reads it.
+     - If you commit it, put them in the environment, which overrides that file: `env` in the project's `.claude/settings.local.json`, also kept out of git. A plain terminal doesn't see that `env`, so type `! batch-panel up` in Claude Code, or export both in the terminal first.
+
+     An `up` that misses them opens nothing up. It starts the panel again without the second address, which answers 403 until an `up` that sees them.
+
+     The address is also in what `up` prints, and so in the raw files kept of a round (`history/raw/`), which never leave this computer.
+  2. Run `batch-settings --check`, then `batch-panel up`, which prints both addresses. A panel that already runs takes a changed setting at the next `up`.
+  3. Run `tailscale serve --bg --https=<port> http://127.0.0.1:<port>`, the first port `BATCH_PANEL_URL`'s (443 when it has none) and the second `BATCH_PANEL_PORT`. Run it where Tailscale runs, which can be outside your session's environment, as on Windows with the session in WSL.
+
+  To turn it off, run `tailscale serve --https=<port> off` and unset the two settings, in either order: at its local address, the panel refuses whatever Serve passes on, set or not.
+  - Never use `tailscale funnel` for it: that is the public internet. Nor Serve's `--tcp` or `--tls-terminated-tcp`, which don't say who connects.
+  - List only your own logins in `BATCH_PANEL_USERS`: only you answer the panel, and anyone put there can answer as you. Any other login gets a 403, and so does a tagged device, for which Tailscale names no login.
+  - Known limit: another program on this computer can send Tailscale's login header itself. It can already use the local address, so that is no worse.
 - **Jev.** TypeSafe's Jev is an outside service that answers typed questions with probabilities. Each step has a rule for running without it.
   - `BATCH_JEV=1` turns it on, to add a second opinion to triage, the Decider and review findings.
   - When it stops answering, such as when its credits run out, a round goes on without it, and every open decision comes to you until it answers. The panel and the round's end say so, with the error it gave. It is asked again before decisions are made, and used as soon as it answers.

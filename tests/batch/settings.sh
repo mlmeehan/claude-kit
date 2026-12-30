@@ -153,6 +153,41 @@ for good in 1 24 9999 ''; do
     settings --check
     check "--check passes BATCH_EMPTY_BRANCH_H=$good" test "$rc" = 0
 done
+# The panel's second address (BATCH_PANEL_URL) and who may use it there (BATCH_PANEL_USERS): both can name private things,
+# so no problem says the value, and the JSON the agents read has neither.
+unsaid() { ! grep -qi 'secret' "$tmp/out"; }
+for bad in 'http://secretbox.example.ts.net:8443' 'secretbox.example.ts.net:8443' 'https://secretbox.example.ts.net:8443/panel' \
+    'https://secret@secretbox.example.ts.net' 'https://secretbox.example.ts.net?x=1' 'https://secretbox.example.ts.net/#x' \
+    'https://secretbox.example.ts.net:' 'https://secretbox.example.ts.net:0' 'https://secretbox.example.ts.net:65536' \
+    'https://secretbox.example.ts.net:web' 'https://secretbox.example.ts.net ' '"https://secretbox.example.ts.net"' \
+    'https://secretbox.example.ts.net,https://secretbox2.example.ts.net' 'https://secretbox.example.ts.net//' 'https://' \
+    'https://secretbox' 'https://secretbox..ts.net' 'https://.secretbox.ts.net' 'https://secretbox.ts.net.' 'https://-secretbox.ts.net' \
+    'https://secretböx.example.ts.net' 'https://localhost:8790' 'https://127.0.0.1:8790' 'https://[::1]:8790' 'https://192.0.2.7:8443'; do
+    printf 'BATCH_GATE=make check\nBATCH_PANEL_URL=%s\nBATCH_PANEL_USERS=secret@example.com\n' "$bad" >"$file"
+    settings --check
+    check "--check refuses BATCH_PANEL_URL=$bad, naming the setting" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '^BATCH_PANEL_URL ' '$tmp/out'"
+    check "  and never its value" unsaid
+done
+for good in 'https://secretbox.example.ts.net:8443' 'https://secretbox.example.ts.net:8443/' 'https://secretbox.example.ts.net' 'HTTPS://SecretBox.Example.TS.net:443/' ''; do
+    printf 'BATCH_GATE=make check\nBATCH_PANEL_URL=%s\nBATCH_PANEL_USERS=secret@example.com, secret2@example.com\n' "$good" >"$file"
+    settings --check
+    check "--check passes BATCH_PANEL_URL=$good" bash -c "[[ $rc == 0 && ! -s '$tmp/out' ]]"
+    settings
+    check "  and the JSON says neither setting" bash -c "[[ $rc == 0 ]] && jq -e '.problems == []' '$tmp/out' >/dev/null && ! grep -qiE 'secret|PANEL_U' '$tmp/out'"
+done
+for none in '' ',' ' , '; do
+    printf 'BATCH_GATE=make check\nBATCH_PANEL_URL=https://secretbox.example.ts.net\nBATCH_PANEL_USERS=%s\n' "$none" >"$file"
+    settings --check
+    check "--check says BATCH_PANEL_URL with nobody in BATCH_PANEL_USERS ('$none') is refused" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q 'BATCH_PANEL_USERS names nobody' '$tmp/out'"
+    check "  and never the address" unsaid
+    settings
+    check "  a problem that stops a round, too" bash -c "[[ $rc == 0 ]] && jq -e '.problems | length == 1' '$tmp/out' >/dev/null && ! grep -qi secret '$tmp/out'"
+done
+printf 'BATCH_GATE=make check\nBATCH_PANEL_USERS=secret@example.com\n' >"$file"
+settings --check
+check "--check says nothing of BATCH_PANEL_USERS alone: no second address, so nothing changes" test "$rc" = 0
+BATCH_PANEL_URL=http://secretbox.example.ts.net settings --check
+check "--check reads the two from the environment too, where the docs say to put them" bash -c "[[ $rc == 1 ]] && grep -q '^BATCH_PANEL_URL ' '$tmp/out'"
 got=$(value - 'BATCH_GATE=x\n' BATCH_GATE_WAIT_S none)
 check "the gate's wait defaults to 480 in common.sh" test "${got%%|*}" = 480
 printf 'BATCH_GATE=make check\nBATCH_LAND=GH\n' >"$file"
