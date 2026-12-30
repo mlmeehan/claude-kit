@@ -639,6 +639,7 @@ done
 # isn't Serve's.
 check "two login headers are refused, a listed one first" test "$(served "$far" ann@example.com -H 'Tailscale-User-Login: eve@example.com' "$base4/")" = 403
 check "  or last, or twice the same" test "$(served "$far" eve@example.com -H 'Tailscale-User-Login: ann@example.com' "$base4/")$(served "$far" ann@example.com -H 'Tailscale-User-Login: ann@example.com' "$base4/")" = 403403
+check "  and one spelled with underscores is no login header" test "$(served "$far" - -H 'Tailscale_User_Login: ann@example.com' "$base4/")" = 403
 long=$(printf 'ö%.0s' $(seq 12))
 users="ann@example.com zoë@example.com,$long@example.com" farpanel up --issues 5
 check "a login that isn't ASCII arrives encoded, and is read" test "$(served "$far" '=?utf-8?q?zo=C3=AB@example.com?=' "$base4/")" = 200

@@ -1229,6 +1229,12 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   // Rounds.
   ;({ r, calls, prompts } = await run({}, { issues: [100], land: false, batch: '2026-12-05-1' }))
   check('the panel starts with what the run works on', /batch-panel up --issues 100/.test(prompts.panel))
+  {
+    // up prints the panel's second address (BATCH_PANEL_URL), which can be private, before the local one.
+    const { r, logs, seen } = await run({ raw: { panel: { exit: 0, out: 'https://box.example.ts.net:8443\nhttp://127.0.0.1:8799\n' } } })
+    check("the log says the panel's local address", logs.includes('panel: http://127.0.0.1:8799'))
+    check('  and never its second one, nor does a later step or the result, when the relay gives both lines', ![...logs, ...seen.map((x) => x.prompt), JSON.stringify(r)].some((x) => /box\.example/.test(x)))
+  }
   check('a round ends by recording itself and naming what comes next', calls[calls.length - 1] === 'round' && /batch-next --args '\{"parallel":2,"issues":\[100\],"land":false\}'/.test(r.next) && r.recorded)
   ;({ r } = await run({}, { base: 'origin/7-batch-2026-12-04-1' }))
   check('its id and base are not the next one\'s', !/batch-2026|2026-12-05/.test(r.next))

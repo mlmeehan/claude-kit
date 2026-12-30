@@ -14,9 +14,10 @@
 #     settle_topics  BATCH_SETTLE_TOPICS (empty: none): the owner topic the Decider may settle a decision on
 #     problems     what --check finds, but Jev, which --start asks (jev_ok)
 #   batch-settings --check   checks them without claiming or changing anything: the gate is set, BATCH_OWNER_PATHS,
-#                            BATCH_GENERATED and BATCH_SHARED_OK are patterns grep -E accepts, the panel port is a port, BATCH_PANEL_URL, when set, is an https address and
-#                            BATCH_PANEL_USERS names who may use it (lib/common.py's panel_address; the line never
-#                            says either value, which can be private), the land settings are sound (lib/
+#                            BATCH_GENERATED and BATCH_SHARED_OK are patterns grep -E accepts, the panel port is a port,
+#                            the panel's second address, BATCH_PANEL_URL, is an https address when it is set, with
+#                            somebody in BATCH_PANEL_USERS (lib/common.py's panel_address: its lines never say either
+#                            value, which can be private), the land settings are sound (lib/
 #                            common.sh's batch_land_problems: BATCH_LAND gh, ready or command (with BATCH_LAND_CMD set),
 #                            BATCH_LAND_EXITS N=next words, its waits whole seconds above
 #                            0 (BATCH_LAND_CALL_S 1 to 60), the settle shorter than the wait, the two together 540 s or under), the

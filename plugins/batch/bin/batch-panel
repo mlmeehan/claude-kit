@@ -4,7 +4,8 @@ run's progress and takes the owner's answers.
 
   batch-panel up [--issues N ... | --milestone M]
                                            starts the server unless it runs already, records what the run works on
-                                           (neither: the queue), and prints the page's address
+                                           (neither: the queue), and prints the page's address, the local one, last;
+                                           when a second address is set and can be used, that one on a line before it
   batch-panel ask --issue N --from-step B --sum SUM   read the checked data from the current workflow command step
   batch-panel ask --issue N --b64 B64 --sum SUM     B64: {"title": T, "batch": B, "questions": [...], "answers": [...]}
                                            puts an issue's questions to the owner: [{id, kind, question, options,
@@ -59,9 +60,24 @@ The server listens on 127.0.0.1 only, on BATCH_PANEL_PORT (.claude/batch.env): e
 http://127.0.0.1:<port>, never localhost, which may name ::1 first, where another program can listen on the same port.
 It answers only requests addressed to it by that name (or localhost:<port>, for an old bookmark), and changes something
 only for a request from its own page carrying the token it put there, so no web page the owner visits can answer for
-them. The page's project name and remote are escaped into it, and its Content-Security-Policy runs only the page's own
-script. `up` stops an older panel on the port, and nothing else: whatever else answers there, it leaves running and
-exits 1. Uses batch-gh (BATCH_GH overrides it, for tests).
+them.
+
+A second address, off by default, opens the page on the owner's other devices through Tailscale Serve, which runs on this
+computer, brings HTTPS and passes each request on to the port above (the runbook, Panel). BATCH_PANEL_URL is that address,
+https://<full host name>[:<port>], and BATCH_PANEL_USERS the Tailscale logins that may use it (lib/common.py,
+panel_address). A request for that host is answered, reads included, only with exactly one Tailscale-User-Login header
+that names one of them: Serve takes that header off what the client sent and sets its own, and sends none for a tagged
+device or for Funnel. A change there needs that exact origin, https included, and one at a local address a local origin.
+Serve picks where a request goes by its TLS name, so its Host can say anything: while BATCH_PANEL_URL is set, a request
+for a local address that carries a proxy's header (X-Forwarded-*, Forwarded, Tailscale-*) is refused. With it unset the
+panel can't tell one from the owner's own browser, so Serve has to be off then. Another program on this computer can send
+the login header itself, but it can use the local address as well. Both settings can name private things: they are said
+nowhere but in the line up prints.
+
+The page's project name and remote are escaped into it, and its Content-Security-Policy runs only the page's own
+script. `up` stops an older panel on the port, or one started with another second address or other logins there, and
+nothing else: whatever else answers there, it leaves running and exits 1. Uses batch-gh (BATCH_GH overrides it, for
+tests).
 """
 import argparse
 import contextlib

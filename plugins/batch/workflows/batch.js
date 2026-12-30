@@ -376,7 +376,7 @@ const holdPr = async (label, ph, pr, { sha = '', keepPassed = false } = {}) => {
 
 // The start is one step, batch-settings --start, which reads each part whatever the others found: the settings, the Jev
 // check and the PRs left landing. The decisions are the script's. The settings' problems (batch-settings --check's: no
-// gate, an owner pattern grep -E refuses, a panel port that isn't one; a milestone that isn't open) fail the round before an id is claimed.
+// gate, an owner pattern grep -E refuses, a panel port or second address that isn't one; a milestone that isn't open) fail the round before an id is claimed.
 const conf = await command('settings', 'Select', `batch-settings --start${A.milestone ? ` --milestone ${A.milestone}` : ''}`, { json: SETTINGS, wait: true, check: startWord })
 if (!conf) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: [died('settings')] }
 if (conf.problems.length) return { batch: A.batch || null, outcome: 'failed', step: 'settings', reasons: conf.problems }
@@ -484,7 +484,9 @@ const b64 = (v) => {
 }
 
 const pn = await command('panel', 'Select', `batch-panel up${GIVEN && ` ${GIVEN.replace('--named', '--issues')}`}`)
-log(pn ? `panel: ${pn.out.trim()}` : "the panel didn't start: run batch-panel up")
+// The last line up prints is the local address. One before it, the panel's second address (BATCH_PANEL_URL), can name
+// private things, so it is kept out of the run's log, which is kept with the round's files.
+log(pn ? `panel: ${pn.out.trim().split('\n').pop()}` : "the panel didn't start: run batch-panel up")
 // finish: the round's result, recorded on the panel, its cleanup (a merge to look at again, a worktree left) among its
 // reasons, and the issues whose answers couldn't be read (answers_unread) beside them. An issue that got nowhere counts
 // against it there, and a second time becomes a question, so no issue is tried for ever. A round with a PR carries
