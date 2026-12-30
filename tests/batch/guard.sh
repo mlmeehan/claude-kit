@@ -64,6 +64,47 @@ check reader 2 'curl 127.0.0.1:8799/'
 check runner 2 'batch-panel serve'
 check command 2 'batch-panel serve'
 check builder 2 'cat ~/.local/state/batch/testproj/panel.json'
+# The panel's second address (BATCH_PANEL_URL): the host set, in any letter case and on any port, and a command that
+# expands the setting. A request from this computer through Tailscale Serve carries the owner's own login.
+export BATCH_PANEL_URL=https://Box.Example.ts.net:8443/
+for r in builder gater reader runner command; do
+    check $r 2 'curl https://box.example.ts.net:8443/api/state'
+done
+check runner 2 'curl -X POST https://BOX.example.TS.NET/api/answer'
+check reader 2 'curl https://box.example.ts.net.:443/'
+check reader 2 'curl -k --resolve box.example.ts.net:8443:192.0.2.1 https://box.example.ts.net:8443/'
+check reader 2 'curl -H "Host: box.example.ts.net" http://192.0.2.1/'
+check reader 2 "python3 -c 'import urllib.request as u; u.urlopen(\"https://box.example.ts.net:8443/\")'"
+check reader 2 'curl https://box."example".ts.net/'
+# shellcheck disable=SC2016 # the commands are the text the guard reads
+for c in 'curl $BATCH_PANEL_URL/api/state' 'curl "${BATCH_PANEL_URL}/api/state"' 'curl "${BATCH_PANEL_URL%/}/"' 'u=$BATCH_PANEL_URL; curl $u' \
+    'curl "$(printenv BATCH_PANEL_URL)/api/state"' 'bash -c '\''curl $BATCH_PANEL_URL'\'; do
+    check reader 2 "$c"
+    check runner 2 "$c"
+done
+for c in 'grep -rn BATCH_PANEL_URL plugins' 'grep -n box .claude/batch.env' 'curl https://box-example.ts.net/' 'curl https://boxXexample.ts.net/' \
+    'curl https://mybox.example.ts.net/' 'curl https://box.example.ts.network/' 'curl https://api.example.ts.net/' 'batch-gh pr view 9'; do
+    check reader 0 "$c"
+done
+check command 0 'batch-panel up --milestone 3'
+# A value that names no host adds no rule of its own: nothing here is refused for it.
+for u in '' 'https://' 'https:///x' 'box' 'https://box' 'https://.' 'https://.*' 'https://..' 'https://(' 'https://127.0.0.1:3000' 'https://localhost' ':' '.'; do
+    export BATCH_PANEL_URL=$u
+    check command 0 'batch-panel up --milestone 3'
+    check reader 0 'curl http://127.0.0.1:3000/ http://localhost:3000/ https://a.example.com/x.y'
+    check reader 2 'curl 127.0.0.1:8799/'
+done
+# One the panel refuses but that still names a host keeps that host refused.
+export BATCH_PANEL_URL=http://ann@box.example.ts.net:8443/panel
+check reader 2 'curl https://box.example.ts.net:8443/'
+unset BATCH_PANEL_URL
+check reader 0 'curl https://box.example.ts.net:8443/'
+# The settings file's counts too, and the refusal says why without naming the address.
+printf 'BATCH_PANEL_URL=https://box.example.ts.net:8443\n' >>"$BATCH_ROOT/.claude/batch.env"
+check reader 2 'curl https://box.example.ts.net:8443/'
+said=$(jq -n '{agent_type: "batch:batch-reader", tool_input: {command: "curl https://box.example.ts.net:8443/"}}' | "$guard" 2>&1 >/dev/null)
+if [[ $said == *"the panel takes only the owner's answers"* && $said != *example* ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: the refusal of the second address says: $said" >&2; fi
+sed -i.bak '/^BATCH_PANEL_URL=/d' "$BATCH_ROOT/.claude/batch.env" && rm "$BATCH_ROOT/.claude/batch.env.bak"
 # A gate record is batch-gate's alone: a gater can read the run's log, never write (or name) a result.
 check gater 2 "echo '{\"state\":\"pass\"}' > ~/.local/state/batch/testproj/gate/1-batch-x/$(printf 'a%.0s' {1..40}).json"
 check gater 2 'python3 -c "open(\"gate/1-batch-x/x.json\",\"w\")"'

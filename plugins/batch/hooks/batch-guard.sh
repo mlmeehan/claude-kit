@@ -29,7 +29,8 @@
 #            command role's and the builder's; batch-main (it pushes the integration branch) the command role's and the
 #            gater's
 #   all      never a forced worktree removal, or a leaf or unfinished branch deleted by hand (batch-leaf does both
-#            without losing work); never the panel's server or state, which take the owner's answers, or a gate record (batch-gate --into writes them; its log is fine to read) (batch-panel's
+#            without losing work); never the panel's server (its port on this computer, the host BATCH_PANEL_URL names in
+#            any letter case and on any port, or that setting expanded) or state, which take the owner's answers, or a gate record (batch-gate --into writes them; its log is fine to read) (batch-panel's
 #            up, ask, decided, answered and round are fine); never gh pr merge or gh pr ready (gh pr -R <repo> merge
 #            too), and never batch-land outside the command role (the Land steps: only batch-land marks a PR ready and
 #            merges it); never gh pr edit --base (-B), which retargets a PR; never a push to the default branch
@@ -76,7 +77,7 @@ cmd=$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null) || exit 0
 [[ -n $cmd ]] || exit 0
 cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 [[ -z $cwd ]] || cd "$cwd" 2>/dev/null || true
-# The project's settings, for the panel's port and the builder's limits; none is no limit beyond the defaults.
+# The project's settings, for the panel's addresses and the builder's limits; none is no limit beyond the defaults.
 # shellcheck source=../lib/common.sh
 . "$here/../lib/common.sh" 2>/dev/null
 
@@ -188,7 +189,17 @@ has 'git[^;&|]*branch[[:space:]][^;&|]*(-[dD]|--delete)[^;&|]*(leaf|unfinished)-
 has 'batch-leaf[[:space:]]+drop' && refuse "an unfinished branch is the owner's to delete"
 has '(^|[/[:space:]"'"'"'=])gate/[^[:space:];&|]*\.json' && refuse "the gate's records are batch-gate's: read its log, never write a result"
 has '(^|[^[:alnum:]_-])batch-(bucket|retro)|BATCH_S3_KEY_CMD' && refuse "the records' bucket, its credentials and the retro are the owner's session's"
-has "(127\\.0\\.0\\.1|localhost):${BATCH_PANEL_PORT:-8790}|panel\\.json|batch-panel[[:space:]]+serve" && refuse "the panel takes only the owner's answers"
+panel_owner="the panel takes only the owner's answers"
+has "(127\\.0\\.0\\.1|localhost):${BATCH_PANEL_PORT:-8790}|panel\\.json|batch-panel[[:space:]]+serve" && refuse "$panel_owner"
+# Its second address, by the host BATCH_PANEL_URL names, on any port, and a command that expands the setting. The host
+# is taken from the value here, not by lib/common.py's panel_address: one the panel can't use still keeps its host
+# refused, and it needs no settings file. A value with no dotted name in it, or an IP address, adds no rule.
+far=${BATCH_PANEL_URL:-}
+far=${far#*://} far=${far%%[/?#]*} far=${far##*@} far=${far%%:*}
+if [[ $far =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$ ]]; then
+    hasi "(^|[^[:alnum:]_-])${far//./\\.}([^[:alnum:]_-]|\$)" && refuse "$panel_owner"
+fi
+has '\$\{?[!#]?BATCH_PANEL_URL([^[:alnum:]_]|$)|printenv[^;&|]*[[:space:]]BATCH_PANEL_URL([^[:alnum:]_]|$)' && refuse "$panel_owner"
 has "${ghpr}(merge|ready)([[:space:]]|\$)" && refuse "a batch PR is marked ready and merged only by batch-land, in the Land step"
 [[ $role == command ]] || { has 'batch-land' && refuse "only the Land steps run batch-land"; }
 exit 0
