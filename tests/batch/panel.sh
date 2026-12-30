@@ -325,7 +325,7 @@ check "a post with no token is refused" test "$(code -X POST -H "Origin: $base" 
 check "one from another page is refused" test "$(code -X POST -H 'Origin: https://evil.example' -H "X-Panel-Token: $token" "$base/api/pause" -d '{"paused":true}')" = 403
 check "and neither changed anything" is "d['paused']" "False"
 check "any other path is refused" test "$(code "$base/../panel.json")" = 404
-check "with no second address set, a proxy's headers change nothing" test "$(code -H 'X-Forwarded-For: 192.0.2.9' -H 'Tailscale-User-Login: ann@example.com' "$base/api/state")" = 200
+check "one a proxy passed on is refused, with no second address set too" test "$(code -H 'X-Forwarded-For: 192.0.2.9' -H 'Tailscale-User-Login: ann@example.com' "$base/api/state")" = 403
 # An address bookmarked before the panel said 127.0.0.1 still works.
 check "a request to localhost:<port> is answered" test "$(code -H "Host: localhost:$port" "$base/api/state")" = 200
 check "so is the page there" test "$(code -H "Host: localhost:$port" "$base/")" = 200
@@ -624,7 +624,7 @@ check "  and its answers" test "$(code -X POST -H "Origin: $base4" -H "X-Panel-T
 check "  but not from the page at the second address" test "$(code -X POST -H "Origin: https://$far" -H "X-Panel-Token: $token4" "$base4/api/answer" -d "$answer5")" = 403
 
 # Serve chooses where a request goes by its TLS name, not by its Host, so a device that reaches it can ask for the local
-# address: with a second address set, a request to a local name that came through a proxy is refused.
+# address: a request to a local name that came through a proxy is refused.
 for h in "127.0.0.1:$port4" "localhost:$port4"; do
     for who in - eve@example.com ann@example.com; do
         check "a proxied request that asks for $h ($who) is refused" test "$(served "$h" "$who" "$base4/")$(served "$h" "$who" "$base4/api/state")$(farpost "$h" "$who" "http://$h" "$token4")" = 403403403
@@ -686,9 +686,19 @@ check "another address is printed with its host in lowercase and port 443 left o
 check "  and is in effect too" test "$(served box2.example.ts.net ann@example.com "$base4/")$(served "$far" ann@example.com "$base4/")" = 200403
 token4=$(token_of "$base4")
 check "  an answer from the page there works" test "$(farpost box2.example.ts.net ann@example.com https://box2.example.ts.net "$token4")" = 200
-url='' farpanel up --issues 5
-check "unset, up prints only the local address" test "$(cat "$tmp/out")" = "$base4"
-check "  the second one is refused" test "$(served box2.example.ts.net ann@example.com "$base4/")" = 403
+# An up that doesn't see the settings, as in a plain terminal when only Claude Code's own environment has them, starts the
+# panel again without them. Serve may still be on: its second address then answers nobody, and nothing else opens up.
+farpanel up --issues 5
+check "up with the settings, then up where they aren't set" test "$(served "$far" ann@example.com "$base4/")" = 200
+BATCH_STATE=$tmp/state4 BATCH_PANEL_PORT=$port4 panel up --issues 5
+check "  prints only the local address" test "$(cat "$tmp/out")" = "$base4"
+token4=$(token_of "$base4")
+check "  which works on this computer" test ${#token4} -gt 20
+check "  the second one is refused" test "$(served "$far" ann@example.com "$base4/")" = 403
+for h in "127.0.0.1:$port4" "localhost:$port4"; do
+    check "  and so is a proxied request that asks for $h: no page, no token" test "$(served "$h" ann@example.com "$base4/")$(served "$h" eve@example.com "$base4/api/state")" = 403403
+    check "  nor a change, even with the token" test "$(served "$h" ann@example.com -X POST -H "Origin: http://$h" -H "X-Panel-Token: $token4" "$base4/api/pause" -d '{"paused":true}')" = 403
+done
 url=https://$far users='' farpanel up --issues 5
 check "with nobody listed, up doesn't print an address it wouldn't answer" test "$(cat "$tmp/out")" = "$base4"
 pkill -f "$tmp/p/bin/batch-panel serve"

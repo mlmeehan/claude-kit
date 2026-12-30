@@ -58,9 +58,9 @@ an issue.
 
 The server listens on 127.0.0.1 only, on BATCH_PANEL_PORT (.claude/batch.env): each project its own. Its address is
 http://127.0.0.1:<port>, never localhost, which may name ::1 first, where another program can listen on the same port.
-It answers only requests addressed to it by that name (or localhost:<port>, for an old bookmark), and changes something
-only for a request from its own page carrying the token it put there, so no web page the owner visits can answer for
-them.
+It answers only requests addressed to it by that name (or localhost:<port>, for an old bookmark) that no proxy passed on,
+and changes something only for a request from its own page carrying the token it put there, so no web page the owner
+visits can answer for them.
 
 A second address, off by default, opens the page on the owner's other devices through Tailscale Serve, which runs on this
 computer, brings HTTPS and passes each request on to the port above (the runbook, Panel). BATCH_PANEL_URL is that address,
@@ -68,11 +68,11 @@ https://<full host name>[:<port>], and BATCH_PANEL_USERS the Tailscale logins th
 panel_address). A request for that host is answered, reads included, only with exactly one Tailscale-User-Login header
 that names one of them: Serve takes that header off what the client sent and sets its own, and sends none for a tagged
 device or for Funnel. A change there needs that exact origin, https included, and one at a local address a local origin.
-Serve picks where a request goes by its TLS name, so its Host can say anything: while BATCH_PANEL_URL is set, a request
-for a local address that carries a proxy's header (X-Forwarded-*, Forwarded, Tailscale-*) is refused. With it unset the
-panel can't tell one from the owner's own browser, so Serve has to be off then. Another program on this computer can send
-the login header itself, but it can use the local address as well. Both settings can name private things: they are said
-nowhere but in the line up prints.
+Serve picks where a request goes by its TLS name, so its Host can say anything: a request for a local address that carries
+a proxy's header (X-Forwarded-*, Forwarded, Tailscale-*) is refused, whatever the settings. So an `up` that doesn't see
+the two settings, while Serve is on, starts a panel that answers nobody but this computer. Another program on this
+computer can send the login header itself, but it can use the local address as well. Both settings can name private
+things: the address is said only in the line up prints, the logins nowhere.
 
 The page's project name and remote are escaped into it, and its Content-Security-Policy runs only the page's own
 script. `up` stops an older panel on the port, or one started with another second address or other logins there, and
@@ -113,10 +113,9 @@ ADDRESS = f"http://127.0.0.1:{PORT}"
 # logins that may use the page there.
 FAR, USERS, _ = panel_address()
 # What a request carries once a proxy passed it on. Serve picks where a request goes by its TLS name, not its Host, so any
-# device that reaches it can ask for the local address: while BATCH_PANEL_URL is set, even wrongly, one that came so is
-# refused there. A browser on this computer sends none of these.
+# device that reaches it can ask for the local address: one that came so is refused there, with BATCH_PANEL_URL unset too,
+# since Serve may be on all the same. A browser on this computer sends none of these.
 PROXIED = re.compile(r"(?i)x-forwarded-.*|forwarded|tailscale-.*")
-SERVED = bool(setting("BATCH_PANEL_URL"))
 ENCODED = re.compile(r"=\?utf-8\?q\?[!->@-~]+\?=( =\?utf-8\?q\?[!->@-~]+\?=)*")
 # Whether `up` opens the page in the owner's browser when it starts the server: 1 or 0.
 OPEN = setting("BATCH_PANEL_OPEN", "1") != "0"
@@ -126,7 +125,7 @@ SETTLED_MAX = 30  # the settled decisions the page lists, of as many rounds at m
 BATCH_HEAD = BATCH_BRANCH
 # The server's version: `up` replaces one started from other code, or with another second address or other logins there,
 # which only this hash says anything of.
-VERSION = hashlib.sha256(Path(__file__).read_bytes() + json.dumps([SERVED, FAR, sorted(USERS)]).encode()).hexdigest()[:12]
+VERSION = hashlib.sha256(Path(__file__).read_bytes() + json.dumps([FAR, sorted(USERS)]).encode()).hexdigest()[:12]
 TOKEN = secrets.token_urlsafe(24)
 PASSED = setting("BATCH_PASSED_LABEL", "batch-passed")
 LANDING = "batch-landing"  # batch-land's marker
@@ -568,7 +567,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """The origins a change may come from at the address this request is for; none when it isn't answered there."""
         host = self.headers.get("Host")
         if host in self.names():
-            if SERVED and any(PROXIED.fullmatch(k) for k in self.headers):
+            if any(PROXIED.fullmatch(k) for k in self.headers):
                 return []
             return [f"http://{n}" for n in self.names()]
         if FAR and host == FAR.removeprefix("https://") and login(self.headers.get_all("Tailscale-User-Login", [])) in USERS:
