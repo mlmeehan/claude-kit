@@ -68,26 +68,27 @@ printf 'BATCH_GATE=make check\nBATCH_GENERATED=^openapi/.*\\.json$\n' >"$file"
 settings
 check "the JSON carries BATCH_GENERATED as generated" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .generated == \"^openapi/.*\\\\.json$\"' '$tmp/out' >/dev/null"
 check "  and, with none set, shared_ok empty" bash -c "jq -e '.shared_ok == \"\"' '$tmp/out' >/dev/null"
+# What a round's record (lib/rounds.py) holds of a setting: its value, or None.
+shapes() { (cd "$BATCH_ROOT" && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from rounds import shaping; print(shaping().get(sys.argv[2]))' "$plugin/lib" "$1"); }
 printf 'BATCH_GATE=make check\nBATCH_SHARED_OK=(^|/)[^/]+\\.md$\n' >"$file"
 settings
 check "the JSON carries BATCH_SHARED_OK as shared_ok, apart from generated" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .generated == \"\" and .shared_ok == \"(^|/)[^/]+\\\\.md$\"' '$tmp/out' >/dev/null"
 settings --check
 check "  and --check passes it" test "$rc" = 0
-check "  and a round's record holds it, so rounds with and without it aren't compared" test "$(cd "$BATCH_ROOT" && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from rounds import shaping; print(shaping().get("BATCH_SHARED_OK"))' "$plugin/lib")" = '(^|/)[^/]+\.md$'
+check "  and a round's record holds it, so rounds with and without it aren't compared" test "$(shapes BATCH_SHARED_OK)" = '(^|/)[^/]+\.md$'
 printf 'BATCH_GATE=make check\nBATCH_SHARED_OK=^(docs\n' >"$file"
 settings --check
 check "--check refuses a BATCH_SHARED_OK grep -E can't read, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q 'BATCH_SHARED_OK (^(docs)' '$tmp/out'"
 # How many issues with a migration a round takes: 1 unless set, and a bad value is 1 too, never no limit.
 said() { jq -e "$1" "$tmp/out" >/dev/null; }
-shapes() { (cd "$BATCH_ROOT" && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from rounds import shaping; print(shaping().get("BATCH_MIGRATIONS"))' "$plugin/lib"); }
 printf 'BATCH_GATE=make check\n' >"$file"
 settings
 check "BATCH_MIGRATIONS unset: the JSON's migrations is 1" said '.migrations == 1 and .problems == []'
-check "  and a round's record says nothing of it, as before there was the setting" test "$(shapes)" = None
+check "  and a round's record says nothing of it, as before there was the setting" test "$(shapes BATCH_MIGRATIONS)" = None
 printf 'BATCH_GATE=make check\nBATCH_MIGRATIONS=12\n' >"$file"
 settings
 check "the JSON carries BATCH_MIGRATIONS as migrations, a number" said '.migrations == 12 and .problems == []'
-check "  and a round's record holds it, so rounds with another limit aren't compared" test "$(shapes)" = 12
+check "  and a round's record holds it, so rounds with another limit aren't compared" test "$(shapes BATCH_MIGRATIONS)" = 12
 for bad in 0 -1 1.5 03 three '2 3' 1e3; do
     printf 'BATCH_GATE=make check\nBATCH_MIGRATIONS=%s\n' "$bad" >"$file"
     settings
