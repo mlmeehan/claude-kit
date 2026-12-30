@@ -157,13 +157,13 @@ panel round <<<'{"batch":"B2","outcome":"merged","merged":[9]}'
 check "a round is listed once" is "[x['batch'] for x in d['rounds']]" "['B1', 'B2']"
 check "  its version unknown where the plugin's folder and git don't say" is "d['rounds'][-1]['plugin']" None
 mkdir "$tmp/0123456789ab" && cp -R "$tmp/p/bin" "$tmp/p/lib" "$tmp/0123456789ab/"
-BATCH_LAND=gh BATCH_JEV_KEY_CMD='echo k' BATCH_OTLP_URL=http://127.0.0.1:9 python3 "$tmp/0123456789ab/bin/batch-panel" round <<<'{"batch":"B2","outcome":"merged","merged":[9]}' >"$tmp/out" 2>"$tmp/err"
+BATCH_LAND=gh BATCH_JEV_KEY_CMD='echo k' BATCH_OTLP_URL=http://127.0.0.1:9 BATCH_PANEL_URL=https://box.example.ts.net BATCH_PANEL_USERS=ann@example.com python3 "$tmp/0123456789ab/bin/batch-panel" round <<<'{"batch":"B2","outcome":"merged","merged":[9]}' >"$tmp/out" 2>"$tmp/err"
 check "  an installed plugin's folder is named by its commit" is "d['rounds'][-1]['plugin']" 0123456789ab
 check "  and the settings that shape a round" is "d['rounds'][-1]['settings']['BATCH_LAND']" gh
 check "  none of them set, BATCH_SETTLE_TOPICS isn't there" is "'BATCH_SETTLE_TOPICS' in d['rounds'][-1]['settings']" False
 BATCH_SETTLE_TOPICS=product_direction python3 "$tmp/0123456789ab/bin/batch-panel" round <<<'{"batch":"B2","outcome":"merged","merged":[9]}' >"$tmp/out" 2>"$tmp/err"
 check "  set, it is: rounds with it and without it aren't compared" is "d['rounds'][-1]['settings']['BATCH_SETTLE_TOPICS']" product_direction
-check "  never a key or an address" is "sorted(k for x in d['rounds'] for k in x['settings'] if k in ('BATCH_JEV_KEY_CMD', 'BATCH_OTLP_URL', 'BATCH_APP_ENV', 'BATCH_JEV_URL'))" "[]"
+check "  never a key or an address" is "sorted(k for x in d['rounds'] for k in x['settings'] if k in ('BATCH_JEV_KEY_CMD', 'BATCH_OTLP_URL', 'BATCH_APP_ENV', 'BATCH_JEV_URL', 'BATCH_PANEL_URL', 'BATCH_PANEL_USERS'))" "[]"
 check "a merge clears the count" is "d['issues']['9']['attempts']" "0"
 panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'
 panel round <<<'{"batch":"B2","outcome":"escalated","stuck":[{"number":11,"why":"once"}]}'
@@ -325,6 +325,7 @@ check "a post with no token is refused" test "$(code -X POST -H "Origin: $base" 
 check "one from another page is refused" test "$(code -X POST -H 'Origin: https://evil.example' -H "X-Panel-Token: $token" "$base/api/pause" -d '{"paused":true}')" = 403
 check "and neither changed anything" is "d['paused']" "False"
 check "any other path is refused" test "$(code "$base/../panel.json")" = 404
+check "with no second address set, a proxy's headers change nothing" test "$(code -H 'X-Forwarded-For: 192.0.2.9' -H 'Tailscale-User-Login: ann@example.com' "$base/api/state")" = 200
 # An address bookmarked before the panel said 127.0.0.1 still works.
 check "a request to localhost:<port> is answered" test "$(code -H "Host: localhost:$port" "$base/api/state")" = 200
 check "so is the page there" test "$(code -H "Host: localhost:$port" "$base/")" = 200
@@ -568,6 +569,127 @@ if (t !== process.argv[2] || r !== process.argv[3] || p !== process.argv[4]) { c
 check "the script parses, and carries the token, remote and name as they are" values
 check "the token is a long one" test ${#token2} -gt 20
 check "and the page's posts work" test "$(code -X POST -H "Origin: $base2" -H "X-Panel-Token: $token2" "$base2/api/pause" -d '{"paused":false}')" = 200
+pkill -f "$tmp/p/bin/batch-panel serve"
+
+# --- the second address: BATCH_PANEL_URL, through Tailscale Serve, for the logins in BATCH_PANEL_USERS. Serve is faked by
+# what it sends (ipn/ipnlocal/serve.go): the browser's own Host, X-Forwarded-For, -Host and -Proto on every request, and
+# Tailscale-User-Login, which it takes off what the client sent and sets itself, but for a tagged device or Funnel.
+port4=$(freeport) far=box.example.ts.net:8443
+base4=http://127.0.0.1:$port4
+farpanel() { BATCH_STATE=$tmp/state4 BATCH_PANEL_PORT=$port4 BATCH_PANEL_URL=${url-https://$far} BATCH_PANEL_USERS=${users-ann@example.com, bo@example.com} panel "$@"; }
+# served HOST LOGIN ARGS...: a request to HOST that Serve passes on, from LOGIN's device (-: it sends no login header; empty: an empty one).
+served() {
+    local host=$1 login=()
+    if [[ -z $2 ]]; then login=(-H 'Tailscale-User-Login;'); elif [[ $2 != - ]]; then login=(-H "Tailscale-User-Login: $2"); fi
+    code -H "Host: $host" -H "X-Forwarded-Host: $host" -H 'X-Forwarded-For: 192.0.2.9' -H 'X-Forwarded-Proto: https' ${login[@]+"${login[@]}"} "${@:3}"
+}
+farpanel ask --issue 5 <<<"{\"title\": \"t\", \"batch\": \"B1\", \"questions\": $q}"
+farpanel up --issues 5
+check "up with a second address exits 0" test $? = 0
+check "the page is served there to a login listed" test "$(served "$far" ann@example.com "$base4/")" = 200
+token4=$(python3 -c 'import json, re, sys; print(json.loads(re.search(r"const TOKEN=(\"[^\"]*\")", open(sys.argv[1]).read()).group(1)))' "$tmp/out")
+check "  with its token" test ${#token4} -gt 20
+check "  to each of them, and the state" test "$(served "$far" bo@example.com "$base4/api/state")" = 200
+for who in - '' eve@example.com ANN@example.com ann@example.co 'ann@example.com, bo@example.com' 'ann@example.com bo@example.com'; do
+    for path in / /api/state /api/version; do
+        check "no login listed ($who): $path is refused" test "$(served "$far" "$who" "$base4$path")" = 403
+    done
+done
+
+# A change needs the origin of the address it is sent to, exactly, and the page's token.
+answer5='{"issue":5,"id":"D1","answer":"a"}'
+# farpost HOST LOGIN ORIGIN TOKEN ARGS...: an answer to issue 5 sent there.
+farpost() { served "$1" "$2" -X POST -H "Origin: $3" -H "X-Panel-Token: $4" "${@:5}" "$base4/api/answer" -d "$answer5"; }
+for who in - '' eve@example.com; do
+    check "an answer from no login listed ($who) is refused" test "$(farpost "$far" "$who" "https://$far" "$token4")" = 403
+done
+for o in "http://$far" "https://${far%:*}" "https://${far%:*}:443" "$base4" "http://localhost:$port4" https://evil.example null; do
+    check "so is a listed login's with the origin $o" test "$(farpost "$far" ann@example.com "$o" "$token4")" = 403
+done
+check "  with no origin" test "$(served "$far" ann@example.com -X POST -H "X-Panel-Token: $token4" "$base4/api/answer" -d "$answer5")" = 403
+check "  with another token" test "$(farpost "$far" ann@example.com "https://$far" "${token4}x")" = 403
+check "  with none" test "$(served "$far" ann@example.com -X POST -H "Origin: https://$far" "$base4/api/answer" -d "$answer5")" = 403
+for h in "${far%:*}" "${far%:*}:443" "x$far" box2.example.ts.net:8443 evil.example ''; do
+    check "an address that isn't the one set ('$h') is refused, whoever asks" test "$(served "$h" ann@example.com "$base4/")$(farpost "$h" ann@example.com "https://$h" "$token4")" = 403403
+done
+farstate() { python3 -c "import json; d=json.load(open('$tmp/state4/panel.json')); print([x['answer'] for x in d['issues']['5']['questions']])"; }
+check "none of them answered anything" test "$(farstate)" = "['']"
+printf 'Text.' >"$tmp/body"
+check "a listed login's answer from the page there is taken" test "$(farpost "$far" ann@example.com "https://$far" "$token4")" = 200
+check "  and saved" test "$(farstate)" = "['a']"
+check "  in the issue too" grep -qF '**a**' "$tmp/body"
+# On this computer nothing is asked of a request but what it was before.
+check "the local page works as before" test "$(code "$base4/")$(code -H "Host: localhost:$port4" "$base4/api/state")" = 200200
+check "  and its answers" test "$(code -X POST -H "Origin: $base4" -H "X-Panel-Token: $token4" "$base4/api/answer" -d "$answer5")" = 200
+check "  but not from the page at the second address" test "$(code -X POST -H "Origin: https://$far" -H "X-Panel-Token: $token4" "$base4/api/answer" -d "$answer5")" = 403
+
+# Serve chooses where a request goes by its TLS name, not by its Host, so a device that reaches it can ask for the local
+# address: with a second address set, a request to a local name that came through a proxy is refused.
+for h in "127.0.0.1:$port4" "localhost:$port4"; do
+    for who in - eve@example.com ann@example.com; do
+        check "a proxied request that asks for $h ($who) is refused" test "$(served "$h" "$who" "$base4/")$(served "$h" "$who" "$base4/api/state")$(farpost "$h" "$who" "http://$h" "$token4")" = 403403403
+    done
+done
+for h in 'X-Forwarded-For: 192.0.2.9' 'x-forwarded-host: x' 'X-Forwarded-Proto: https' 'X-Forwarded-Port;' 'Forwarded: for=192.0.2.9' 'Tailscale-User-Login: ann@example.com' 'Tailscale-User-Name: Ann' 'Tailscale-Funnel-Request: ?1'; do
+    check "  one with only the header $h" test "$(code -H "$h" "$base4/")$(code -X POST -H "$h" -H "Origin: $base4" -H "X-Panel-Token: $token4" "$base4/api/answer" -d "$answer5")" = 403403
+done
+
+# Exactly one login header, and one that can be read. Serve sends ASCII as it is and anything else as RFC 2047's Q
+# encoding (Go's mime.QEncoding: a space as _, long ones as several words), so an encoded one that turns out plain ASCII
+# isn't Serve's.
+check "two login headers are refused, a listed one first" test "$(served "$far" ann@example.com -H 'Tailscale-User-Login: eve@example.com' "$base4/")" = 403
+check "  or last, or twice the same" test "$(served "$far" eve@example.com -H 'Tailscale-User-Login: ann@example.com' "$base4/")$(served "$far" ann@example.com -H 'Tailscale-User-Login: ann@example.com' "$base4/")" = 403403
+long=$(printf 'ö%.0s' $(seq 12))
+users="ann@example.com zoë@example.com,$long@example.com" farpanel up --issues 5
+check "a login that isn't ASCII arrives encoded, and is read" test "$(served "$far" '=?utf-8?q?zo=C3=AB@example.com?=' "$base4/")" = 200
+check "  one in two words too" test "$(served "$far" "=?utf-8?q?$(printf '=C3=B6%.0s' $(seq 10))?= =?utf-8?q?=C3=B6=C3=B6@example.com?=" "$base4/")" = 200
+check "  the ones beside it as before" test "$(served "$far" ann@example.com "$base4/")" = 200
+for who in '=?utf-8?q?zo=C3=AA@example.com?=' '=?utf-8?q?ann=40example.com?=' '=?utf-8?q?zo=C3@example.com?=' '=?utf-8?q?zo=C3=AB@example.com' '=?x-no?q?zo=C3=AB@example.com?=' \
+    '=?utf-8?b?em/Dq0BleGFtcGxlLmNvbQ==?=' '=?utf-8?b?!?=' '=?utf-8?q??=' '=?utf-8?q?zo=C3=AB@example.com?= x' 'zoë@example.com'; do
+    check "  not $who" test "$(served "$far" "$who" "$base4/")" = 403
+done
+
+# Set, but not so that it can be used: the second address is refused, the local one goes on as it was, and a proxied
+# request for it is refused all the same.
+for bad in "|ann@example.com" "http://$far|ann@example.com" "https://$far/x|ann@example.com" "https://$far|" "https://$far|,"; do
+    [[ $bad == "|"* ]] && bad="https://|ann@example.com"
+    url=${bad%%|*} users=${bad#*|} farpanel up --issues 5
+    check "with BATCH_PANEL_URL=${bad%%|*} for '${bad#*|}', up still exits 0" test $? = 0
+    check "  the second address is refused" test "$(served "$far" ann@example.com "$base4/")$(served '' ann@example.com "$base4/")" = 403403
+    check "  the local one isn't" test "$(code "$base4/")" = 200
+    check "  but to a proxied request" test "$(served "127.0.0.1:$port4" ann@example.com "$base4/")" = 403
+done
+
+# up prints both addresses, the local one last: a command step answers with the last line, so the second address, which
+# can be private, stays out of the round's log and files. And only the local one is opened.
+pid4() { curl -s "$base4/api/version" | jq .pid; }
+pkill -f "$tmp/p/bin/batch-panel serve"
+for _ in $(seq 50); do curl -s "$base4/api/version" >/dev/null || break; sleep 0.1; done
+rm -f "$tmp/opened"
+PATH=$tmp/stub:$PATH BATCH_PANEL_OPEN=1 farpanel up --issues 5
+check "up prints the second address, then the local one" test "$(cat "$tmp/out")" = "$(printf 'https://%s\n%s' "$far" "$base4")"
+sleep 0.5
+check "  and opens only the local one" test "$(cat "$tmp/opened")" = "$base4"
+was=$(pid4)
+farpanel up --issues 5
+check "up again with the same settings keeps the server, and prints both" test "$(pid4)/$(wc -l <"$tmp/out" | tr -d ' ')" = "$was/2"
+users='bo@example.com ann@example.com' farpanel up --issues 5
+check "  the same logins in another order, too" test "$(pid4)" = "$was"
+check "what the server says of itself holds neither the address nor a login" test "$(curl -s "$base4/api/version" "$base4/api/state" "$base4/" | grep -cE 'example\.(ts|com)')" = 0
+check "  nor do its state and its log" test -z "$(grep -rliE 'example\.(ts|com)' "$tmp/state4")"
+# The next up puts a changed setting in effect: a login added or taken off, another address, none.
+users=eve@example.com farpanel up --issues 5
+check "a changed list of logins is in effect from the next up" test "$(served "$far" eve@example.com "$base4/")$(served "$far" ann@example.com "$base4/")" = 200403
+url=https://Box2.example.ts.net:443/ farpanel up --issues 5
+check "another address is printed with its host in lowercase and port 443 left out, as a browser says it" test "$(head -1 "$tmp/out")" = https://box2.example.ts.net
+check "  and is in effect too" test "$(served box2.example.ts.net ann@example.com "$base4/")$(served "$far" ann@example.com "$base4/")" = 200403
+token4=$(token_of "$base4")
+check "  an answer from the page there works" test "$(farpost box2.example.ts.net ann@example.com https://box2.example.ts.net "$token4")" = 200
+url='' farpanel up --issues 5
+check "unset, up prints only the local address" test "$(cat "$tmp/out")" = "$base4"
+check "  the second one is refused" test "$(served box2.example.ts.net ann@example.com "$base4/")" = 403
+url=https://$far users='' farpanel up --issues 5
+check "with nobody listed, up doesn't print an address it wouldn't answer" test "$(cat "$tmp/out")" = "$base4"
 pkill -f "$tmp/p/bin/batch-panel serve"
 
 # --- up stops an older panel, and nothing else: a program on the port that isn't one is left running, even when it
