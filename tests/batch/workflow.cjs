@@ -314,7 +314,7 @@ function fakes(o) {
       // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer, true or why) and the PRs
       // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
       // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set. o.settles: BATCH_SETTLE_TOPICS.
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, settle_topics: o.settles || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, jev_why: !o.noJev && o.jevDown ? `batch-jev: ${downWhy}` : '', landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, migrations: 1, settle_topics: o.settles || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, jev_why: !o.noJev && o.jevDown ? `batch-jev: ${downWhy}` : '', landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
       return o.settings === null ? null : J(v)
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
@@ -1214,6 +1214,31 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   }
   ;({ r, calls } = await run({ asks: [], order: [1, 5], blocked: { 5: [1] }, stuck: 1, files: { 1: ['x'], 5: ['x'] } }))
   check('a blocker that shares a file still sticks what it blocks', r.stuck.some((s) => s.number === 5 && /blocker #1/.test(s.why)) && !calls.includes('build #5'))
+
+  // Migrations: a round takes BATCH_MIGRATIONS issues with one, built one after the other as if they shared a file.
+  {
+    const three = { settings: { migrations: 3 } }
+    const alone = { par: 4, asks: [], order: [1, 2, 3, 5], files: { 1: ['a'], 2: ['b'], 3: ['c'], 5: ['e'] } }
+    ;({ r, calls } = await run({ ...alone, migrations: [1, 2] }, { parallel: 4 }))
+    check('with one migration a round, the default, a second is dropped', JSON.stringify(r.dropped) === '[{"number":2,"kind":"migration","why":"second migration"}]' && JSON.stringify(r.merged) === '[1,3,5]')
+    ;({ r, calls } = await run({ ...alone, ...three, migrations: [1, 2, 3, 5], slow: { 1: 30, 2: 30 } }, { parallel: 4 }))
+    check('with three, three of four are chosen, and the fourth dropped, saying what the limit is', JSON.stringify(r.merged) === '[1,2,3]' && JSON.stringify(r.dropped) === '[{"number":5,"kind":"migration","why":"more migrations than BATCH_MIGRATIONS takes (3)"}]')
+    check('  each builds only after the one before has merged', calls.indexOf('build #2') > calls.indexOf('merge #1') && calls.indexOf('build #3') > calls.indexOf('merge #2'))
+    ;({ r, calls } = await run({ ...alone, ...three, migrations: [1, 2, 3], slow: { 1: 30, 2: 30 }, stuck: 2 }, { parallel: 4 }))
+    check('  or got stuck: that stops none after it', JSON.stringify(r.merged) === '[1,3,5]' && calls.indexOf('build #3') > calls.indexOf('build #2') && calls.indexOf('build #2') > calls.indexOf('merge #1'))
+    check("  and an issue with none isn't held up by them", calls.indexOf('build #5') < calls.indexOf('merge #1'))
+    // The middle one is stuck at once, by its own blocker, while the first still builds.
+    ;({ r, calls } = await run({ ...alone, ...three, order: [1, 2, 5, 3], migrations: [1, 5, 3], blocked: { 5: [2] }, slow: { 1: 60 }, stuck: 2 }, { parallel: 4 }))
+    check('  a middle one stuck early on its own blocker lets the last start no sooner', JSON.stringify(r.merged) === '[1,3]' && !calls.includes('build #5') && calls.indexOf('build #2') < calls.indexOf('merge #1') && calls.indexOf('build #3') > calls.indexOf('merge #1'))
+    ;({ r, calls } = await run({ ...alone, ...three, order: [1, 2], migrations: [1, 2], blocked: { 2: [1] }, stuck: 1 }, { parallel: 4 }))
+    check('  one that is its blocker too still sticks it', !calls.includes('build #2') && r.stuck.some((x) => x.number === 2 && /blocker #1/.test(x.why)) && !r.measured.built.find((x) => x.number === 2).after.length)
+    // One that joins late, answered while the first builds: after all the round holds, and no more of them than its limit.
+    const late = { ...alone, order: [2, 1, 3], asks: [2], escalate: true, answerSeq: [[], [2]], slow: { 1: 20, 3: 60 } }
+    ;({ r, calls } = await run({ ...late, ...three, migrations: [1, 2, 3], order: [2, 1, 3, 5] }, { parallel: 4 }))
+    check('a migration that joins late builds after those already in the round', JSON.stringify(r.merged) === '[1,2,3,5]' && calls.lastIndexOf('triage #2') < calls.indexOf('merge #3') && calls.indexOf('build #2') > calls.indexOf('merge #3') && JSON.stringify(r.measured.built.find((x) => x.number === 2).after) === '[1,3]')
+    ;({ r, calls } = await run({ ...late, settings: { migrations: 2 }, migrations: [1, 2, 3] }, { parallel: 4 }))
+    check('  and stays out when they fill the limit', JSON.stringify(r.merged) === '[1,3]' && calls.filter((c) => c === 'triage #2').length === 2 && r.dropped.some((d) => d.number === 2 && d.kind === 'migration'))
+  }
 
   // Too large.
   ;({ r, calls, prompts } = await run({ parts: { 1: ['a', 'b'] } }))

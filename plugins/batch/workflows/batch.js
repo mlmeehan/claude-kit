@@ -119,7 +119,7 @@ const CMD = S({ exit: INT, out: STR })
 // not listed).
 // milestone: the run's, once GitHub said it is open (null: it isn't, and why is a problem; or the run has none).
 // startWord holds the parts to what the settings say, and the milestone to the one the run was given.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, settle_topics: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, jev_why: STR, landing: {}, preflight_ok: {}, milestone: {} })
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, migrations: INT, settle_topics: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, jev_why: STR, landing: {}, preflight_ok: {}, milestone: {} })
 const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) && (v.jev_ok === false) === (v.jev_why !== '') &&
   (v.preflight ? !!v.preflight_ok && typeof v.preflight_ok.ok === 'boolean' && typeof v.preflight_ok.why === 'string' : v.preflight_ok === null) &&
   (v.milestone === null ? !A.milestone || v.problems.length > 0 : v.milestone === A.milestone) &&
@@ -757,13 +757,17 @@ Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its cla
   return s
 }
 
-// Choose, in build order: no question open, its in-batch blockers chosen, at most one migration. The rest wait. An issue
+// Choose, in build order: no question open, its in-batch blockers chosen, room among the migrations. The rest wait. An issue
 // sharing a file with one chosen before it builds after it (after), from the integration tip that holds its change:
 // built side by side, edits to a hub file often conflict at the merge, and a later round costs its own triage, review,
 // gate and CI. Lockfiles aren't shared files: a merge regenerates them. Nor is a path the project calls generated
 // (BATCH_GENERATED, matched ignoring case): it is regenerated from both sides' sources, never merged by hand. Nor is one
 // it lets builds share (BATCH_SHARED_OK, matched alike), and that is all this one does: a conflict there is resolved by
 // hand like any other, and the review is told which of these files two issues had (sharedBy).
+// A round takes MIGRATIONS issues with a migration at most (BATCH_MIGRATIONS), each built after all those chosen before
+// it, as if they shared a file: side by side, two would take the same next number, or each assume the schema it started
+// from. After all of them, not the last alone: one whose blocker didn't merge is stuck at once (buildOne), while those
+// before it may still build.
 // admitMore adds to a pick and never takes back what it holds, so an issue answered while the round builds (lateJoin)
 // joins without moving one already building. Each issue left out carries its reason's kind, which the round's record
 // counts by, beside the words.
@@ -773,7 +777,8 @@ const patternOf = (name, text) => {
 }
 const GENERATED = patternOf('BATCH_GENERATED', conf.generated), SHARED_OK = patternOf('BATCH_SHARED_OK', conf.shared_ok)
 const unshared = (f) => [LOCKFILE, GENERATED, SHARED_OK].some((p) => p !== null && p.test(f))
-const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: 0 })
+const MIGRATIONS = conf.migrations > 0 ? conf.migrations : 1
+const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: [] })
 const numbersIn = (p) => new Set(p.chosen.map((x) => x.number))
 const blank = (c) => ({ c, t: null, d: null, open: [], split: false }) // an issue with no triage
 const missingFor = (n, held) => blockersOf[n].filter((b) => !held.has(b))
@@ -791,11 +796,12 @@ const admitMore = (p) => {
     const waitsOn = blockersOf[n], missing = missingFor(n, inRound)
     if (missing.length) { dropped.push(waitsFor(n, missing)); continue }
     if (p.chosen.length >= MAX) { dropped.push(noRoom(n)); continue }
-    if (t.migration && p.migrations >= 1) { dropped.push({ number: n, kind: 'migration', why: 'second migration' }); continue }
+    if (t.migration && p.migrations.length >= MIGRATIONS) { dropped.push({ number: n, kind: 'migration', why: MIGRATIONS === 1 ? 'second migration' : `more migrations than BATCH_MIGRATIONS takes (${MIGRATIONS})` }); continue }
     const shared = t.files.filter((f) => !unshared(f))
-    const after = [...new Set(shared.flatMap((f) => p.fileOwners[f] || []))].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
+    const earlier = t.migration ? [...p.migrations] : []
+    const after = [...new Set([...shared.flatMap((f) => p.fileOwners[f] || []), ...earlier])].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
     shared.forEach((f) => { (p.fileOwners[f] = p.fileOwners[f] || []).push(n) })
-    if (t.migration) p.migrations++
+    if (t.migration) p.migrations.push(n)
     const entry = { ...t, number: n, title: c.title, blocked_by: waitsOn, after, settled: d ? d.settled : [], jev_decide: d ? d.jev : null }
     p.chosen.push(entry); added.push(entry); inRound.add(n)
   }
