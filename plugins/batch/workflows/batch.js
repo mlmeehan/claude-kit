@@ -174,8 +174,8 @@ const FIX = S({ fixed: ARR(STR), not_fixed: ARR(S({ id: STR, why: STR })), undec
 // failed its failures' names (["exit N"] when the gate named none), log the run's log, and crc the --sum of
 // {state, head, failed} as printed, which the Gate step checks against what was relayed.
 const GATE = S({ state: { type: 'string', enum: ['pass', 'fail', 'pending', 'refused'] }, head: STR, failed: ARR(STR), why: STR, log: STR, crc: STR })
-const MAINED = S({ ok: BOOL, conflict: BOOL, why: STR, head: STR }) // batch-main's JSON
-const MAIN = S({ ok: BOOL, why: STR, head: STR }) // the gater's, on a conflict batch-main left
+const MAINED = S({ ok: BOOL, conflict: BOOL, why: STR, head: STR, may_clash: { enum: [true, false, null] } }) // batch-main's JSON
+const MAIN = S({ ok: BOOL, why: STR, head: STR }) // the gater's, on a conflict batch-main left, or a migration main brought
 const REPAIR = S({ action: { type: 'string', enum: ['fixed', 'rerun', 'blocked'] }, why: STR })
 // A gate failure's repair also names each failure it found in the log: the names the script counts when the gate's own
 // are only ["exit N"]. Its own schema, names required, so a CI, PR or land repair is asked nothing new.
@@ -799,7 +799,8 @@ const admitMore = (p) => {
     if (p.chosen.length >= MAX) { dropped.push(noRoom(n)); continue }
     if (t.migration && p.migrations.length >= MIGRATIONS) { dropped.push({ number: n, kind: 'migration', why: MIGRATIONS === 1 ? 'second migration' : `more migrations than BATCH_MIGRATIONS takes (${MIGRATIONS})` }); continue }
     const shared = t.files.filter((f) => !unshared(f))
-    // after: what it builds after, beside its blockers: shares, for a file of theirs, and turns, its migration's turn.
+    // after: what it builds after, beside its blockers: shares, for a file of theirs, and turns, for a migration. The
+    // round's earlier migrations are its own to read, a blocker's among them (migrations).
     const inOrder = (xs) => [...new Set(xs)].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
     const shares = inOrder(shared.flatMap((f) => p.fileOwners[f] || [])), migrations = t.migration ? [...p.migrations] : []
     const turns = inOrder(migrations), after = inOrder([...shares, ...turns])
@@ -1350,14 +1351,29 @@ Section: Repair. On ${setup.branch} (worktree ${setup.worktree}): ${what}`,
 // mergeMain: origin/main merged into the branch. Returns { ok, head }, the branch's tip, or { ok: false, why } when it
 // couldn't be. batch-main merges and pushes; a conflict it aborts (exit 3), and a gater resolves it. An ok with a head
 // that isn't a full sha is a dead step.
+// Two migrations with one number are two files, which git merges with no conflict. So in a round that merged an issue
+// with a migration (migrating), batch-main also says whether main gained what could be one that clashes (may_clash),
+// since the last head whose migrations fitted main's (fitsMain: at first the tip the first review read, built from
+// main); a gater then looks, and renumbers the round's own. The head returned is the tip after that, and a look that
+// failed or died is no clean merge.
+const migrating = merged.filter((n) => issuesById[n] && issuesById[n].migration)
+let fitsMain = ''
 const mergeMain = async () => {
-  const m = await twice(async () => headless(await command('merge main', 'Gate', `batch-main --into ${setup.branch}`,
-    { json: MAINED, exits: [0, 1, 3], retry: false })))
+  fitsMain = fitsMain || reviewedHead
+  const asks = migrating.length > 0
+  const whose = asks ? `Of this round, ${migrating.map((n) => '#' + n).join(', ')} ${migrating.length === 1 ? 'has' : 'have'} a migration. What main gained since they were last known to fit it: git diff ${fitsMain}...origin/main. Where a migration there clashes with the round's, renumber the round's own, never main's, and keep their order (Merge main, Migrations).` : ''
+  const m = await twice(async () => headless(await command('merge main', 'Gate', `batch-main --into ${setup.branch}${asks ? ` --since ${fitsMain}` : ''}`,
+    { json: MAINED, exits: [0, 1, 3], retry: false, check: (v) => !asks || !v.ok || v.may_clash !== null })))
   const r = m && m.conflict ? await twice(async () => headless(await step(`${ctx()}
-Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it. Before staging, inspect git log --merge --oneline for the affected issues on both sides. Check each side's invariants and run both sides' directly affected tests.`,
+Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it. Before staging, inspect git log --merge --oneline for the affected issues on both sides. Check each side's invariants and run both sides' directly affected tests.${asks ? `\n${whose}` : ''}`,
     { agentType: 'batch-gater', label: 'main conflict', phase: 'Gate', schema: MAIN }))) : m
-  if (r && r.ok) return { ok: true, why: '', head: r.head }
-  return { ok: false, why: `main could not be merged in: ${r ? r.why : m ? 'the step died' : died('merge main', 'the step')}` }
+  if (!r || !r.ok) return { ok: false, why: `main could not be merged in: ${r ? r.why : m ? 'the step died' : died('merge main', 'the step')}` }
+  const fit = r === m && m.may_clash ? await twice(async () => headless(await step(`${ctx()}
+Section: Merge main. batch-main merged origin/main into ${setup.branch} (worktree ${setup.worktree}) with no conflict and pushed it, but it may have brought a migration that clashes. ${whose} When none clashes, change nothing.`,
+    { agentType: 'batch-gater', label: 'main migrations', phase: 'Gate', schema: MAIN }))) : r
+  if (!fit || !fit.ok) return { ok: false, why: `main is merged in, but its migrations and the round's aren't settled: ${fit ? fit.why : 'the step died'}` }
+  fitsMain = fit.head
+  return { ok: true, why: '', head: fit.head }
 }
 
 let gate = null, ship = null, ci = null, land = null, landed = false, cleanup = ''
