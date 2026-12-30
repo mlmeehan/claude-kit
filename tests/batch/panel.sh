@@ -454,12 +454,14 @@ check "  the page gives it as the reason" grep -qF 'Settled because of the setti
 check "  and says nothing of it for the others" test "$(row null)" = "#5   Which? This B1 · a doc"
 rm -r "$hist"
 
-# prs JSON: what the page's own script says of a PR on its card.
-prs() { node -e '
-const page = require("fs").readFileSync(process.argv[1], "utf8")
-const src = (/^const prSays=.*$/m.exec(page) || ["const prSays=()=>\"(no prSays)\""])[0]
-console.log(new Function(src + "; return prSays")()(JSON.parse(process.argv[2])))
-' "$plugin/lib/panel.html" "$1"; }
+# page_fn NAME JSON: what the page's own function NAME, one line of its script, says of JSON.
+page_fn() { node -e '
+const [, file, name, json] = process.argv
+const src = (new RegExp("^const " + name + "=.*$", "m").exec(require("fs").readFileSync(file, "utf8")) || ["const " + name + "=()=>\"(no " + name + ")\""])[0]
+console.log(new Function(src + "; return " + name)()(JSON.parse(json)))
+' "$plugin/lib/panel.html" "$1" "$2"; }
+# prs JSON: of a PR on its card.
+prs() { page_fn prSays "$1"; }
 check "a passed PR left a draft: the page says to mark it ready" test "$(prs '{"passed": true, "isDraft": true}')" = 'Passed everything, and waits on you: mark it ready on GitHub to merge it.'
 check "  one marked ready already: to merge it" test "$(prs '{"passed": true, "isDraft": false}')" = 'Passed everything, and waits on you: it is ready, so merge it on GitHub.'
 check "  one marked ready that a land's label stayed on: the same" test "$(prs '{"passed": true, "landing": true, "auto": true, "isDraft": false}')" = 'Passed everything, and waits on you: it is ready, so merge it on GitHub.'
@@ -467,17 +469,25 @@ draft="A draft: either still being worked on, or it stopped short. Don’t merge
 check "a draft that didn't pass: not to merge it" test "$(prs '{"passed": false, "isDraft": true}')" = "$draft"
 check "  one a land's label is on: the same" test "$(prs '{"passed": false, "landing": true, "auto": true, "isDraft": true}')" = "$draft"
 
-# jev JSON: what the page's own script says of a round whose Jev didn't answer.
-jev() { node -e '
-const page = require("fs").readFileSync(process.argv[1], "utf8")
-const src = (/^const jevSays=.*$/m.exec(page) || ["const jevSays=()=>\"(no jevSays)\""])[0]
-console.log(new Function(src + "; return jevSays")()(JSON.parse(process.argv[2])))
-' "$plugin/lib/panel.html" "$1"; }
+# jev JSON: of a round whose Jev didn't answer.
+jev() { page_fn jevSays "$1"; }
 panel round <<<'{"batch":"B8","outcome":"nothing","jev_down":{"why":"TypeSafe answered HTTP 402: <b>out of credits</b>","back":false,"decisions":2}}'
 check "a round whose Jev didn't answer keeps why" is "d['rounds'][-1]['jev_down']['why']" "TypeSafe answered HTTP 402: <b>out of credits</b>"
 check "  the page says so, and what it cost" test "$(jev '{"why": "HTTP 402", "back": false, "decisions": 2}')" = "Jev didn’t answer: HTTP 402. 2 decisions came to you for it."
 check "  one, and that it is back" test "$(jev '{"why": "HTTP 402", "back": true, "decisions": 1}')" = "Jev didn’t answer: HTTP 402. 1 decision came to you for it. It answered again later in the round."
 check "  none" test "$(jev '{"why": "HTTP 402", "back": false, "decisions": 0}')" = "Jev didn’t answer: HTTP 402."
+# top ROUNDS: the page's top line for a panel with these rounds, the newest first, by the page's own script.
+# shellcheck disable=SC2016 # the $ is the page's own function
+top() { node -e '
+const page = require("fs").readFileSync(process.argv[1], "utf8")
+const src = page.slice(page.indexOf("  // Top line"), page.indexOf("  $(\x27pause\x27).hidden="))
+const sum = {}
+new Function("S", "g", "nq", "PROJECT", "document", "$", src)({ goal: [7], rounds: JSON.parse(process.argv[2]) }, null, 0, "p", {}, () => sum)
+console.log(sum.textContent)
+' "$plugin/lib/panel.html" "$1"; }
+down='{"jev_down": {"why": "HTTP 402", "back": false, "decisions": 0}}' back='{"jev_down": {"why": "HTTP 402", "back": true, "decisions": 0}}'
+check "  the top line says so while that round is the last" test "$(top "[$down, {}]")" = "#7 · Jev didn’t answer in the last round"
+check "  not once it is back, nor when a later round had it" test "$(top "[$back, $down]") $(top "[{}, $down]") $(top '[]')" = "#7 #7 #7"
 # The reason is a service's words: the page only ever sets it as text, never as markup.
 check "  as text, on the round's row alone" bash -c "grep -q 'textContent:jevSays(r.jev_down)' '$plugin/lib/panel.html' && ! grep -qE 'innerHTML|insertAdjacentHTML|outerHTML|document.write' '$plugin/lib/panel.html'"
 

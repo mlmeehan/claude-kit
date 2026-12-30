@@ -14,7 +14,7 @@
 #       stdin is {"state": {...}, "questions": {...}}; prints Jev's raw answer
 #   batch-jev --probe
 #       one fixed question with no issue text; prints {"ok":true} and exits 0 when Jev answers: the run's Jev check
-#       (batch-settings --start)
+#       (batch-settings --start), and each one the workflow makes later, before a Decider runs (its `jev check` step)
 #
 # The triage set's state is cut to {"issue": {"title", "body", "labels"}} here, whatever else the caller sent: never
 # comments.
@@ -31,16 +31,22 @@
 # after it with the key in its environment, such as `op run --env-file <file> --`; this script runs itself under it
 # once), or else from what BATCH_JEV_KEY_CMD (a command such as a secret manager's read) prints. It never reaches argv,
 # a file or the output. Never send a user's data or a secret. Exits 0 on an answer, 1 when TypeSafe refused or failed, 2
-# on usage, 65 when --state-b64 doesn't match its --sum or has none (nothing is sent).
+# on usage, with no key or when the sets' file lacks the set, 65 when --state-b64 doesn't match its --sum or has none
+# (nothing is sent).
 # Why it failed is the last line on stderr, "batch-jev: ...", which a round keeps in its record and shows on the panel
 # (the runbook, Jev): one line, with no address in it, and what TypeSafe said only as quoted() below leaves it.
+# What stops it before it runs (no settings to read, BATCH_JEV_RUN's own command) ends in words of its own. A call refused
+# as malformed (bad usage, a state that isn't JSON, a --sum that doesn't match) says "batch-jev: bad call: ...", and
+# nothing else does: the workflow takes that for the caller's mistake, and any other failure for a Jev that doesn't answer.
 set -euo pipefail
 here=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=../lib/common.sh
 . "$here/../lib/common.sh"
 set_name=""
 probe=0
-usage() { echo "usage: batch-jev [--set triage|decision|finding [--state '<json>' | --state-b64 '<base64>' --sum <bytes>:<crc32>] | --probe] < json" >&2; exit 2; }
+# bad_call EXIT WHY: refuses the call as malformed.
+bad_call() { echo "batch-jev: bad call: $2" >&2; exit "$1"; }
+usage() { bad_call 2 "usage: batch-jev [--set triage|decision|finding [--state '<json>' | --state-b64 '<base64>' --sum <bytes>:<crc32>] | --probe] < json"; }
 # quoted TEXT: what TypeSafe said, fit to be kept: one line, no control character, 200 characters at most, and no 8
 # characters in a row of the key, which an error can echo, whole or in part. The key goes before the cut, which could
 # otherwise leave a piece of it.
@@ -65,9 +71,10 @@ while (($#)); do
     esac
 done
 ((has_state)) && [[ -z $set_name ]] && usage
+[[ $set_name =~ ^(triage|decision|finding)?$ ]] || usage
 if ((has_b64)); then
     # Checked before the key is read or anything sent: a mistyped character would change what Jev judges.
-    state_arg=$(batch_payload "$state_b64" "$sum") || exit $?
+    state_arg=$(batch_payload "$state_b64" "$sum") || bad_call $? "--state-b64 doesn't match its --sum, or one of them is malformed or missing"
 fi
 if [[ -z ${TYPESAFE_API_KEY:-} && -n ${BATCH_JEV_RUN:-} && -z ${_BATCH_JEV_UNDER:-} ]]; then
     # The same arguments and stdin, once: a wrapper that gives no key ends below.
@@ -86,17 +93,17 @@ if ((probe)); then
     req=$(jq -nc --arg m "$model" '{model: $m, state: {text: "The sky is blue."}, questions: {ok: {type: "noul",
         instructions: "Does `text` name a color?", criteria: {true: "It names a color.", false: "It names none."}}}}')
 elif [[ -n $set_name ]]; then
-    jq -e --arg s "$set_name" 'has($s) and $s != "_about"' "$sets" >/dev/null ||
+    jq -e --arg s "$set_name" 'has($s)' "$sets" >/dev/null ||
         { echo "batch-jev: no question set $set_name in $sets" >&2; exit 2; }
     if ((has_state)); then exec 0<<<"$state_arg"; fi
-    req=$(jq -c --arg m "$model" --arg s "$set_name" --slurpfile q "$sets" \
+    req=$(jq -ce --arg m "$model" --arg s "$set_name" --slurpfile q "$sets" \
         'def cut: (.issue // .) as $i | {issue: {title: ($i.title // ""), labels: ($i.labels // []),
             body: ($i.body // "")}};
         {model: $m, state: (if $s == "triage" then cut else . end), questions: $q[0][$s]}' 2>/dev/null) ||
-        { echo "batch-jev: stdin isn't a JSON state" >&2; exit 2; }
+        bad_call 2 "the state isn't JSON, or there is none"
 else
-    req=$(jq -c --arg m "$model" '{model: $m, state, questions}' 2>/dev/null) ||
-        { echo "batch-jev: stdin isn't a JSON object with state and questions" >&2; exit 2; }
+    req=$(jq -ce --arg m "$model" '{model: $m, state, questions}' 2>/dev/null) ||
+        bad_call 2 "stdin isn't a JSON object with state and questions"
 fi
 out=$(curl -sS --max-time 120 -w '\n%{http_code}' -X POST "${BATCH_JEV_URL:-https://api.typesafe.ai/v1/systemone}" \
     -H @<(printf 'Authorization: Bearer %s\n' "$TYPESAFE_API_KEY") -H 'Content-Type: application/json' \
@@ -123,7 +130,7 @@ fi
 if ((probe)); then echo '{"ok":true}'; exit 0; fi
 [[ -n $set_name ]] || { echo "$body"; exit 0; }
 
-jq -c --arg s "$set_name" '
+jq -ce --arg s "$set_name" '
     .answers as $a
     | def p(k): $a[k].noul // null;
       def band(x): if x == null then "unsettled" elif x >= 0.7 then "yes" elif x <= 0.3 then "no" else "unsettled" end;
@@ -143,4 +150,8 @@ jq -c --arg s "$set_name" '
         {keep: band(p("more_than_nit")),
          kind: (if (p("missed_requirement") // 0) >= 0.7 then "missed" elif (p("code_defect") // 0) >= 0.7 then "defect"
                 elif (p("prose_only_fix") // 0) >= 0.7 then "prose" else "other" end)}
-      end)}' <<<"$body"
+      end)}' <<<"$body" 2>/dev/null || {
+    said=$(quoted "$body")
+    echo "batch-jev: TypeSafe answered HTTP 200, but not with its answers${said:+: $said}" >&2
+    exit 1
+}

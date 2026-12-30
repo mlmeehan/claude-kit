@@ -103,6 +103,12 @@ done
 refused 401 "$(printf 'y%.0s' {1..190}) $key"
 TYPESAFE_API_KEY=$key jev --probe
 check "  also where the cut falls in it" bash -c "! grep -q 'jev-test' '$tmp/out'"
+refused 200 '<html>busy</html>'
+jev --set decision --state "$state"
+check "an answer that isn't JSON is a failure too, its body the last line" bash -c "[[ $rc == 1 ]] && [[ \$(tail -1 '$tmp/out') == 'batch-jev: TypeSafe answered HTTP 200, but not with its answers: <html>busy</html>' ]]"
+refused 200 ''
+jev --set decision --state "$state"
+check "  as is one with no body" bash -c "[[ $rc == 1 ]] && [[ \$(tail -1 '$tmp/out') == 'batch-jev: TypeSafe answered HTTP 200, but not with its answers' ]]"
 rm "$tmp/refusal"
 echo 28 >"$tmp/fails"
 jev --probe
@@ -111,6 +117,24 @@ echo 55 >"$tmp/fails"
 jev --probe
 check "  by curl's exit alone when it has no words for it" last 'batch-jev: the request failed (curl exit 55)'
 rm "$tmp/fails"
+# A call refused as malformed says so in the same place, in words no other failure has: it is no outage, and nothing is sent.
+bad() {
+    rm -f "$tmp/request"
+    jev "${@:3}" </dev/null
+    check "$1 is a bad call, exit $2, and sends nothing" bash -c "[[ $rc == $2 && ! -e '$tmp/request' ]] && tail -1 '$tmp/out' | grep -q '^batch-jev: bad call: ..*'"
+}
+bad "an unknown argument" 2 --prob
+bad "an unknown set" 2 --set decisions --state "$state"
+bad "a state with no set" 2 --state "$state"
+bad "an argument that isn't base64" 2 --set finding --state-b64 'not base64!'
+bad "a state that isn't JSON" 2 --set decision --state "$text"
+bad "an empty state" 2 --set triage
+bad "a request that isn't JSON" 2
+bad "a sum that doesn't match" 65 --set finding --state-b64 "$(printf '{}' | base64)" --sum 2:00000000
+bad "no sum" 65 --set finding --state-b64 "$(printf '{}' | base64)"
+rm -f "$tmp/request"
+TYPESAFE_API_KEY='' jev --set decision --state "$state"
+check "no key is none" bash -c "[[ $rc == 2 && ! -e '$tmp/request' ]] && tail -1 '$tmp/out' | grep -q '^batch-jev: no key: '"
 
 # BATCH_JEV_SETS: a relative path is the main checkout's.
 jq '{finding: .finding}' "$root/../lib/jev.json" >"$BATCH_ROOT/sets.json"
@@ -118,7 +142,7 @@ mkdir -p "$BATCH_ROOT/sub"
 (cd "$BATCH_ROOT/sub" && BATCH_JEV_SETS=sets.json "$root/batch-jev" --set finding --state "$state") >"$tmp/out" 2>&1
 check "BATCH_JEV_SETS is read from the main checkout" test $? = 0
 (cd "$BATCH_ROOT" && BATCH_JEV_SETS=sets.json "$root/batch-jev" --set triage --state "$state") >"$tmp/out" 2>&1
-check "  and replaces the plugin's sets" test $? = 2
+check "  and replaces the plugin's sets: one it lacks is the project's to add, not a bad call" bash -c "[[ $? == 2 ]] && tail -1 '$tmp/out' | grep -q '^batch-jev: no question set triage in '"
 
 echo "test jev: $checks checks, $failures failures"
 [[ $failures == 0 ]]
