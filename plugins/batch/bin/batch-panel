@@ -72,7 +72,8 @@ Serve picks where a request goes by its TLS name, so its Host can say anything: 
 a proxy's header (X-Forwarded-*, Forwarded, Tailscale-*) is refused, whatever the settings. So an `up` that doesn't see
 the two settings, while Serve is on, starts a panel that answers nobody but this computer. Another program on this
 computer can send the login header itself, but it can use the local address as well. Both settings can name private
-things: the address is said only in the line up prints, the logins nowhere.
+things. The logins are said nowhere, and the address only in the line up prints: a round's log and record leave it out,
+but the raw files kept of the round (lib/rounds.py, keep), which stay on this computer, hold what up printed.
 
 The page's project name and remote are escaped into it, and its Content-Security-Policy runs only the page's own
 script. `up` stops an older panel on the port, or one started with another second address or other logins there, and
@@ -684,8 +685,8 @@ def up(goal, milestone=None):
             opener = "open" if sys.platform == "darwin" else "xdg-open"
             with contextlib.suppress(OSError):
                 subprocess.Popen([opener, ADDRESS], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    # The local address last: a command step answers with the last line up printed, which goes in the round's log and
-    # files, and the second address can name private things.
+    # The local address last: a round's log says the last line up printed (workflows/batch.js), and the second address can
+    # name private things.
     if SECOND.origin:
         print(SECOND.origin)
     print(ADDRESS)

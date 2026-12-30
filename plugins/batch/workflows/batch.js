@@ -485,7 +485,7 @@ const b64 = (v) => {
 
 const pn = await command('panel', 'Select', `batch-panel up${GIVEN && ` ${GIVEN.replace('--named', '--issues')}`}`)
 // The last line up prints is the local address. One before it, the panel's second address (BATCH_PANEL_URL), can name
-// private things, so it is kept out of the run's log, which is kept with the round's files.
+// private things, so it is kept out of the round's log. The raw files kept of the round, on this computer, have both lines.
 log(pn ? `panel: ${pn.out.trim().split('\n').pop()}` : "the panel didn't start: run batch-panel up")
 // finish: the round's result, recorded on the panel, its cleanup (a merge to look at again, a worktree left) among its
 // reasons, and the issues whose answers couldn't be read (answers_unread) beside them. An issue that got nowhere counts

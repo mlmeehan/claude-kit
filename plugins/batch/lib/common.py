@@ -140,7 +140,7 @@ def panel_address():
     if not 1 <= port <= 65535:
         out.append("BATCH_PANEL_URL isn't https://<full host name>, with :<port> unless it is 443 and nothing after it: the panel answers no second address")
     if not users:
-        out.append("BATCH_PANEL_URL is set, but BATCH_PANEL_USERS names nobody: list the Tailscale logins that may use the panel there. Until then it answers no second address")
+        out.append("BATCH_PANEL_URL is set, but BATCH_PANEL_USERS names nobody: list your own Tailscale logins, the ones that may use the panel there. Until then it answers no second address")
     if out:
         return PanelAddress("", "", users, out)
     host = m.group(1) + (f":{port}" if port != 443 else "")

@@ -660,8 +660,8 @@ for bad in "https://|ann@example.com" "http://$far|ann@example.com" "https://$fa
     check "  but to a proxied request" test "$(served "127.0.0.1:$port4" ann@example.com "$base4/")" = 403
 done
 
-# up prints both addresses, the local one last: a command step answers with the last line, so the second address, which
-# can be private, stays out of the round's log and files. And only the local one is opened.
+# up prints both addresses, the local one last: a round's log says only the last line, since the second address can be
+# private (the raw files kept of the round, on this computer, have both). And only the local one is opened.
 pid4() { curl -s "$base4/api/version" | jq .pid; }
 pkill -f "$tmp/p/bin/batch-panel serve"
 for _ in $(seq 50); do curl -s "$base4/api/version" >/dev/null || break; sleep 0.1; done

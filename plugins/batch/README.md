@@ -114,7 +114,7 @@ BATCH_PANEL_PORT=8790
 | `BATCH_PANEL_PORT` | `8790` | The panel's port on `127.0.0.1`. Give each project its own. |
 | `BATCH_PANEL_OPEN` | `1` | `0` prints the panel's address instead of opening it in the browser. |
 | `BATCH_PANEL_URL` | none | A second address for the panel, for your other devices: `https://<machine>.<tailnet>.ts.net:<port>`, a full host name with no path, the port left out for 443. It works only with `BATCH_PANEL_USERS`, and only once Tailscale Serve is on: see [Optional parts](#optional-parts). It can name something private, so never in a `batch.env` you commit: the same part says where it goes. |
-| `BATCH_PANEL_USERS` | none | The Tailscale logins that may use the panel at `BATCH_PANEL_URL`, such as `you@example.com`, apart by commas, each as Tailscale shows it. With the address set and nobody here, the panel refuses that address, and a round stops at its settings. It goes where `BATCH_PANEL_URL` does. |
+| `BATCH_PANEL_USERS` | none | Your own Tailscale logins, the ones that may use the panel at `BATCH_PANEL_URL`, such as `you@example.com`, apart by commas, each as Tailscale shows it. With the address set and nobody here, the panel refuses that address, and a round stops at its settings. It goes where `BATCH_PANEL_URL` does. |
 | `BATCH_BRANCH_FORMAT` | `{lead}-batch-{batch}` | The integration branch's name: `{lead}` the lead issue's number, `{batch}` the batch id, once each; letters, digits, `.`, `_`, `-` and `/`. For a repository whose ruleset lets agents push only some names, such as `issue-{lead}/batch-{batch}`. Never `batch-…`: the build branches are `batch-<id>/leaf-<n>`. |
 | `BATCH_ISSUE_BRANCH` | `{n}-` | How an issue's own branch name starts, `{n}` its number: a branch on origin that starts so marks the issue taken, and a run skips it, unless it is empty and old (`BATCH_EMPTY_BRANCH_H`). A batch's branch with no PR marks its lead issue so too. |
 | `BATCH_EMPTY_BRANCH_H` | `24` | How many hours after the last push to it a branch with no commit of its own, and no open PR from it, still marks its issue taken (1 to 9999). An older one is ignored, and the round's result names it (`ignored_branches`) for you to delete. The time comes from GitHub's list of the repository's activity, which takes read access to contents; when it can't be read, the branch counts. |
@@ -155,12 +155,14 @@ All are off until set.
      - If you commit it, put them in the environment, which overrides that file: `env` in the project's `.claude/settings.local.json`, also kept out of git. A plain terminal doesn't see that `env`, so type `! batch-panel up` in Claude Code, or export both in the terminal first.
 
      An `up` that misses them opens nothing up. It starts the panel again without the second address, which answers 403 until an `up` that sees them.
+
+     The address is also in what `up` prints, and so in the raw files kept of a round (`history/raw/`), which never leave this computer.
   2. Run `batch-settings --check`, then `batch-panel up`, which prints both addresses. A panel that already runs takes a changed setting at the next `up`.
   3. Run `tailscale serve --bg --https=<port> http://127.0.0.1:<port>`, the first port `BATCH_PANEL_URL`'s (443 when it has none) and the second `BATCH_PANEL_PORT`. Run it where Tailscale runs, which can be outside your session's environment, as on Windows with the session in WSL.
 
   To turn it off, run `tailscale serve --https=<port> off` and unset the two settings, in either order: at its local address, the panel refuses whatever Serve passes on, set or not.
   - Never use `tailscale funnel` for it: that is the public internet. Nor Serve's `--tcp` or `--tls-terminated-tcp`, which don't say who connects.
-  - Everyone in `BATCH_PANEL_USERS` answers as you. Anyone else gets a 403, a tagged device included, since Tailscale names no login for it.
+  - List only your own logins in `BATCH_PANEL_USERS`: only you answer the panel, and anyone put there can answer as you. Any other login gets a 403, and so does a tagged device, for which Tailscale names no login.
   - Known limit: another program on this computer can send Tailscale's login header itself. It can already use the local address, so that is no worse.
 - **Jev.** TypeSafe's Jev is an outside service that answers typed questions with probabilities. Each step has a rule for running without it.
   - `BATCH_JEV=1` turns it on, to add a second opinion to triage, the Decider and review findings.
