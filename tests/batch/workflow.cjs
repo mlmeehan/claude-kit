@@ -2518,12 +2518,17 @@ exit 0
     const sha = '0123456789'.repeat(4)
     const check1 = (c) => ({ __typename: 'CheckRun', name: 'build', workflowName: 'ci', status: c === 'RUNNING' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: c === 'RUNNING' ? '' : c, startedAt: '2026-01-01T00:00:00Z' })
     const view = (o = {}) => ({ number: 9, state: 'OPEN', headRefOid: sha, headRefName: '9-batch-2026-01-02-1', baseRefName: 'main', isDraft: true, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', autoMergeRequest: null, statusCheckRollup: [check1(o.check || 'SUCCESS')], ...o.v })
-    fs.writeFileSync(path.join(dir, 'landcmd'), '#!/usr/bin/env bash\nsleep "$(cat "$FIX/sleep")"\nexit "$(cat "$FIX/exit")"\n', { mode: 0o755 })
+    // The land command's stub: it runs until $FIX/release is there (2 minutes at most), then exits $FIX/exit.
+    fs.writeFileSync(path.join(dir, 'landcmd'), '#!/usr/bin/env bash\nfor ((i = 0; i < 1200; i++)); do [[ -e $FIX/release ]] && break; sleep 0.1; done\nexit "$(cat "$FIX/exit")"\n', { mode: 0o755 })
     const cmd = (wait) => ({ BATCH_LAND: 'command', BATCH_LAND_CMD: path.join(dir, 'landcmd'), BATCH_LAND_EXITS: '7=fix', BATCH_LAND_WAIT_S: String(wait) })
     const landRun = (args, o = {}) => {
       fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify(view(o)))
       fs.writeFileSync(path.join(dir, 'files.json'), JSON.stringify((o.files || ['src/x.rs']).map((filename) => ({ filename }))))
       for (const [k, v] of Object.entries(o.prep || {})) fs.writeFileSync(path.join(dir, k), String(v))
+      if (o.started) {
+        const r = spawnSync('python3', ['-I', path.join(plugin, 'lib', 'landrun.py'), 'start', '9', sha, view().headRefName], { cwd: dir, env: { ...env, ...o.env }, encoding: 'utf8' })
+        if (!/"state": "running"/.test(r.stdout)) return { exit: r.status, out: `landrun.py start: ${r.stdout}${r.stderr}` }
+      }
       const p = spawnSync(path.join(plugin, 'bin', 'batch-land'), args, { cwd: dir, env: { ...env, ...o.env }, encoding: 'utf8', timeout: 30000 })
       return { exit: p.status, out: (p.stdout || '').trim() }
     }
@@ -2535,11 +2540,13 @@ exit 0
       [['9', sha], { v: { mergeStateStatus: 'BEHIND' } }, 'behind'], [['9', sha], { check: 'FAILURE' }, 'check-failed'],
       [['9', sha], { check: 'RUNNING' }, 'pending'], [['9', sha], { check: 'SKIPPED' }, 'no-checks'],
       [['9', sha], { files: ['.github/workflows/x.yml'] }, 'owner-paths'], [['9', sha], { v: { headRefName: 'feature/x' } }, 'not-batch'],
-      // BATCH_LAND=command, a stub that sleeps $FIX/sleep and exits $FIX/exit: still running at the first call's wait,
-      // and at the second's, which reads no PR (head and base null); finished at the third, its exit 7 fix; then one
-      // whose exit names nothing.
-      [['9', sha], { env: cmd(3), prep: { sleep: 8, exit: 7 } }, 'running'], [['9', sha], { env: cmd(3) }, 'running'],
-      [['9', sha], { env: cmd(30) }, 'command-fix'], [['9', sha], { env: cmd(30), prep: { sleep: 0, exit: 9 } }, 'command-failed'],
+      // BATCH_LAND=command: a run already going, and still going when the wait ends; released, its exit 7 is fix; then
+      // one batch-land starts itself, whose exit names nothing. batch-land's wait counts its gate, so on a loaded machine
+      // the gate can use up a wait this short, and pending is then the right answer. So the first run is started here,
+      // through lib/landrun.py: a call that finds a run skips the gate (head and base null) and answers running at any
+      // speed. land.sh holds the running answer of the call that starts the run.
+      [['9', sha], { env: cmd(2), prep: { exit: 7 }, started: true }, 'running'],
+      [['9', sha], { env: cmd(30), prep: { release: '' } }, 'command-fix'], [['9', sha], { env: cmd(30), prep: { exit: 9 } }, 'command-failed'],
     ]
     const off = []
     const causes = new Set()
@@ -2549,7 +2556,7 @@ exit 0
       const v = W.jsonHead(out.split('\n').pop())
       const row = v && LANDS[v.cause]
       const asked = args.length === 2 && /^[0-9a-f]{40}$/.test(args[1])
-      const why = !v ? `no JSON (${out.slice(-120)})` : !W.fits(v, W.LAND) ? 'off the LAND schema' : v.cause !== want ? `cause ${v.cause}` : v.exit !== exit ? `exit ${v.exit} printed, ${exit} returned`
+      const why = !v ? `no JSON (${out.slice(-120)})` : !W.fits(v, W.LAND) ? 'off the LAND schema' : v.cause !== want ? `cause ${v.cause} (${v.reason})` : v.exit !== exit ? `exit ${v.exit} printed, ${exit} returned`
         : !row || row[0] !== v.exit || row[1] !== v.next || !row[2].includes(v.merged) ? `not LANDS' ${v.cause}: ${v.exit} ${v.next} ${v.merged}`
           : (v.next === 'done') !== (v.merged === true) ? 'done and merged disagree'
             : asked !== !!W.landWord(v, 9, sha, exit) ? `landWord ${asked ? 'refuses' : 'takes'} it` : W.landWord(v, 12, sha, exit) || W.landWord(v, 9, OTHER, exit) ? 'landWord takes it for another PR or sha'
