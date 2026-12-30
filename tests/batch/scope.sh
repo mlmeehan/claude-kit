@@ -15,6 +15,10 @@ check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures
 #   milestone 3 holds 2000 (parent) -> 2001 (in none), 2002 (in 4), 2003 (in 3), 2005 (in none) -> 2006 (in 4);
 #   2010, blocked by 2020 (parent, in 4) -> 2021 (in 5), 2022 (in none);  2030 (closed), 2040 (needs-info, P1), 2050 (wontfix)
 #   milestone 6 holds 2100 (parent) -> 2101 (in 4), and 2110, blocked by 2100
+# and, for a blocker partly outside the round:
+#   4001, blocked by 4010 (parent) -> 4011, 4012;  4002, blocked by 4020 (parent) -> 4021, 4022 (closed)
+#   4003, blocked by 4030 (parent) -> 4031 (parent) -> 4032, 4033
+#   4006, blocked by 4005, blocked by 4040 (parent) -> 4004 (blocked by 4001), 4041
 cat >"$tmp/graph.json" <<'EOF'
 {"100": {"children": [101, 102, 104], "blockers": [400]},
  "101": {"blockers": [200]}, "102": {"children": [103]}, "103": {"blockers": [300]}, "104": {"state": "closed"},
@@ -30,6 +34,9 @@ cat >"$tmp/graph.json" <<'EOF'
  "2200": {"ms": 7}, "2201": {"ms": 7, "state": "closed"}, "2300": {"ms": 9, "state": "closed"},
  "60": {"children": [104]}, "61": {"blockers": [60]}, "62": {"labels": ["needs-info"]}, "63": {"labels": ["ready-for-human"]},
  "3001": {}, "3002": {}, "3003": {}, "3004": {}, "3005": {}, "3006": {}, "3007": {}, "3008": {}, "3009": {}, "3010": {}, "3011": {},
+ "4001": {"blockers": [4010]}, "4010": {"children": [4011, 4012]}, "4002": {"blockers": [4020]}, "4020": {"children": [4021, 4022]}, "4022": {"state": "closed"},
+ "4003": {"blockers": [4030]}, "4030": {"children": [4031]}, "4031": {"children": [4032, 4033]},
+ "4004": {"blockers": [4001]}, "4005": {"blockers": [4040]}, "4006": {"blockers": [4005]}, "4040": {"children": [4004, 4041]},
  "67": {"labels": ["Held", "ready-for-human"]}, "68": {"blockers": [67]}, "69": {"labels": ["on ice", "needs-triage"]}}
 EOF
 perl -pi -e "s/CHILDREN/[$(seq 1001 1045 | paste -sd, -)]/" "$tmp/graph.json"
@@ -165,9 +172,26 @@ echo '[]' >"$tmp/queue.json"
 scope --queue
 check "queue: an empty queue is empty" is "(d['order'], d['queue_empty'])" "([], True)"
 
-# A milestone: its open issues and what they reach, read again each time, in the queue's order.
 why() { echo "{s['number']: (s['kind'], s['final'], s['why']) for s in d['skipped']}[$1]"; }
 orders() { echo "[o['number'] for o in d['order']]"; }
+
+# A blocker that is a parent with an open sub-issue outside the round isn't done when the ones in it are.
+echo '[{"number": 4001}, {"number": 4010}, {"number": 4011}]' >"$tmp/queue.json"
+scope --queue
+check "queue: an open sub-issue of its blocker outside the queue skips an issue, for good" is "$(why 4001)" "('blocker-outside', True, 'blocker #4010 has an open sub-issue outside the batch, #4012')"
+check "  the blocker's sub-issue in the queue still builds" is "$(orders)" "[4011]"
+scope --ranked 4001 4010 4011 4012
+check "ranked: with every open sub-issue of its blocker in the list, an issue comes after them" is "[(o['number'], o['blocked_by']) for o in d['order']]" "[(4011, []), (4012, []), (4001, [4011, 4012])]"
+scope --ranked 4002 4020 4021
+check "  a closed one outside it holds nothing up" is "[(o['number'], o['blocked_by']) for o in d['order']]" "[(4021, []), (4002, [4021])]"
+scope --ranked 4003 4030 4031 4032
+check "ranked: an open one outside the list two levels down skips an issue too" is "($(why 4003), $(orders))" "(('blocker-outside', True, 'blocker #4030 has an open sub-issue outside the batch, #4033'), [4032])"
+scope --ranked 4006 4005 4040 4041 4004 4001 4010 4011
+check "ranked: what waits on an issue skipped so is skipped, down the chain and through a parent" is "({s['number']: s['why'] for s in d['skipped'] if s['kind'] != 'parent'}, $(orders))" "({4001: 'blocker #4010 has an open sub-issue outside the batch, #4012', 4004: 'waits on #4001 (skipped)', 4005: 'waits on #4004 (skipped)', 4006: 'waits on #4005 (skipped)'}, [4041, 4011])"
+scope --ranked 500 4001 4010 4011 4012 --max 0
+check "ranked: --max cuts an issue with the sub-issue of its blocker it waits on" is "($(orders), [s['number'] for s in d['skipped']], d['queue_empty'])" "([500, 4011], [4010], False)"
+
+# A milestone: its open issues and what they reach, read again each time, in the queue's order.
 scope --milestone 3
 check "milestone: exits 0" test $? = 0
 check "milestone: its issues and what they reach, P1 first, then P2, then what others wait on, then age" is "$(orders)" "[2040, 2003, 2021, 2022, 2010, 2001]"

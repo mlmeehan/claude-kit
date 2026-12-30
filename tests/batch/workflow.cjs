@@ -219,7 +219,9 @@ function fakes(o) {
   let lastMain = 'same' // what the last merge main met: a 'main conflict' step resolves it, or (blocked) can't
   // Every answer, the overrides a scenario passes in included, is checked against opts.schema. o.trail: { label: text },
   // text appended to the last line of that label's answer (its out), after the fake answered as it would, so its state
-  // stays as it is: a relay that added a note.
+  // stays as it is: a relay that added a note. o.relayExit: { label: [exits] }: the exits that label's next answers are
+  // relayed with, in place of the command's own: a relay that read one from the output.
+  const relayExit = Object.fromEntries(Object.entries(o.relayExit || {}).map(([l, xs]) => [l, [...xs]]))
   const agent = async (prompt, opts) => {
     let v
     ran.push(opts.label)
@@ -233,6 +235,7 @@ function fakes(o) {
     }
     try { v = await answer(prompt, opts) } catch (e) { if (!e.fake) broken.push(`${opts.label}: ${e.message}`); throw e } finally { ran.push(`${opts.label} ended`) }
     if (o.trail && opts.label in o.trail && v && typeof v.out === 'string') v = { ...v, out: v.out + o.trail[opts.label] }
+    if (v && relayExit[opts.label] && relayExit[opts.label].length) v = { ...v, exit: relayExit[opts.label].shift() }
     if (v !== null && v !== undefined && opts.schema) {
       const bad = conforms(v, opts.schema)
       if (bad.length) drift.push(`${opts.label}: ${bad.join('; ')}`)
@@ -1672,6 +1675,27 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     ;({ r, calls } = await run({ gateDirty: true }))
     check('any other refusal stops the round with its why, and syncs nothing', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'gate: dirty: the worktree has changes: M f1 (the branch moved on, they say)' && count2(calls, 'gate') === 1 && !calls.some((c) => c.startsWith('sync')) && !calls.includes('gate repair'))
   }
+  // batch-gate exits 0 with a fail, which the relay often gives as exit 1: taken as the fail it says, and nothing else is.
+  {
+    const ones = (n) => ({ relayExit: { gate: Array(n).fill(1) } })
+    ;({ r, calls } = await run({ gateSeq: [{ failed: ['a'] }], ...ones(1) }))
+    check('a gate fail relayed as exit 1 is repaired on the first ask', r.outcome === 'merged' && calls[calls.indexOf('gate') + 1] === 'gate repair' && count2(calls, 'gate repair') === 1 && count2(calls, 'gate') === 2)
+    for (const [state, o] of [['pass', {}], ['pending', { gateSeq: [{ pending: 99 }] }], ['refused', { gateDirty: true }]]) {
+      ;({ r, calls } = await run({ ...o, ...ones(8) }))
+      check(`a gate's ${state} relayed as exit 1 is a dead step, every ask`, r.outcome === 'escalated' && r.draft && /^the gate step failed \(exit 1\): /.test(r.reasons[0]) && count2(calls, 'gate') === 8 && !calls.includes('gate repair') && !calls.includes('ci'))
+    }
+    for (const exit of [2, 3, 75]) {
+      ;({ r, calls } = await run({ gateSeq: [{ failed: ['a'] }], relayExit: { gate: Array(8).fill(exit) } }))
+      check(`a gate fail relayed as exit ${exit} is a dead step`, r.outcome === 'escalated' && count2(calls, 'gate') === 8 && !calls.includes('gate repair'))
+    }
+    ;({ r, calls } = await run({ gateSeq: [{ failed: ['a'] }], gateBadCrc: true, ...ones(1) }))
+    check('a gate fail relayed as exit 1 with its crc a character off is dead: asked again, then repaired', r.outcome === 'merged' && calls[calls.indexOf('gate') + 1] === 'gate' && count2(calls, 'gate') === 3 && count2(calls, 'gate repair') === 1)
+    const failAt = (head, over = {}) => J({ state: 'fail', head, failed: ['a'], why: '', log: '/l', crc: sumOf(Buffer.from(JSON.stringify({ state: 'fail', head, failed: ['a'] }))), ...over }, 1)
+    for (const [why, gate] of [['of another head, its crc its own', failAt(OTHER)], ['with a key missing', failAt(H(1), { log: undefined })], ['cut short', { exit: 1, out: failAt(H(1)).out.slice(0, -1) }]]) {
+      ;({ r, calls } = await run({ raw: { gate } }))
+      check(`a gate fail relayed as exit 1 ${why} is a dead step`, r.outcome === 'escalated' && r.draft && count2(calls, 'gate') === 8 && !calls.includes('gate repair'))
+    }
+  }
   ;({ r, calls } = await run({ gateAlways: { failed: ['a'] } }))
   check('the same named gate failure stops after three rounds of repair, a draft, and starts no fourth repair', r.outcome === 'escalated' && r.draft && has(r, /gate: a still failed/) && count2(calls, 'gate') === 4 && count2(calls, 'gate repair') === 3 && calls.includes('pr') && !calls.includes('ci'))
   ;({ r, calls } = await run({ gateSeq: ['a', 'b', 'a', 'b', 'a', 'b', 'a', 'b'].map((x) => ({ failed: [x] })) }))
@@ -1745,6 +1769,25 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   }
   ;({ r, calls } = await run({ ciSeq: ['fail'] }))
   check('failed CI is repaired, reviewed, gated and run again', r.outcome === 'merged' && calls.includes('ci repair') && calls.includes('slices r2') && calls.filter((c) => c === 'gate').length === 2 && calls.filter((c) => c === 'pr').length === 1)
+  // batch-ci exits 0 with a fail, which the relay often gives as exit 1: taken as the fail it says, and nothing else is.
+  {
+    const ones = (n) => ({ relayExit: { ci: Array(n).fill(1) } })
+    ;({ r, calls } = await run({ ciSeq: ['fail'], ...ones(1) }))
+    check('failed CI relayed as exit 1 is repaired on the first ask', r.outcome === 'merged' && calls[calls.indexOf('ci') + 1] === 'ci repair' && count2(calls, 'ci repair') === 1 && count2(calls, 'ci') === 2)
+    for (const state of ['pass', 'pending', 'conflict', 'no-checks', 'unreadable']) {
+      ;({ r, calls } = await run(state === 'unreadable' ? { raw: { ci: J({ state, failed: [], head: '' }, 1) } } : { ciAlways: state, ...ones(12) }))
+      check(`CI's ${state} relayed as exit 1 is a dead step, every ask`, r.outcome === 'escalated' && r.draft && /^the CI step failed \(exit 1\): /.test(r.reasons[0]) && count2(calls, 'ci') === 12 && count2(calls, 'merge main') === 1 && !calls.includes('ci repair') && !calls.includes('land'))
+    }
+    for (const exit of [2, 3, 75]) {
+      ;({ r, calls } = await run({ ciAlways: 'fail', relayExit: { ci: Array(12).fill(exit) } }))
+      check(`failed CI relayed as exit ${exit} is a dead step`, r.outcome === 'escalated' && count2(calls, 'ci') === 12 && !calls.includes('ci repair'))
+    }
+    const failAt = (head) => J({ state: 'fail', failed: ['rust'], head }, 1)
+    for (const [why, ci] of [['at a head that is no full sha', failAt('abc1234')], ['with no head', failAt(undefined)], ['cut short', { exit: 1, out: failAt(H(1)).out.slice(0, -1) }]]) {
+      ;({ r, calls } = await run({ raw: { ci } }))
+      check(`failed CI relayed as exit 1 ${why} is a dead step`, r.outcome === 'escalated' && r.draft && count2(calls, 'ci') === 12 && !calls.includes('ci repair'))
+    }
+  }
   ;({ r, calls } = await run({ ciSeq: ['fail'], repairSeq: ['rerun'] }))
   check('a rerun needs no review or gate', r.outcome === 'merged' && !calls.includes('slices r2') && calls.filter((c) => c === 'gate').length === 1 && calls.filter((c) => c === 'ci').length === 2)
   ;({ r } = await run({ ciSeq: ['fail'], repairSeq: ['blocked'] }))
@@ -2419,7 +2462,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   {
     const def = (r) => fs.readFileSync(path.join(plugin, 'agents', `${r}.md`), 'utf8')
     const cmdDef = def('batch-command'), cmdSec = section('Command')
-    const RULES = ['as a single Bash call|as one Bash call', 'no `; echo \\$\\?`, no `2>&1`, no pipe', 'in the foreground with that timeout', 'character for character', 'exits 65', 'Run it once', 'the last line it printed, exactly as printed', 'no note, no second line, no code fence', 'How the script reads it', 'a note on a line of its own']
+    const RULES = ['as a single Bash call|as one Bash call', 'no `; echo \\$\\?`, no `2>&1`, no pipe', 'in the foreground with that timeout', 'character for character', 'exits 65', 'Run it once', "the Bash tool's exit code", 'never read from the output', 'the last line it printed, exactly as printed', 'no note, no second line, no code fence', 'How the script reads it', 'a note on a line of its own']
     const miss = RULES.filter((x) => !new RegExp(x).test(cmdDef) || !new RegExp(x).test(cmdSec))
     const reading = ['batch-reader', 'batch-builder', 'batch-gater', 'batch-runner'].filter((r) => !/batch-runbook '<section>'/.test(def(r)))
     check(`the command role's definition holds the Command section's rules and reads no runbook; the other roles read theirs (missing: ${[...miss, ...reading.map((r) => `${r} reads none`)].join(', ') || 'none'})`, !miss.length && !reading.length && !/batch-runbook|Section:/.test(cmdDef) && /owner's copy/.test(cmdSec))
@@ -2834,6 +2877,15 @@ exit 0
       // before the next gate; failures the gate names by no check counted by the repair's names; a rerun not reviewed.
       ['gate without the crc check', ' && v.crc === sumOf({ state: v.state, head: v.head, failed: v.failed })', '',
         async (b) => (await run({ body: b, gateSeq: [{ failed: ['a'] }], gateForge: true })).calls.includes('gate repair')],
+      // A gate or CI fail relayed as exit 1 is taken, and no other state at that exit.
+      ['any state taken at exit 1', " && whole && v.state === 'fail'", ' && whole', async (b) => {
+        const x = await run({ body: b, relayExit: { gate: Array(8).fill(1) } }), y = await run({ body: b, relayExit: { ci: Array(12).fill(1) } })
+        return x.r.outcome === 'escalated' && y.r.outcome === 'escalated'
+      }],
+      ['a fail taken at any exit', ' && r.exit === 1 && whole', ' && whole', async (b) => {
+        const x = await run({ body: b, gateSeq: [{ failed: ['a'] }], relayExit: { gate: [2] } }), y = await run({ body: b, ciSeq: ['fail'], relayExit: { ci: [2] } })
+        return count2(x.calls, 'gate') === 3 && !y.calls.includes('ci repair')
+      }],
       ['a gate pass at another head', 'v.head === reviewedHead && ', '', async (b) => (await run({ body: b, gateSeq: [{ failed: ['a'] }], gateOther: true })).calls.includes('gate repair')],
       ['a confirm gate before the review', 'no confirm run first.\n        dirty = true', 'no confirm run first.\n        await gateRun(false)\n        dirty = true',
         async (b) => { const x = await run({ body: b, gateSeq: [{ failed: ['a'] }] }); return x.r.outcome === 'merged' && x.calls.indexOf('gate', x.calls.indexOf('gate repair')) > x.calls.indexOf('slices r2') }],

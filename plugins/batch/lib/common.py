@@ -236,7 +236,7 @@ def skip_label(labels, more=()):
 SKIP_KINDS = {
     "finished": True,          # every sub-issue is closed
     "parent": True,            # has open sub-issues
-    "blocker-outside": True,   # an open blocker outside the batch (--ranked, --queue)
+    "blocker-outside": True,   # an open blocker outside the batch, or one with an open sub-issue outside it (--ranked, --queue)
     "label": True,             # labeled wontfix, batch or one of BATCH_SKIP_LABELS, or (--ranked, --queue) needs-info or ready-for-human
     "excluded": True,          # in --exclude
     "other-milestone": True,   # --milestone: a sub-issue in another milestone, which nothing in scope waits on
