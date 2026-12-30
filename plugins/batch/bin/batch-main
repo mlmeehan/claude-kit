@@ -4,8 +4,9 @@
   batch-main --into BRANCH [--since SHA]
 
 In the worktree that has BRANCH checked out: a merge left in progress is aborted first; then `git fetch origin`; when
-origin/BRANCH exists the worktree is brought to its tip (fast-forward only: refusing means the two diverged); then
-`git merge --no-edit origin/main`, and a push. Nothing to merge is fine: it still pushes.
+origin/BRANCH exists the worktree is brought to its tip (fast-forward only: refusing means the two diverged); then a merge
+of origin/main as that fetch left it, whatever another session fetches meanwhile, and a push. Nothing to merge is fine: it
+still pushes.
 
 A conflict is aborted, and left for the gater's Merge main step to resolve: the files are named in `why`.
 
@@ -63,19 +64,19 @@ def worktree(root, branch):
     return None
 
 
-def may_clash(since, at):
-    """Whether main gained, since the branch's commit since, a file, or a change to one the branch changed too. Each side
-    is read from its own commits, which the merge doesn't change, so it says the same before the merge or after it: a diff
-    of the branch against main would lose, once merged, a file both changed alike."""
+def may_clash(since, main, at):
+    """Whether main, a sha, gained, since the branch's commit since, a file, or a change to one the branch changed too.
+    Each side is read from its own commits, which the merge doesn't change, so it says the same before the merge or after
+    it: a diff of the branch against main would lose, once merged, a file both changed alike."""
     if not SHA.fullmatch(since) or not ok("merge-base", "--is-ancestor", since, "HEAD", at=at):
         return True
 
     def files(*args):
         return set(git(*args, "--name-only", "--no-renames", "--", at=at).splitlines())
 
-    main = ("diff", f"{since}...origin/main")
+    gained = ("diff", f"{since}...{main}")
     # -c: of a merge commit, only what differs from both its parents, so nothing that main alone brought.
-    return bool(files(*main, "--diff-filter=A") or files(*main) & files("log", "-c", "--format=", "origin/main..HEAD"))
+    return bool(files(*gained, "--diff-filter=A") or files(*gained) & files("log", "-c", "--format=", f"{main}..HEAD"))
 
 
 def out(code, ok_, conflict, why, head, clash=None):
@@ -103,13 +104,15 @@ def main():
         if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
             git("merge", "--abort", at=at)
         git("fetch", "-q", "origin", at=at)
+        # By its sha from here on: the worktrees share origin/main, and another session's fetch moves it.
+        main_sha = git("rev-parse", "--verify", "refs/remotes/origin/main", at=at).strip()
         if ok("rev-parse", "-q", "--verify", f"refs/remotes/origin/{branch}", at=at):
             if not ok("merge", "--ff-only", "-q", f"origin/{branch}", at=at):
                 raise Failed(f"{branch} can't be brought to origin/{branch}'s tip: they diverged, or changes are in the way")
             head = git("rev-parse", "HEAD", at=at).strip()
         if a.since is not None:
-            clash = may_clash(a.since, at)
-        merge = run("merge", "--no-edit", "origin/main", at=at)
+            clash = may_clash(a.since, main_sha, at)
+        merge = run("merge", "--no-edit", "-m", f"Merge remote-tracking branch 'origin/main' into {branch}", main_sha, at=at)
         if merge.returncode != 0:
             if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
                 files = git("diff", "--name-only", "--diff-filter=U", at=at).split("\n")

@@ -166,8 +166,26 @@ echo int5 >"$w/b"; gw add -A; gw commit -qm "GH #8: b"; gw push -q origin "$I"
 on_main b main4f
 run --into "$I" --since "$tip"
 check "a conflict says so, with --since too" says false true
+check "  and may hold a clash" clash true
 gw merge -q --no-edit origin/main >/dev/null 2>&1
 echo both >"$w/b"; gw add -A; gw commit -q --no-edit; gw push -q origin "$I"
+
+# The worktrees share origin/main, so another session's fetch can move it between the check and the merge: what merges is
+# what was checked. A git first on the PATH moves it as the merge starts.
+real=$(command -v git)
+mkdir "$tmp/shim"
+printf '#!/bin/sh\ncase " $* " in *" merge --ff-only "*|*" merge --abort "*) ;; *" merge "*) "%s" -C "%s" push -q origin main ;; esac\nexec "%s" "$@"\n' "$real" "$r" "$real" >"$tmp/shim/git"
+chmod +x "$tmp/shim/git"
+own=$(gw rev-parse HEAD)
+on_main a main4g
+checked=$(g rev-parse HEAD)
+echo c >"$r/migrations/0006_c.sql"; g add -A; g commit -qm "main: 0006"
+PATH=$tmp/shim:$PATH run --into "$I" --since "$own"
+check "(origin/main moved as the merge started)" test "$(gw rev-parse origin/main)" != "$checked"
+check "a main that moves after the check merges as it was checked" test "$rc $(field may_clash) $(gw merge-base HEAD origin/main)" = "0 false $checked"
+check "  under the subject a merge of origin/main has" test "$(gw log -1 --format=%s)" = "Merge remote-tracking branch 'origin/main' into $I"
+run --into "$I" --since "$own"
+check "  and the next call sees the rest" test "$rc $(field may_clash) $(gw merge-base HEAD origin/main)" = "0 true $(g rev-parse HEAD)"
 
 echo dirty >"$w/a"
 on_main a main5
@@ -177,9 +195,10 @@ check "not a conflict" says false false
 check "the change is still there" test "$(cat "$w/a")" = dirty
 gw checkout -q -- a
 
-run --into nope
+run --into nope --since "$tip"
 check "no worktree for the branch exits 1" test $rc = 1
 check "with ok false" says false false
+check "saying nothing of a clash, which it didn't read" clash null
 check "saying why" bash -c "[[ \$(tail -1 '$tmp/out' | jq -r .why) == *'no worktree'* ]]"
 
 echo diverged >"$w/d"; gw add -A; gw commit -qm "GH #4: d"
