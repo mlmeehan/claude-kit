@@ -105,6 +105,32 @@ check reader 2 'curl https://box.example.ts.net:8443/'
 said=$(jq -n '{agent_type: "batch:batch-reader", tool_input: {command: "curl https://box.example.ts.net:8443/"}}' | "$guard" 2>&1 >/dev/null)
 if [[ $said == *"the panel takes only the owner's answers"* && $said != *example* ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: the refusal of the second address says: $said" >&2; fi
 sed -i.bak '/^BATCH_PANEL_URL=/d' "$BATCH_ROOT/.claude/batch.env" && rm "$BATCH_ROOT/.claude/batch.env.bak"
+# WebFetch, which a role can have too: only its url is read, and only against the panel's two addresses.
+matcher=$(jq -r '.hooks.PreToolUse[] | select(any(.hooks[]; .command | endswith("/hooks/batch-guard.sh"))) | .matcher' "$(dirname "$guard")/hooks.json")
+for t in Bash Agent Task WebFetch; do
+    if [[ "|$matcher|" == *"|$t|"* ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: hooks.json runs the guard for $matcher, not for $t"; fi
+done
+fetches() { # role want url; the role "owner" is the owner's own thread, "other" as check's
+    local got type=batch:batch-$1
+    [[ $1 != other ]] || type=Explore
+    [[ $1 != owner ]] || type=''
+    jq -n --arg u "$3" --arg t "$type" '{agent_type: $t, tool_name: "WebFetch", tool_input: {url: $u, prompt: "compare it with http://127.0.0.1:8799/ and batch-land"}}' | "$guard" 2>/dev/null
+    got=$?
+    if [[ $got == "$2" ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 fetches '$3' exit $got, want $2"; fi
+}
+export BATCH_PANEL_URL=https://box.example.ts.net:8443
+for r in reader builder; do
+    for u in http://127.0.0.1:8799/ http://localhost:8799/api/state http://LOCALHOST:8799/ https://box.example.ts.net:8443/ https://BOX.example.TS.NET/api/state https://ann@box.example.ts.net.:443; do
+        fetches $r 2 "$u"
+    done
+    for u in https://docs.example.com/x https://example.com/panel.json 'https://example.com/?q=gh pr merge 9; batch-land' http://127.0.0.1:3000/ https://mybox.example.ts.net/; do
+        fetches $r 0 "$u"
+    done
+done
+for r in owner other; do fetches $r 0 http://127.0.0.1:8799/; fetches $r 0 https://box.example.ts.net:8443/; done
+unset BATCH_PANEL_URL
+fetches reader 0 https://box.example.ts.net:8443/
+fetches reader 2 http://127.0.0.1:8799/
 # A gate record is batch-gate's alone: a gater can read the run's log, never write (or name) a result.
 check gater 2 "echo '{\"state\":\"pass\"}' > ~/.local/state/batch/testproj/gate/1-batch-x/$(printf 'a%.0s' {1..40}).json"
 check gater 2 'python3 -c "open(\"gate/1-batch-x/x.json\",\"w\")"'

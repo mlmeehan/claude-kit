@@ -43,7 +43,7 @@ The panel is a page on `127.0.0.1` that only this computer reaches, unless you [
   - `batch:batch-runner` writes the PR (the verdict on it is `batch-panel round`'s, worded by the script);
   - `batch:batch-command` (haiku, Bash only) runs each step that is only a command, such as `batch-slices`, which reads what the review covers, or `batch-gate`, which runs the gate, and relays what it printed.
 - **Three hooks:**
-  - `hooks/batch-guard.sh` refuses a role the commands its steps never run, such as a reader's commit or a builder's PR, and lets the command role run nothing but one plain `batch-*` command. Every role is refused a merge or a ready, a push to the default branch, a PR's base changed, a write into a `.claude` folder or the settings, and the App's token.
+  - `hooks/batch-guard.sh` refuses a role the commands its steps never run, such as a reader's commit or a builder's PR, and lets the command role run nothing but one plain `batch-*` command. Every role is refused a merge or a ready, a push to the default branch, a PR's base changed, a write into a `.claude` folder or the settings, the App's token, and the panel's server, by Bash or WebFetch.
   - `hooks/batch-files.sh` refuses the Edit and Write tools a `.claude` folder (but a build worktree's own), the settings file and the state folder.
   - `hooks/batch-step.sh` feeds the panel's live view, and telemetry when it is on.
 
@@ -63,7 +63,7 @@ The real protection against a wrong merge is GitHub's, and the owner sets it up:
 The plugin's own checks are a second line behind that:
 
 - **`batch-land`** merges only a PR it has checked: at the reviewed head, on the default branch, its checks passed, none of the owner's paths. With `BATCH_LAND=gh` it merges at the reviewed head or not at all. `BATCH_LAND=ready` is **not pinned**: the repository's own auto-merge merges whatever head the PR has, and `batch-land` only watches.
-- **The guards** (`batch-guard.sh`, `batch-files.sh`) read a command's text and a file's path. They catch an honest mistake, or a steered step's plain attempt: `gh pr merge`, a push to `main`, an edit of `.claude/batch.env`. They don't stop a determined agent, which can write a script and run it, or build a command they can't read.
+- **The guards** (`batch-guard.sh`, `batch-files.sh`) read a command's text, a fetch's URL and a file's path. They catch an honest mistake, or a steered step's plain attempt: `gh pr merge`, a push to `main`, an edit of `.claude/batch.env`. They don't stop a determined agent, which can write a script and run it, or build a command they can't read.
 - **What neither stops.** A ruleset stops a merge with no PR or with CI not green; it doesn't stop an agent merging a batch's own PR early, once CI is green and before its review is done. Require a review the agents can't give if that matters to you. With no App set, every agent has your own `gh` login and all it may do. With one, `batch-guard.sh` refuses a command that names the App's cached token, but a search over the state folder that doesn't name it (`grep -r`) prints it. The token lasts an hour at most.
 - **The `batch-landing` label** is on a PR while `batch-land` may have made it ready. A PR still carrying it was left by a land that never finished. A run lists those at its start; look at each before anything else.
 - **Merge queues aren't supported.** On a default branch that requires one, the merge call only queues the PR, and `batch-land` can't take a queued PR back out.
