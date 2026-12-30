@@ -11,6 +11,8 @@
 #     land_asks    BATCH_LAND_ASKS (12): how many times a land command still running is asked again
 #     generated    BATCH_GENERATED (empty: none): the generated paths, which issues sharing them don't build in turn for
 #     shared_ok    BATCH_SHARED_OK (empty: none): other paths they don't build in turn for, merged by hand like any file
+#     migrations   BATCH_MIGRATIONS (1): the most issues with a migration a round takes, built one after the other; a
+#                  value --check refuses counts as 1
 #     settle_topics  BATCH_SETTLE_TOPICS (empty: none): the owner topic the Decider may settle a decision on
 #     problems     what --check finds, but Jev, which --start asks (jev_ok)
 #   batch-settings --check   checks them without claiming or changing anything: the gate is set, BATCH_OWNER_PATHS,
@@ -24,7 +26,7 @@
 #                            gate's waits are sound (batch_gate_problems: BATCH_GATE_WAIT_S and BATCH_GATE_POLL_S whole
 #                            seconds above 0, the wait 540 s or under), the branch names' settings are sound
 #                            (lib/common.py's branch_problems), BATCH_EMPTY_BRANCH_H is whole hours, 1 to 9999,
-#                            BATCH_SETTLE_TOPICS is empty or product_direction, the
+#                            BATCH_MIGRATIONS is a whole number above 0, BATCH_SETTLE_TOPICS is empty or product_direction, the
 #                            one topic it takes, and with BATCH_JEV=1, Jev answers (batch-jev --probe). Prints one line a problem; exits 0 with
 #                            none, 1 with any.
 #   batch-settings --start [--milestone N]
@@ -86,6 +88,10 @@ BATCH_PREFLIGHT_S=${BATCH_PREFLIGHT_S:-120}
     problems+=("BATCH_EMPTY_BRANCH_H ($BATCH_EMPTY_BRANCH_H) isn't a whole number of hours from 1 to 9999")
 BATCH_LAND_ASKS=${BATCH_LAND_ASKS:-12}
 [[ $BATCH_LAND_ASKS =~ ^[1-9][0-9]?$ ]] || problems+=("BATCH_LAND_ASKS ($BATCH_LAND_ASKS) isn't a whole number from 1 to 99")
+# How many issues with a migration a round takes: a bad value counts as 1, never as no limit.
+BATCH_MIGRATIONS=${BATCH_MIGRATIONS:-1}
+[[ $BATCH_MIGRATIONS =~ ^[1-9][0-9]*$ ]] ||
+    { problems+=("BATCH_MIGRATIONS ($BATCH_MIGRATIONS) isn't a whole number above 0"); BATCH_MIGRATIONS=1; }
 # What the Decider may settle without the owner: this one topic, or none (the runbook, Decider).
 [[ -z ${BATCH_SETTLE_TOPICS:-} || $BATCH_SETTLE_TOPICS == product_direction ]] ||
     problems+=("BATCH_SETTLE_TOPICS ($BATCH_SETTLE_TOPICS) isn't product_direction, the only topic that may be settled without the owner")
@@ -119,7 +125,7 @@ settings=$(jq -nc --arg o "$BATCH_OWNER_PATHS" --arg j "${BATCH_JEV:-0}" --arg w
     --arg g "${BATCH_GATE:-}" --arg l "$BATCH_LAND" --arg p "${BATCH_PREFLIGHT:-}" --arg t "${BATCH_PR_TITLE:-}" --arg a "$BATCH_LAND_ASKS" --arg gen "${BATCH_GENERATED:-}" --arg ok "${BATCH_SHARED_OK:-}" --arg st "${BATCH_SETTLE_TOPICS:-}" \
     '{owner_paths: $o, jev: ($j == "1"), worktrees: $w, wt_setup: $s, gate: $g, land: $l, preflight: $p, pr_title: $t, land_asks: ($a | tonumber? // 12), generated: $gen, shared_ok: $ok, settle_topics: $st, problems: $ARGS.positional}' \
     --args ${problems[@]+"${problems[@]}"}) || exit 2
-settings=$(jq -c --arg f "${BATCH_WT_FREE:-}" '.wt_free = $f' <<<"$settings") || exit 2
+settings=$(jq -c --arg f "${BATCH_WT_FREE:-}" --argjson m "$BATCH_MIGRATIONS" '.wt_free = $f | .migrations = $m' <<<"$settings") || exit 2
 ((start)) || { echo "$settings"; exit 0; }
 # The start's other parts, each its own result: none decides whether another runs.
 jev_ok=null jev_why=''

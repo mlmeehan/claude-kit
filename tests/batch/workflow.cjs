@@ -36,6 +36,7 @@ const causeOf = (x) => (typeof x === 'number' ? Object.keys(LANDS).find((c) => L
 // The fake heads: full shas, as the script requires of every head it compares. H(k) is the integration branch's tip
 // after k pushes; OTHER is a head no step of this run pushed.
 const H = (k) => 'ab'.repeat(18) + String(k).padStart(4, '0')
+const miscopied = (sha) => 'e' + sha.slice(1) // still a full sha, but no commit's
 const OTHER = 'f'.repeat(40)
 // landJson: batch-land's line for cause (or exit) x, echoing the PR and sha the land prompt's command names, as
 // batch-land does; over: fields to change.
@@ -206,7 +207,7 @@ function fakes(o) {
   // there triages again with no question, unless o.askAgain holds it. o.answeredAt: { n: label }: the owner answers #n as
   // that step starts, and every read begun after that names it, as the real panel does.
   const answerSeq = [...(o.answerSeq || [])], answeredOn = new Set()
-  const mainSeq = [...(o.mainSeq || [])], ciSeq = [...(o.ciSeq || [])], gateSeq = [...(o.gateSeq || [])], landSeq = [...(o.landSeq || [])], repairSeq = [...(o.repairSeq || [])], deaths = { ...(o.deaths || {}) }, throws = { ...(o.throws || {}) }
+  const mainSeq = [...(o.mainSeq || [])], clashSeq = [...(o.clashSeq || [])], ciSeq = [...(o.ciSeq || [])], gateSeq = [...(o.gateSeq || [])], landSeq = [...(o.landSeq || [])], repairSeq = [...(o.repairSeq || [])], deaths = { ...(o.deaths || {}) }, throws = { ...(o.throws || {}) }
   // The PR step: each call takes the next of o.prSeq ('refused', 'refused y', by another check, 'dies' or 'open'),
   // then o.prAlways, else it opens.
   const prSeq = [...(o.prSeq || [])]
@@ -314,7 +315,7 @@ function fakes(o) {
       // batch-settings --start: the settings, Jev's probe (o.noJev: off, not asked; o.jevDown: no answer, true or why) and the PRs
       // left marked batch-landing (o.landing; o.landingUnread: not listed), each then held.
       // o.preflight: the preflight's result ({ ok, why }), BATCH_PREFLIGHT set. o.settles: BATCH_SETTLE_TOPICS.
-      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, settle_topics: o.settles || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, jev_why: !o.noJev && o.jevDown ? `batch-jev: ${downWhy}` : '', landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
+      const v = { owner_paths: OWNER_RE, jev: !o.noJev, gate: 'make check', worktrees: '/wt', preflight: o.preflight ? 'check-it' : '', pr_title: o.prTitle || '', land_asks: o.landAsks || 12, migrations: 1, settle_topics: o.settles || '', problems: [], jev_ok: o.noJev ? null : !o.jevDown, jev_why: !o.noJev && o.jevDown ? `batch-jev: ${downWhy}` : '', landing: o.landingUnread ? null : o.landing || [], preflight_ok: o.preflight || null, milestone: +(/--milestone (\d+)/.exec(prompt) || [])[1] || null, ...o.settings }
       return o.settings === null ? null : J(v)
     }
     if (/^hold \d+$/.test(l)) return holdJson(+l.split(' ')[1], '', o.markedSays)
@@ -478,13 +479,26 @@ function fakes(o) {
       return say(run.failed.length ? 'fail' : 'pass', run.failed)
     }
     // batch-main: 'same' (nothing to merge), 'moved' (merged and pushed), 'conflict' (exit 3: the gater's main conflict
-    // step resolves it, moving the tip), 'blocked' (exit 3, and the gater can't), 'failed' (exit 1), 'badhead'.
+    // step resolves it, moving the tip), 'blocked' (exit 3, and the gater can't), 'failed' (exit 1), 'badhead', 'miscopied'
+    // (moved, its head relayed a character off), 'clash' (merged and pushed, and with --since it may hold a clashing
+    // migration; without, it says nothing of one). A --since the branch doesn't hold rules none out.
     if (l === 'merge main') {
       const x = lastMain = mainSeq.shift() || 'same'
-      if (x === 'moved') push('main')
-      if (x === 'conflict' || x === 'blocked') return J({ ok: false, conflict: true, why: 'conflicts with origin/main in: Cargo.lock', head: tip() }, 3)
-      if (x === 'failed') return J({ ok: false, conflict: false, why: 'origin/1-batch-x has diverged', head: '' }, 1)
-      return J({ ok: true, conflict: false, why: '', head: x === 'badhead' ? 'HEAD' : tip() })
+      const [, since] = /\nbatch-main --into 1-batch-x --since (\S+)$/.exec(prompt) || []
+      const may_clash = since ? x === 'clash' || !Array.from({ length: k + 1 }, (_x, j) => H(j)).includes(since) : null
+      if (['moved', 'clash', 'miscopied'].includes(x)) push('main')
+      if (x === 'conflict' || x === 'blocked') return J({ ok: false, conflict: true, why: 'conflicts with origin/main in: Cargo.lock', head: tip(), may_clash }, 3)
+      if (x === 'failed') return J({ ok: false, conflict: false, why: 'origin/1-batch-x has diverged', head: '', may_clash }, 1)
+      return J({ ok: true, conflict: false, why: '', head: x === 'badhead' ? 'HEAD' : x === 'miscopied' ? miscopied(tip()) : tip(), may_clash })
+    }
+    // The gater's look at a merge that may hold a clashing migration: the next of o.clashSeq, 'renumbered' (pushed),
+    // 'fits' (no clash, nothing pushed), 'blocked', 'badhead' or 'miscopied' (fits, its head a character off), else
+    // 'renumbered'.
+    if (l === 'main migrations') {
+      const x = clashSeq.shift() || 'renumbered'
+      if (x === 'blocked') return { ok: false, why: 'both add the column plan', head: '' }
+      if (x === 'renumbered') push('renumber')
+      return { ok: true, why: '', head: x === 'badhead' ? 'HEAD' : x === 'miscopied' ? miscopied(tip()) : tip() }
     }
     if (l === 'main conflict') {
       if (lastMain === 'blocked') return { ok: false, why: 'too tangled', head: '' }
@@ -1214,6 +1228,44 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   }
   ;({ r, calls } = await run({ asks: [], order: [1, 5], blocked: { 5: [1] }, stuck: 1, files: { 1: ['x'], 5: ['x'] } }))
   check('a blocker that shares a file still sticks what it blocks', r.stuck.some((s) => s.number === 5 && /blocker #1/.test(s.why)) && !calls.includes('build #5'))
+
+  // Migrations: a round takes BATCH_MIGRATIONS issues with one, built one after the other as if they shared a file.
+  {
+    const three = { settings: { migrations: 3 } }
+    const alone = { par: 4, asks: [], order: [1, 2, 3, 5], files: { 1: ['a'], 2: ['b'], 3: ['c'], 5: ['e'] } }
+    ;({ r, calls } = await run({ ...alone, migrations: [1, 2] }, { parallel: 4 }))
+    check('with one migration a round, the default, a second is dropped', JSON.stringify(r.dropped) === '[{"number":2,"kind":"migration","why":"second migration"}]' && JSON.stringify(r.merged) === '[1,3,5]')
+    ;({ r, calls } = await run({ ...alone, ...three, migrations: [1, 2, 3, 5], slow: { 1: 30, 2: 30 } }, { parallel: 4 }))
+    check('with three, three of four are chosen, and the fourth dropped, saying what the limit is', JSON.stringify(r.merged) === '[1,2,3]' && JSON.stringify(r.dropped) === '[{"number":5,"kind":"migration","why":"more migrations than BATCH_MIGRATIONS takes (3)"}]')
+    check('  each builds only after the one before has merged', calls.indexOf('build #2') > calls.indexOf('merge #1') && calls.indexOf('build #3') > calls.indexOf('merge #2'))
+    ;({ r, calls } = await run({ ...alone, ...three, migrations: [1, 2, 3], slow: { 1: 30, 2: 30 }, stuck: 2 }, { parallel: 4 }))
+    check('  or got stuck: that stops none after it', JSON.stringify(r.merged) === '[1,3,5]' && calls.indexOf('build #3') > calls.indexOf('build #2') && calls.indexOf('build #2') > calls.indexOf('merge #1'))
+    check("  and an issue with none isn't held up by them", calls.indexOf('build #5') < calls.indexOf('merge #1'))
+    // The middle one is stuck at once, by its own blocker, while the first still builds.
+    ;({ r, calls } = await run({ ...alone, ...three, order: [1, 2, 5, 3], migrations: [1, 5, 3], blocked: { 5: [2] }, slow: { 1: 60 }, stuck: 2 }, { parallel: 4 }))
+    check('  a middle one stuck early on its own blocker lets the last start no sooner', JSON.stringify(r.merged) === '[1,3]' && !calls.includes('build #5') && calls.indexOf('build #2') < calls.indexOf('merge #1') && calls.indexOf('build #3') > calls.indexOf('merge #1'))
+    ;({ r, calls } = await run({ ...alone, ...three, order: [1, 2], migrations: [1, 2], blocked: { 2: [1] }, stuck: 1 }, { parallel: 4 }))
+    check('  one that is its blocker too still sticks it', !calls.includes('build #2') && r.stuck.some((x) => x.number === 2 && /blocker #1/.test(x.why)) && !r.measured.built.find((x) => x.number === 2).after.length)
+    // The prompt and the log say what each waited for: its turn, a shared file, or both.
+    const turnOf = (n) => (/\nAdds a migration: [^\n]*/.exec(prompts[`build #${n}`]) || [''])[0]
+    ;({ r, calls, prompts, logs } = await run({ ...alone, ...three, migrations: [1, 2, 3], files: { ...alone.files, 3: ['c', 'a'], 5: ['b'] } }, { parallel: 4 }))
+    check("one that only waited its turn is told it adds a migration, and whose are there, not that it shares files", /#1 of this round among them, and give yours the next free number there, whatever the brief or an earlier try says \(Build, Migrations\)\.$/.test(turnOf(2)) && !/Shares files/.test(prompts['build #2']))
+    check('  one that shares a file as well is told both', /#1, #2 of this round among them/.test(turnOf(3)) && /\nShares files with #1, merged into/.test(prompts['build #3']))
+    check('  one that only shares a file, that alone', !turnOf(5) && /\nShares files with #2, merged into/.test(prompts['build #5']))
+    check('  the log says which is which', logs.includes('sharing files, built in turn: #3 after #1; #5 after #2') && logs.includes('migrations, built in turn: #2 after #1; #3 after #1 #2'))
+    check("  and the round's record can tell a wait for a migration from one for a file", JSON.stringify(r.measured.built.map((x) => [x.number, x.after, x.after_migration])) === '[[1,[],[]],[2,[1],[1]],[3,[1,2],[2]],[5,[2],[]]]')
+    ;({ prompts } = await run({ ...alone, ...three, migrations: [1, 2, 3], stuck: 1, order: [1, 2, 3], blocked: { 3: [2] } }, { parallel: 4 }))
+    check('  one that got stuck is no migration to read, and one that is a blocker too is', /: read those already on 1-batch-x first, and give/.test(turnOf(2)) && /first, #2 of this round among them,/.test(turnOf(3)))
+    ;({ prompts } = await run({ ...alone, migrations: [1] }, { parallel: 4 }))
+    check('with one a round too, its number comes from the branch', /: read those already on 1-batch-x first, and give yours the next free number there/.test(turnOf(1)))
+    check('  and the runbook says so to the builder and to triage', /\*\*Migrations:\*\*/.test(section('Build')) && /next free number/.test(section('Build')) && /"the next free number"/.test(section('Triage')))
+    // One that joins late, answered while the first builds: after all the round holds, and no more of them than its limit.
+    const late = { ...alone, order: [2, 1, 3], asks: [2], escalate: true, answerSeq: [[], [2]], slow: { 1: 20, 3: 60 } }
+    ;({ r, calls } = await run({ ...late, ...three, migrations: [1, 2, 3], order: [2, 1, 3, 5] }, { parallel: 4 }))
+    check('a migration that joins late builds after those already in the round', JSON.stringify(r.merged) === '[1,2,3,5]' && calls.lastIndexOf('triage #2') < calls.indexOf('merge #3') && calls.indexOf('build #2') > calls.indexOf('merge #3') && JSON.stringify(r.measured.built.find((x) => x.number === 2).after) === '[1,3]')
+    ;({ r, calls } = await run({ ...late, settings: { migrations: 2 }, migrations: [1, 2, 3] }, { parallel: 4 }))
+    check('  and stays out when they fill the limit', JSON.stringify(r.merged) === '[1,3]' && calls.filter((c) => c === 'triage #2').length === 2 && r.dropped.some((d) => d.number === 2 && d.kind === 'migration'))
+  }
 
   // Too large.
   ;({ r, calls, prompts } = await run({ parts: { 1: ['a', 'b'] } }))
@@ -2393,6 +2445,7 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
     { label: 'ledger', cmd: 'batch-ledger 2026-12-05-1 --base origin/main --into 1-batch-x', model: 'haiku', n: 1, died: 2 },
     { label: 'remove branch', cmd: 'batch-branch remove 1-batch-x origin/main', model: 'haiku', o: { order: [1], stuck: 1 }, n: 1, died: 2 },
     { label: 'merge main', cmd: 'batch-main --into 1-batch-x', model: 'haiku', n: 1, died: 2 },
+    { label: 'merge main', cmd: `batch-main --into 1-batch-x --since ${H(1)}`, model: 'haiku', o: { migrations: [1] }, n: 1, died: 2 },
     { label: 'ci', cmd: 'batch-ci 9 --wait', model: 'haiku', n: 1, died: 2 },
     { label: 'gate', cmd: `batch-gate --into 1-batch-x --at ${H(1)}`, model: 'haiku', n: 1, died: 2, dies: 8, diedAll: 8, no: 2, noOpt: { gateBadCrc: true }, noBy: 'a crc a character off' },
     { label: 'gate', cmd: /^batch-gate --into 1-batch-x --at [0-9a-f]{40}( --again)?$/, model: 'haiku', o: { gateSeq: [{ failed: ['a'] }], repairSeq: ['rerun'] }, n: 2, died: 3 },
@@ -2495,6 +2548,51 @@ Decisions: [{"id":"d1","kind":"question","question":"what's q","recommendation":
   check('a conflict with main is the gater\'s to resolve, by the Merge main section, then reviewed and gated', calls.indexOf('main conflict') === calls.indexOf('merge main') + 1 && mc.opts.agentType === 'batch:batch-gater' && /\nSection: Merge main\./.test(mc.prompt) && /Cargo\.lock/.test(mc.prompt) && calls.includes('slices r2') && count2(calls, 'gate') === 1 && r.outcome === 'merged' && r.reviewed_head === H(2))
   ;({ r, calls } = await run({ mainSeq: ['failed'] }))
   check('a merge of main that failed short of a conflict stops with its why, and no gater', r.outcome === 'escalated' && r.draft && r.reasons[0] === 'main could not be merged in: origin/1-batch-x has diverged' && !calls.includes('main conflict') && !calls.includes('gate'))
+  // A migration from main with the number of one of the round's is a second file, so git merges it without a conflict:
+  // batch-main says when main gained what could be one, and the gater looks, only in a round that merged a migration.
+  {
+    const mig = { asks: [], migrations: [1] }
+    const mains = (seen) => seen.filter((x) => x.label === 'merge main').map((x) => cmdLine(x.prompt))
+    let seen
+    ;({ r, calls, seen } = await run({ ...mig, mainSeq: ['clash'] }))
+    const look = seen.find((x) => x.label === 'main migrations') || { prompt: '', opts: {} }
+    check("a clean merge of main that may hold a clashing migration goes to the gater, by the Merge main section, told whose and since when", calls.indexOf('main migrations') === calls.indexOf('merge main') + 1 && count2(calls, 'main migrations') === 1 && look.opts.agentType === 'batch:batch-gater' && /\nSection: Merge main\./.test(look.prompt) && /Of this round, #1 has a migration/.test(look.prompt) && look.prompt.includes(`git diff ${H(1)}...origin/main`))
+    check('  what it renumbered is reviewed, then gated once, at the tip it pushed', r.outcome === 'merged' && calls.includes('slices r2') && calls.indexOf('gate') > calls.indexOf('slices r2') && count2(calls, 'gate') === 1 && r.reviewed_head === H(3))
+    check("  and the next merge of main asks only what main gained since that look", JSON.stringify(mains(seen)) === JSON.stringify([H(1), H(3)].map((x) => `batch-main --into 1-batch-x --since ${x}`)))
+    ;({ r, calls } = await run({ ...mig, mainSeq: ['clash'], clashSeq: ['fits'] }))
+    check('  with none that clashes the merge stands as it was', r.outcome === 'merged' && r.reviewed_head === H(2) && count2(calls, 'main migrations') === 1 && count2(calls, 'gate') === 1)
+    ;({ r, calls, seen } = await run({ ...mig, mainSeq: ['moved'] }))
+    check('  a merge that brought nothing that could be one costs no step', r.outcome === 'merged' && !calls.includes('main migrations') && r.reviewed_head === H(2) && mains(seen)[1].endsWith(H(2)))
+    for (const [who, o] of [['merge', { mainSeq: ['miscopied'] }], ["gater's look", { mainSeq: ['clash'], clashSeq: ['miscopied'] }]]) {
+      ;({ r, calls, seen } = await run({ ...mig, ...o }))
+      check(`  a head the ${who} relayed a character off is no --since: the next merge counts from the tip the review read`, r.outcome === 'merged' && count2(calls, 'main migrations') === (o.clashSeq ? 1 : 0) && JSON.stringify(mains(seen)) === JSON.stringify([H(1), H(2)].map((x) => `batch-main --into 1-batch-x --since ${x}`)))
+    }
+    ;({ r, calls, seen } = await run({ ...mig, landSeq: [4, 0] }))
+    check("  after a push no step of the run made, which may hold a merge of main, it counts from the tip before it", r.outcome === 'merged' && calls.includes('sync r2') && r.reviewed_head === H(2) && JSON.stringify(mains(seen)) === JSON.stringify([H(1), H(1)].map((x) => `batch-main --into 1-batch-x --since ${x}`)))
+    for (const [why, o] of [['no migration', { ...mig, migrations: [] }], ['none that merged', { ...mig, stuck: 1 }]]) {
+      ;({ r, calls, seen } = await run({ ...o, mainSeq: ['clash'] }))
+      check(`  nor does any in a round with ${why}, which isn't asked`, r.outcome === 'merged' && !calls.includes('main migrations') && mains(seen).every((x) => x === 'batch-main --into 1-batch-x'))
+    }
+    ;({ r, calls } = await run({ ...mig, mainSeq: ['clash'], clashSeq: ['blocked'] }))
+    check("a clash the gater can't clear is no clean merge: the round stops ungated, a draft, saying why", r.outcome === 'escalated' && r.draft && r.reasons[0] === "main is merged in, but its migrations and the round's aren't settled: both add the column plan" && !calls.includes('gate') && !calls.includes('land'))
+    for (const [why, o] of [['dies twice', { deaths: { 'main migrations': 2 } }], ['twice names no full sha', { clashSeq: ['badhead', 'badhead'] }]]) {
+      ;({ r, calls } = await run({ ...mig, mainSeq: ['clash'], ...o }))
+      check(`  nor is one whose gater ${why}`, r.outcome === 'escalated' && r.draft && r.reasons[0] === "main is merged in, but its migrations and the round's aren't settled: the step died" && count2(calls, 'main migrations') === 2 && !calls.includes('gate'))
+    }
+    ;({ r, calls } = await run({ ...mig, raw: { 'merge main': J({ ok: true, conflict: false, why: '', head: H(1), may_clash: null }) } }))
+    check("a batch-main that doesn't say, when asked, is a dead step", r.outcome === 'escalated' && count2(calls, 'merge main') === 2 && has(r, /main could not be merged in: the step died/) && !calls.includes('gate'))
+    ;({ r, calls } = await run({ ...mig, ciSeq: ['conflict'], mainSeq: ['same', 'clash'] }))
+    check('the merge CI asked for is looked at too, then reviewed and gated', r.outcome === 'merged' && calls.indexOf('main migrations') > calls.indexOf('ci') && count2(calls, 'gate') === 2 && r.reviewed_head === H(3))
+    ;({ r, calls } = await run({ ...mig, landSeq: [6, 0], mainSeq: ['same', 'clash'] }))
+    check('  and the one the land asked for', r.outcome === 'merged' && calls.indexOf('main migrations') > calls.indexOf('land') && count2(calls, 'gate') === 2 && r.reviewed_head === H(3))
+    ;({ r, calls } = await run({ ...mig, landSeq: [6], mainSeq: ['same', 'clash'], clashSeq: ['blocked'] }))
+    check('  which stops there when it stays', r.outcome === 'escalated' && r.reasons.some((x) => /^it did not land: .*; main is merged in, but its migrations/.test(x)))
+    ;({ r, calls, prompts } = await run({ ...mig, migrations: [1, 3], settings: { migrations: 2 }, mainSeq: ['conflict'] }))
+    check('a conflict and a clash are one step: the gater resolving it is told of the migrations', r.outcome === 'merged' && !calls.includes('main migrations') && /Of this round, #1, #3 have a migration/.test(prompts['main conflict']) && prompts['main conflict'].includes(`git diff ${H(1)}...origin/main`))
+    ;({ prompts } = await run({ mainSeq: ['conflict'] }))
+    check('  and with no migration in the round, of none', !/migration/.test(prompts['main conflict']))
+    check('the runbook says how: the round renumbers its own, never main\'s, in their order, whichever step finds the clash', /never `main`'s/.test(section('Merge main')) && /in the order they have now/.test(section('Merge main')) && /Merge main[^\n]*Migrations/.test(section('Repair')) && /`may_clash`/.test(section('Merging main in')))
+  }
   // CI's state is batch-ci's, from its own rules.
   ;({ r, calls } = await run({ ciSeq: ['pending', 'conflict', 'fail', 'pass'], mainSeq: ['same', 'same'] }))
   check('pending, conflict, fail and pass from batch-ci: waited on, main merged in, repaired, then landed', r.outcome === 'merged' && count2(calls, 'ci') === 4 && count2(calls, 'ci repair') === 1 && calls.indexOf('merge main', calls.indexOf('ci')) > 0 && count2(calls, 'land') === 1)

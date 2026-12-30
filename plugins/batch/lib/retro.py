@@ -190,7 +190,7 @@ def spent(recs):
             for m, t in s["tokens_by_model"].items():
                 add(models, m, **t)
         for i in rec["issues"]:
-            for k in ("wait_blocker_s", "wait_shared_files_s", "wait_slot_s", "wait_capacity_s"):
+            for k in ("wait_blocker_s", "wait_shared_files_s", "wait_migration_s", "wait_slot_s", "wait_capacity_s"):
                 waits[k] = waits.get(k, 0) + (i.get(k) or 0)
         for x in rec["left"]:
             left[x["kind"] or "unknown"] = left.get(x["kind"] or "unknown", 0) + 1

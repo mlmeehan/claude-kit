@@ -68,15 +68,32 @@ printf 'BATCH_GATE=make check\nBATCH_GENERATED=^openapi/.*\\.json$\n' >"$file"
 settings
 check "the JSON carries BATCH_GENERATED as generated" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .generated == \"^openapi/.*\\\\.json$\"' '$tmp/out' >/dev/null"
 check "  and, with none set, shared_ok empty" bash -c "jq -e '.shared_ok == \"\"' '$tmp/out' >/dev/null"
+# What a round's record (lib/rounds.py) holds of a setting: its value, or None.
+shapes() { (cd "$BATCH_ROOT" && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from rounds import shaping; print(shaping().get(sys.argv[2]))' "$plugin/lib" "$1"); }
 printf 'BATCH_GATE=make check\nBATCH_SHARED_OK=(^|/)[^/]+\\.md$\n' >"$file"
 settings
 check "the JSON carries BATCH_SHARED_OK as shared_ok, apart from generated" bash -c "[[ $rc == 0 ]] && jq -e '.problems == [] and .generated == \"\" and .shared_ok == \"(^|/)[^/]+\\\\.md$\"' '$tmp/out' >/dev/null"
 settings --check
 check "  and --check passes it" test "$rc" = 0
-check "  and a round's record holds it, so rounds with and without it aren't compared" test "$(cd "$BATCH_ROOT" && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from rounds import shaping; print(shaping().get("BATCH_SHARED_OK"))' "$plugin/lib")" = '(^|/)[^/]+\.md$'
+check "  and a round's record holds it, so rounds with and without it aren't compared" test "$(shapes BATCH_SHARED_OK)" = '(^|/)[^/]+\.md$'
 printf 'BATCH_GATE=make check\nBATCH_SHARED_OK=^(docs\n' >"$file"
 settings --check
 check "--check refuses a BATCH_SHARED_OK grep -E can't read, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q 'BATCH_SHARED_OK (^(docs)' '$tmp/out'"
+# How many issues with a migration a round takes: 1 unless set, and a bad value is 1 too, never no limit.
+said() { jq -e "$1" "$tmp/out" >/dev/null; }
+printf 'BATCH_GATE=make check\n' >"$file"
+settings
+check "BATCH_MIGRATIONS unset: the JSON's migrations is 1" said '.migrations == 1 and .problems == []'
+check "  and a round's record says nothing of it, as before there was the setting" test "$(shapes BATCH_MIGRATIONS)" = None
+printf 'BATCH_GATE=make check\nBATCH_MIGRATIONS=12\n' >"$file"
+settings
+check "the JSON carries BATCH_MIGRATIONS as migrations, a number" said '.migrations == 12 and .problems == []'
+check "  and a round's record holds it, so rounds with another limit aren't compared" test "$(shapes BATCH_MIGRATIONS)" = 12
+for bad in 0 -1 1.5 03 three '2 3' 1e3; do
+    printf 'BATCH_GATE=make check\nBATCH_MIGRATIONS=%s\n' "$bad" >"$file"
+    settings
+    check "a BATCH_MIGRATIONS of '$bad' is 1 in the JSON, with the problem" said '.migrations == 1 and (.problems | length == 1)'
+done
 printf 'BATCH_GATE=make check\n' >"$file"
 settings
 check "with no topic to settle, the JSON's settle_topics is empty" bash -c "jq -e '.settle_topics == \"\"' '$tmp/out' >/dev/null"
@@ -95,7 +112,8 @@ for bad in 'BATCH_LAND=GH' 'BATCH_LAND=auto' 'BATCH_LAND_WAIT_S=0' 'BATCH_LAND_W
     'BATCH_BRANCH_FORMAT=../{lead}-{batch}' 'BATCH_BRANCH_FORMAT=batch-{batch}-{lead}' 'BATCH_BRANCH_FORMAT={lead}-{batch}-{x}' \
     'BATCH_ISSUE_BRANCH={n}' 'BATCH_ISSUE_BRANCH=x-{m}/' 'BATCH_PR_TITLE=Batch {id}' "BATCH_PR_TITLE=it's {batch}" \
     'BATCH_PR_TITLE=cost $5' 'BATCH_PR_TITLE=a`b`' 'BATCH_PR_TITLE=Batch {batch} & fixes' 'BATCH_PR_TITLE=a;b' 'BATCH_PR_TITLE=a|b' 'BATCH_PR_TITLE=a<b>' 'BATCH_PR_TITLE=say "hi"' 'BATCH_LAND=command' 'BATCH_LAND_EXITS=7=merge' 'BATCH_LAND_EXITS=256=fix' 'BATCH_LAND_ASKS=0' 'BATCH_LAND_ASKS=100' 'BATCH_PASSED_READY=yes' 'BATCH_GENERATED=^(openapi' \
-    'BATCH_SETTLE_TOPICS=policy' 'BATCH_SETTLE_TOPICS=adr_change' 'BATCH_SETTLE_TOPICS=product_direction,policy' 'BATCH_SETTLE_TOPICS=product_direction ' 'BATCH_SETTLE_TOPICS=1'; do
+    'BATCH_SETTLE_TOPICS=policy' 'BATCH_SETTLE_TOPICS=adr_change' 'BATCH_SETTLE_TOPICS=product_direction,policy' 'BATCH_SETTLE_TOPICS=product_direction ' 'BATCH_SETTLE_TOPICS=1' \
+    'BATCH_MIGRATIONS=0' 'BATCH_MIGRATIONS=-1' 'BATCH_MIGRATIONS=1.5' 'BATCH_MIGRATIONS=03' 'BATCH_MIGRATIONS=three'; do
     printf 'BATCH_GATE=make check\n%s\n' "$bad" >"$file"
     settings --check
     check "--check refuses $bad, naming it" bash -c "[[ $rc == 1 && \$(wc -l <'$tmp/out') -eq 1 ]] && grep -q '${bad%%=*}' '$tmp/out'"
@@ -105,7 +123,7 @@ settings --check
 check "--check refuses BATCH_PASSED_READY=1 with BATCH_LAND=ready" bash -c "[[ $rc == 1 ]] && grep -q 'auto-merge would merge' '$tmp/out'"
 for good in 'BATCH_LAND=ready' 'BATCH_LAND_WAIT_S=520' 'BATCH_LAND_WAIT_S=21' 'BATCH_LAND_WAIT_S=539\nBATCH_LAND_SETTLE_S=1' 'BATCH_LAND_WAIT_S=' 'BATCH_LAND_CALL_S=60' \
     'BATCH_BRANCH_FORMAT=issue-{lead}/batch-{batch}\nBATCH_ISSUE_BRANCH=issue-{n}/' 'BATCH_BRANCH_FORMAT=' 'BATCH_BRANCH_FORMAT=b{batch}.{lead}' 'BATCH_PR_TITLE=Batch {batch}: GH {issues}' 'BATCH_LAND=command\nBATCH_LAND_CMD=ci/merge.sh' 'BATCH_LAND_EXITS=6=merge-main 8=fix 15=retry' 'BATCH_LAND_ASKS=30' 'BATCH_PASSED_READY=1' 'BATCH_GENERATED=^openapi/.*\\.json$|(^|/)schema\\.d\\.ts$' \
-    'BATCH_SETTLE_TOPICS=product_direction' 'BATCH_SETTLE_TOPICS='; do
+    'BATCH_SETTLE_TOPICS=product_direction' 'BATCH_SETTLE_TOPICS=' 'BATCH_MIGRATIONS=1' 'BATCH_MIGRATIONS=22' 'BATCH_MIGRATIONS='; do
     printf 'BATCH_GATE=make check\n%b\n' "$good" >"$file"
     settings --check
     check "--check passes $good" test "$rc" = 0

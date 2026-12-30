@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 """Merges origin/main into a batch's integration branch, the mechanical part of the runbook's Merge main.
 
-  batch-main --into BRANCH
+  batch-main --into BRANCH [--since SHA]
 
 In the worktree that has BRANCH checked out: a merge left in progress is aborted first; then `git fetch origin`; when
-origin/BRANCH exists the worktree is brought to its tip (fast-forward only: refusing means the two diverged); then
-`git merge --no-edit origin/main`, and a push. Nothing to merge is fine: it still pushes.
+origin/BRANCH exists the worktree is brought to its tip (fast-forward only: refusing means the two diverged); then a merge
+of origin/main as that fetch left it, whatever another session fetches meanwhile, and a push. Nothing to merge is fine: it
+still pushes.
 
 A conflict is aborted, and left for the gater's Merge main step to resolve: the files are named in `why`.
 
-Prints, as its last line, {"ok": bool, "conflict": bool, "why": "...", "head": "<HEAD sha>"}; head is "" when unknown.
+--since, a commit of the branch's by its full sha: `may_clash` then says whether main gained, since that commit, what
+could be a migration that clashes with one of the branch's: a file it added, or one it changed that the branch changed
+too. A new migration is a new file, or an entry in a list both had to edit, and two files with one number merge without
+a conflict; which files are migrations, and whether two clash, is the gater's to read. It counts from SHA, not from this
+call's merge, so asked again after a call that merged and died it says the same. A SHA that isn't a commit the branch
+holds (one miscopied on its way here) rules nothing out, so `may_clash` is true, and the merge goes on.
+
+Prints, as its last line, {"ok": bool, "conflict": bool, "why": "...", "head": "<HEAD sha>", "may_clash": bool or null};
+head is "" when unknown, may_clash null without --since or when it stopped before reading that.
 Exits 0 merged (or nothing to merge) and pushed; 3 a conflict, aborted; 1 any other failure (no worktree for BRANCH,
 the fetch, diverged from origin/BRANCH, a merge refused without a conflict, the push); 2 usage or no settings.
 """
@@ -23,6 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 REF = re.compile(r"[\w./-]+")
+SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class Failed(Exception):
@@ -54,22 +64,38 @@ def worktree(root, branch):
     return None
 
 
-def out(code, ok_, conflict, why, head):
+def may_clash(since, main, at):
+    """Whether main, a sha, gained, since the branch's commit since, a file, or a change to one the branch changed too.
+    Each side is read from its own commits, which the merge doesn't change, so it says the same before the merge or after
+    it: a diff of the branch against main would lose, once merged, a file both changed alike."""
+    if not SHA.fullmatch(since) or not ok("merge-base", "--is-ancestor", since, "HEAD", at=at):
+        return True
+
+    def files(*args):
+        return set(git(*args, "--name-only", "--no-renames", "--", at=at).splitlines())
+
+    gained = ("diff", f"{since}...{main}")
+    # -c: of a merge commit, only what differs from both its parents, so nothing that main alone brought.
+    return bool(files(*gained, "--diff-filter=A") or files(*gained) & files("log", "-c", "--format=", f"{main}..HEAD"))
+
+
+def out(code, ok_, conflict, why, head, clash=None):
     if why:
         sys.stderr.write(f"main: {why}\n")
-    print(json.dumps({"ok": ok_, "conflict": conflict, "why": why, "head": head}))
+    print(json.dumps({"ok": ok_, "conflict": conflict, "why": why, "head": head, "may_clash": clash}))
     sys.exit(code)
 
 
 def main():
     ap = argparse.ArgumentParser(prog="batch-main")
     ap.add_argument("--into", required=True)
+    ap.add_argument("--since")
     a = ap.parse_args()
     if not REF.fullmatch(a.into) or a.into.startswith("-"):
         ap.error(f"{a.into} isn't a branch name")
     from common import ROOT
 
-    branch, head = a.into, ""
+    branch, head, clash = a.into, "", None
     try:
         at = worktree(ROOT, branch)
         if not at:
@@ -78,22 +104,26 @@ def main():
         if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
             git("merge", "--abort", at=at)
         git("fetch", "-q", "origin", at=at)
+        # By its sha from here on: the worktrees share origin/main, and another session's fetch moves it.
+        main_sha = git("rev-parse", "--verify", "refs/remotes/origin/main", at=at).strip()
         if ok("rev-parse", "-q", "--verify", f"refs/remotes/origin/{branch}", at=at):
             if not ok("merge", "--ff-only", "-q", f"origin/{branch}", at=at):
                 raise Failed(f"{branch} can't be brought to origin/{branch}'s tip: they diverged, or changes are in the way")
             head = git("rev-parse", "HEAD", at=at).strip()
-        merge = run("merge", "--no-edit", "origin/main", at=at)
+        if a.since is not None:
+            clash = may_clash(a.since, main_sha, at)
+        merge = run("merge", "--no-edit", "-m", f"Merge remote-tracking branch 'origin/main' into {branch}", main_sha, at=at)
         if merge.returncode != 0:
             if ok("rev-parse", "-q", "--verify", "MERGE_HEAD", at=at):
                 files = git("diff", "--name-only", "--diff-filter=U", at=at).split("\n")
                 git("merge", "--abort", at=at)
-                out(3, False, True, f"conflicts with origin/main in: {', '.join(f for f in files if f)}", head)
+                out(3, False, True, f"conflicts with origin/main in: {', '.join(f for f in files if f)}", head, clash)
             raise Failed(f"git merge origin/main: {(merge.stderr.strip() or merge.stdout.strip())[:300]}")
         head = git("rev-parse", "HEAD", at=at).strip()
         git("push", "-q", "-u", "origin", branch, at=at)
     except Failed as e:
-        out(1, False, False, str(e), head)
-    out(0, True, False, "", head)
+        out(1, False, False, str(e), head, clash)
+    out(0, True, False, "", head, clash)
 
 
 if __name__ == "__main__":

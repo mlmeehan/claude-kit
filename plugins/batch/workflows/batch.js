@@ -119,7 +119,7 @@ const CMD = S({ exit: INT, out: STR })
 // not listed).
 // milestone: the run's, once GitHub said it is open (null: it isn't, and why is a problem; or the run has none).
 // startWord holds the parts to what the settings say, and the milestone to the one the run was given.
-const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, settle_topics: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, jev_why: STR, landing: {}, preflight_ok: {}, milestone: {} })
+const SETTINGS = S({ jev: BOOL, gate: STR, worktrees: STR, preflight: STR, pr_title: STR, land_asks: INT, migrations: INT, settle_topics: STR, problems: ARR(STR), jev_ok: { enum: [true, false, null] }, jev_why: STR, landing: {}, preflight_ok: {}, milestone: {} })
 const startWord = (v) => (v.jev ? v.jev_ok !== null : v.jev_ok === null) && (v.jev_ok === false) === (v.jev_why !== '') &&
   (v.preflight ? !!v.preflight_ok && typeof v.preflight_ok.ok === 'boolean' && typeof v.preflight_ok.why === 'string' : v.preflight_ok === null) &&
   (v.milestone === null ? !A.milestone || v.problems.length > 0 : v.milestone === A.milestone) &&
@@ -174,8 +174,8 @@ const FIX = S({ fixed: ARR(STR), not_fixed: ARR(S({ id: STR, why: STR })), undec
 // failed its failures' names (["exit N"] when the gate named none), log the run's log, and crc the --sum of
 // {state, head, failed} as printed, which the Gate step checks against what was relayed.
 const GATE = S({ state: { type: 'string', enum: ['pass', 'fail', 'pending', 'refused'] }, head: STR, failed: ARR(STR), why: STR, log: STR, crc: STR })
-const MAINED = S({ ok: BOOL, conflict: BOOL, why: STR, head: STR }) // batch-main's JSON
-const MAIN = S({ ok: BOOL, why: STR, head: STR }) // the gater's, on a conflict batch-main left
+const MAINED = S({ ok: BOOL, conflict: BOOL, why: STR, head: STR, may_clash: { enum: [true, false, null] } }) // batch-main's JSON
+const MAIN = S({ ok: BOOL, why: STR, head: STR }) // the gater's, on a conflict batch-main left, or a migration main brought
 const REPAIR = S({ action: { type: 'string', enum: ['fixed', 'rerun', 'blocked'] }, why: STR })
 // A gate failure's repair also names each failure it found in the log: the names the script counts when the gate's own
 // are only ["exit N"]. Its own schema, names required, so a CI, PR or land repair is asked nothing new.
@@ -522,7 +522,8 @@ const ignoredBranches = []
 const FINDINGS_SENT = 5
 const sent = (xs) => xs.slice(0, FINDINGS_SENT).map(({ file, line, finding }) => ({ file: String(file).slice(0, 160), line, finding: String(finding).slice(0, 160) }))
 // measured: what only this script knows and the round's record needs (lib/rounds.py reads it from the run's result):
-// the arguments that shape a round, what each issue built after, how often each failure came back, and why the PR is
+// the arguments that shape a round, what each issue built after (after_migration: those of them it shares no file with,
+// and only waited its turn for a migration), how often each failure came back, and why the PR is
 // the owner's to merge, by kind (held: owner-paths, stacked, question, problem or land-off). jev: whether Jev answered at
 // all, so whether a Decider could settle anything; false: none could. rulings, only with BATCH_SETTLE_TOPICS on and jev:
 // what the script ruled on each decision the Decider settled (ruled), { number, id, by }: settled by the setting, which it
@@ -535,7 +536,7 @@ const rulings = [], withoutJev = []
 // jevDown: what a Jev that didn't answer cost the round, for its record, the panel and next; null when it always did, or
 // is off. why: its last error; back: whether it answered since; decisions: how many went to the owner for it.
 const jevDown = () => (JEV.why ? { why: JEV.why, back: JEV.is === 'up', decisions: withoutJev.filter((x) => x.down).length } : null)
-const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, jev: JEV.seen, ...(SETTLING && JEV.seen ? { rulings } : {}), ...(JEV.seen && withoutJev.length ? { without_jev: withoutJev.map(({ number, id }) => ({ number, id })) } : {}), built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after })) } }
+const measuredNow = () => { const { chosen: built, ...rest } = measured; return { ...rest, jev: JEV.seen, ...(SETTLING && JEV.seen ? { rulings } : {}), ...(JEV.seen && withoutJev.length ? { without_jev: withoutJev.map(({ number, id }) => ({ number, id })) } : {}), built: built.map((c) => ({ number: c.number, blocked_by: c.blocked_by, after: c.after, after_migration: c.after.filter((k) => !c.shares.includes(k)) })) } }
 const finish = async ({ report = null, ...result }) => {
   const stuckNow = [...failing, ...unasked.map((u) => ({ number: u.issue, why: 'its questions did not reach the panel' })), ...(result.stuck || [])].map((x) => ({ number: x.number, why: short(x.why), ...(x.branch ? { branch: x.branch } : {}) }))
   const silent = jevDown(), down = silent ? { jev_down: silent } : {}
@@ -759,13 +760,17 @@ Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its cla
   return s
 }
 
-// Choose, in build order: no question open, its in-batch blockers chosen, at most one migration. The rest wait. An issue
+// Choose, in build order: no question open, its in-batch blockers chosen, room among the migrations. The rest wait. An issue
 // sharing a file with one chosen before it builds after it (after), from the integration tip that holds its change:
 // built side by side, edits to a hub file often conflict at the merge, and a later round costs its own triage, review,
 // gate and CI. Lockfiles aren't shared files: a merge regenerates them. Nor is a path the project calls generated
 // (BATCH_GENERATED, matched ignoring case): it is regenerated from both sides' sources, never merged by hand. Nor is one
 // it lets builds share (BATCH_SHARED_OK, matched alike), and that is all this one does: a conflict there is resolved by
 // hand like any other, and the review is told which of these files two issues had (sharedBy).
+// A round takes MIGRATIONS issues with a migration at most (BATCH_MIGRATIONS), each built after all those chosen before
+// it, as if they shared a file: side by side, two would take the same next number, or each assume the schema it started
+// from. After all of them, not the last alone: one whose blocker didn't merge is stuck at once (buildOne), while those
+// before it may still build.
 // admitMore adds to a pick and never takes back what it holds, so an issue answered while the round builds (lateJoin)
 // joins without moving one already building. Each issue left out carries its reason's kind, which the round's record
 // counts by, beside the words.
@@ -775,7 +780,8 @@ const patternOf = (name, text) => {
 }
 const GENERATED = patternOf('BATCH_GENERATED', conf.generated), SHARED_OK = patternOf('BATCH_SHARED_OK', conf.shared_ok)
 const unshared = (f) => [LOCKFILE, GENERATED, SHARED_OK].some((p) => p !== null && p.test(f))
-const freshPick = () => ({ chosen: [], fileOwners: {}, migrations: 0 })
+const MIGRATIONS = conf.migrations > 0 ? conf.migrations : 1
+const freshPick = () => ({ chosen: [], fileOwners: {} })
 const numbersIn = (p) => new Set(p.chosen.map((x) => x.number))
 const blank = (c) => ({ c, t: null, d: null, open: [], split: false }) // an issue with no triage
 const missingFor = (n, held) => blockersOf[n].filter((b) => !held.has(b))
@@ -793,12 +799,15 @@ const admitMore = (p) => {
     const waitsOn = blockersOf[n], missing = missingFor(n, inRound)
     if (missing.length) { dropped.push(waitsFor(n, missing)); continue }
     if (p.chosen.length >= MAX) { dropped.push(noRoom(n)); continue }
-    if (t.migration && p.migrations >= 1) { dropped.push({ number: n, kind: 'migration', why: 'second migration' }); continue }
+    const migrations = t.migration ? p.chosen.filter((x) => x.migration).map((x) => x.number) : []
+    if (migrations.length >= MIGRATIONS) { dropped.push({ number: n, kind: 'migration', why: MIGRATIONS === 1 ? 'second migration' : `more migrations than BATCH_MIGRATIONS takes (${MIGRATIONS})` }); continue }
     const shared = t.files.filter((f) => !unshared(f))
-    const after = [...new Set(shared.flatMap((f) => p.fileOwners[f] || []))].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
+    // after: what it builds after, beside its blockers: shares, those it shares a file with, and migrations, the round's
+    // earlier ones when it adds one (a blocker's among them there: its own to read too).
+    const inOrder = (xs) => [...new Set(xs)].filter((k) => !waitsOn.includes(k)).sort((a, b) => a - b)
+    const shares = inOrder(shared.flatMap((f) => p.fileOwners[f] || [])), after = inOrder([...shares, ...migrations])
     shared.forEach((f) => { (p.fileOwners[f] = p.fileOwners[f] || []).push(n) })
-    if (t.migration) p.migrations++
-    const entry = { ...t, number: n, title: c.title, blocked_by: waitsOn, after, settled: d ? d.settled : [], jev_decide: d ? d.jev : null }
+    const entry = { ...t, number: n, title: c.title, blocked_by: waitsOn, after, shares, migrations, settled: d ? d.settled : [], jev_decide: d ? d.jev : null }
     p.chosen.push(entry); added.push(entry); inRound.add(n)
   }
   // Those left untriaged, by what the round holds now. One with nothing missing and room for it is triaged next
@@ -907,8 +916,10 @@ const lateJoin = async (ph, last = false) => {
 // Answers given while the rest was triaged count before anything builds.
 await lateJoin('Triage')
 log(`chosen ${chosen.map((c) => '#' + c.number).join(' ') || 'none'}; ${dropped.length} left for a later round`)
-const ordered = chosen.filter((c) => c.after.length)
-if (ordered.length) log(`sharing files, built in turn: ${ordered.map((c) => `#${c.number} after ${c.after.map((k) => '#' + k).join(' ')}`).join('; ')}`)
+for (const [what, field] of [['sharing files', 'shares'], ['migrations', 'migrations']]) {
+  const ordered = chosen.map((c) => ({ n: c.number, after: c.after.filter((k) => c[field].includes(k)) })).filter((x) => x.after.length)
+  if (ordered.length) log(`${what}, built in turn: ${ordered.map((x) => `#${x.n} after ${x.after.map((k) => '#' + k).join(' ')}`).join('; ')}`)
+}
 if (!chosen.length) return finish({ ...common, outcome: 'nothing' })
 
 // --- Build -------------------------------------------------------------------
@@ -934,9 +945,11 @@ const buildOne = async (t) => {
     const blockerResults = await Promise.all(t.blocked_by.map((b) => mergedOf[b]))
     const failedBlocker = t.blocked_by.find((_b, i) => !blockerResults[i])
     if (failedBlocker) return { number: n, status: 'stuck', why: `blocker #${failedBlocker} didn't merge` }
-    // What shares a file with it goes first, merged or not: it builds on what merged, and one that failed holds nothing.
+    // What shares a file with it, or has a migration before its own, goes first, merged or not: it builds on what merged,
+    // and one that failed holds nothing.
     const afterResults = await Promise.all(t.after.map((k) => mergedOf[k]))
-    const before = t.after.filter((_k, i) => afterResults[i])
+    const there = [...t.blocked_by, ...t.after.filter((_k, i) => afterResults[i])]
+    const before = t.shares.filter((k) => there.includes(k)), migrated = t.migrations.filter((k) => there.includes(k))
     await acquire()
     let b = null
     try {
@@ -957,7 +970,7 @@ const buildOne = async (t) => {
         b = await step(`${ctx()}
 Section: Build. Build issue #${n} (${t.title}) in its own worktree, ${conf.worktrees}/batch-${A.batch}-leaf-${n}, on local branch batch-${A.batch}/leaf-${n} from ${setup.branch}'s tip. Test-first; run only new or directly affected tests; review your own diff in this same context against the issue and the project's conventions, fix what you find, and commit. Do not merge.
 Brief:\n${t.brief}
-Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files with ${before.map((k) => '#' + k).join(', ')}, merged into ${setup.branch} before this build: build on their changes there (Build, Shared files).` : ''}${earlierOf(n).length ? `\nAn earlier try at it is on ${earlierOf(n).join(', ')}, local and unreviewed: continue from it where it is sound (Build, An earlier try), and say in your summary what you took.` : ''}`,
+Settled decisions: ${JSON.stringify(t.settled)}${before.length ? `\nShares files with ${before.map((k) => '#' + k).join(', ')}, merged into ${setup.branch} before this build: build on their changes there (Build, Shared files).` : ''}${t.migration ? `\nAdds a migration: read those already on ${setup.branch} first${migrated.length ? `, ${migrated.map((k) => '#' + k).join(', ')} of this round among them` : ''}, and give yours the next free number there, whatever the brief or an earlier try says (Build, Migrations).` : ''}${earlierOf(n).length ? `\nAn earlier try at it is on ${earlierOf(n).join(', ')}, local and unreviewed: continue from it where it is sound (Build, An earlier try), and say in your summary what you took.` : ''}`,
           { agentType: 'batch-builder', label: `build #${n}`, phase: 'Build', schema: BUILD })
       } finally { running-- }
     } finally { release(); tellReader() }
@@ -1115,6 +1128,11 @@ const answered = [] // findings the owner has answered since: the next fix gets 
 // takeAnswered: those, and with each the ones set aside as it again, which its answer decides too.
 const takeAnswered = () => answered.splice(0).flatMap(({ again = [], ...f }) => [f, ...again.map((x) => ({ ...x, answer: f.answer, fresh: true }))])
 let reviewedHead = null // the tip the last review read
+// fitsMain: the last tip known to hold no migration that clashes with one of main's (mergeMain): the first one, built
+// from main, then the first one reviewed after each merge of main. A reviewed one, whose sha batch-slices' crc covers: a
+// head that a merge or a gater relays may be a character off. Not simply reviewedHead: a push since then that no step of
+// this run made (moved) may have merged main in, and nothing has looked at that.
+let fitsMain = ''
 let round = 0
 let stillOpen = [] // the findings open when the review gave up
 let redo = false // a lens found more than it may report: the next round reads the whole branch again
@@ -1273,6 +1291,7 @@ const reviewClean = async () => {
     }
     claimed = []
     reviewedHead = r.head
+    fitsMain = fitsMain || r.head
     open = [...open, ...takeAnswered(), ...r.confirmed]
     if (!open.length) {
       if (!redo) return { ok: true, why: '' }
@@ -1339,14 +1358,24 @@ Section: Repair. On ${setup.branch} (worktree ${setup.worktree}): ${what}`,
 // mergeMain: origin/main merged into the branch. Returns { ok, head }, the branch's tip, or { ok: false, why } when it
 // couldn't be. batch-main merges and pushes; a conflict it aborts (exit 3), and a gater resolves it. An ok with a head
 // that isn't a full sha is a dead step.
+// Two migrations with one number are two files, which git merges with no conflict. So in a round that merged an issue
+// with a migration (migrating), batch-main also says whether main gained what could be one that clashes (may_clash),
+// since fitsMain; a gater then looks, and renumbers the round's own. The head returned is the tip after that, and a look
+// that failed or died is no clean merge.
+const migrating = merged.filter((n) => issuesById[n] && issuesById[n].migration)
 const mergeMain = async () => {
-  const m = await twice(async () => headless(await command('merge main', 'Gate', `batch-main --into ${setup.branch}`,
-    { json: MAINED, exits: [0, 1, 3], retry: false })))
-  const r = m && m.conflict ? await twice(async () => headless(await step(`${ctx()}
-Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it. Before staging, inspect git log --merge --oneline for the affected issues on both sides. Check each side's invariants and run both sides' directly affected tests.`,
-    { agentType: 'batch-gater', label: 'main conflict', phase: 'Gate', schema: MAIN }))) : m
-  if (r && r.ok) return { ok: true, why: '', head: r.head }
-  return { ok: false, why: `main could not be merged in: ${r ? r.why : m ? 'the step died' : died('merge main', 'the step')}` }
+  const asks = migrating.length > 0
+  const gater = (label, what) => twice(async () => headless(await step(`${ctx()}
+Section: Merge main. ${what}`, { agentType: 'batch-gater', label, phase: 'Gate', schema: MAIN })))
+  const renumber = asks ? `Of this round, ${migrating.map((n) => '#' + n).join(', ')} ${migrating.length === 1 ? 'has' : 'have'} a migration. What main gained since they were last known to fit it: git diff ${fitsMain}...origin/main. Where a migration there clashes with the round's, renumber the round's own, never main's, and keep their order (Merge main, Migrations).` : ''
+  const m = await twice(async () => headless(await command('merge main', 'Gate', `batch-main --into ${setup.branch}${asks ? ` --since ${fitsMain}` : ''}`,
+    { json: MAINED, exits: [0, 1, 3], retry: false, check: (v) => !asks || !v.ok || v.may_clash !== null })))
+  const r = m && m.conflict ? await gater('main conflict', `${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it. Before staging, inspect git log --merge --oneline for the affected issues on both sides. Check each side's invariants and run both sides' directly affected tests.${asks ? `\n${renumber}` : ''}`) : m
+  if (!r || !r.ok) return { ok: false, why: `main could not be merged in: ${r ? r.why : m ? 'the step died' : died('merge main', 'the step')}` }
+  const fit = r === m && m.may_clash ? await gater('main migrations', `batch-main merged origin/main into ${setup.branch} (worktree ${setup.worktree}) with no conflict and pushed it, but it may have brought a migration that clashes. ${renumber} When none clashes, change nothing.`) : r
+  if (!fit || !fit.ok) return { ok: false, why: `main is merged in, but its migrations and the round's aren't settled: ${fit ? fit.why : 'the step died'}` }
+  fitsMain = same(fit.head, reviewedHead) ? reviewedHead : '' // moved: the next review's, which reads what this left
+  return { ok: true, why: '', head: fit.head }
 }
 
 let gate = null, ship = null, ci = null, land = null, landed = false, cleanup = ''
