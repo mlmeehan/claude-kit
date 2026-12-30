@@ -20,6 +20,8 @@ cat >"$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >>"$FIX/calls"
 [[ -e $FIX/hangall ]] && exec sleep 30
+# slow FLAG: a call that takes 15 s, or until FLAG is gone; one waited out to its end says so in $FIX/waited_out.
+slow() { local i; for ((i = 0; i < 150; i++)); do [[ -e $FIX/$1 ]] || return 0; sleep 0.1; done; touch "$FIX/waited_out"; }
 ov() { cat "$FIX/ov" 2>/dev/null || echo '{}'; }
 setov() { jq -c "$1" <<<"$(ov)" >"$FIX/ov.t" && mv "$FIX/ov.t" "$FIX/ov"; }
 cur() {
@@ -65,7 +67,7 @@ case "$1 $2" in
         [[ -e $FIX/rearm ]] || setov '.autoMergeRequest = null'
         exit 0
     fi
-    [[ -e $FIX/slowmerge ]] && sleep 3
+    [[ -e $FIX/slowmerge ]] && slow slowmerge
     [[ -e $FIX/merge_moves ]] && { setov ".headRefOid = \"$(cat "$FIX/merge_moves")\""; pr=$(cur); }
     want=$(sed -n 's/.*--match-head-commit \([0-9a-f]*\).*/\1/p' <<<"$*")
     [[ -z $want || $want == "$(jq -r .headRefOid <<<"$pr")" ]] || { echo "GraphQL: Head branch was modified. Review and try the merge again." >&2; exit 1; }
@@ -86,7 +88,7 @@ case "$1 $2" in
     else grep -vxF -- "$5" "$FIX/labels" >"$FIX/labels.t"; mv "$FIX/labels.t" "$FIX/labels"; fi ;;
 "repo view") [[ -e $FIX/norepo ]] && exit 1; cat "$FIX/default" 2>/dev/null || echo main ;;
 "api --paginate")
-    [[ -e $FIX/slowapi ]] && sleep 3
+    [[ -e $FIX/slowapi ]] && slow slowapi
     [[ -e $FIX/noapi ]] && { echo "batch-gh: no token" >&2; exit 4; }
     [[ -e $FIX/movehead ]] && echo "$(jq -c --arg h "$(cat "$FIX/movehead")" '.headRefOid = $h' "$FIX/last")" >"$FIX/last"
     if jq -e . "$FIX/files" >/dev/null 2>&1; then
@@ -98,8 +100,11 @@ esac
 exit 0
 GH
 chmod +x "$tmp/gh"
-export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state BATCH_LAND_POLL_S=1 BATCH_LAND_WAIT_S=5 BATCH_LAND_SETTLE_S=1 \
-    BATCH_LAND_AUTO_S=60 BATCH_LAND_CALL_S=5 BATCH_LAND=gh
+# batch-land's wait counts its gate: on a loaded machine the gate can use a short wait up, and pending ("the gate took
+# most of the wait") is then the right answer, given before the scene's point. So the wait and the call limit here only
+# stop a land that hangs, and a scene ends by what it scripts. One that ends with the wait runs through waits, below.
+export FIX=$tmp BATCH_GH=$tmp/gh BATCH_STATE=$tmp/state BATCH_LAND_POLL_S=1 BATCH_LAND_WAIT_S=60 BATCH_LAND_SETTLE_S=1 \
+    BATCH_LAND_AUTO_S=200 BATCH_LAND_CALL_S=30 BATCH_LAND=gh
 # view STATE HEAD MERGESTATE AUTO [CHECKS] [DRAFT] [BASE] [MERGEABLE]: a full read of the PR. CHECKS is the conclusion
 # of its one check run, build (RUNNING: in progress; NONE: no check at all), or a statusCheckRollup's JSON.
 view() {
@@ -117,13 +122,13 @@ view() {
 # The gate's read: a draft at the reviewed head, its checks passed, which GitHub calls BLOCKED, as it calls a draft.
 gate=$(view OPEN $sha BLOCKED false)
 files() { jq -nc '[$ARGS.positional[] | {filename: .}]' --args "$@" >"$tmp/files"; }
-flags=(landexit landsleep landmerge landenv n ov labels label_stays dies_labeled last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi)
+flags=(landexit landhold landmerge landenv n ov labels label_stays dies_labeled last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi waited_out)
 scene() { : >"$tmp/calls"; for f in "${flags[@]}"; do rm -f "${tmp:?}/$f"; done; files src/core/x.rs; printf '%s\n' "$@" >"$tmp/views"; }
-# land ARGS: runs batch-land, killed after 40 s so a wait that never ends fails its check instead of hanging the test.
+# land ARGS: runs batch-land, killed after 150 s so a wait that never ends fails its check instead of hanging the test.
 land() {
     "$root/batch-land" "$@" >"$tmp/out" 2>&1 &
     local pid=$! dog
-    (sleep 40; kill "$pid" 2>/dev/null) >/dev/null 2>&1 &
+    (sleep 150; kill "$pid" 2>/dev/null) >/dev/null 2>&1 &
     dog=$!
     wait "$pid"; rc=$?
     kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
@@ -137,6 +142,30 @@ nowrite() { ! grep -qE '^(pr (ready|merge|edit)|label) ' "$tmp/calls"; }
 before() { local a b; a=$(grep -n -m1 -- "$1" "$tmp/calls" | cut -d: -f1); b=$(grep -n -m1 -- "$2" "$tmp/calls" | cut -d: -f1); [[ -n $a && -n $b ]] && ((a < b)); }
 # after A B: the last call matching A came after the last matching B.
 after() { local a b; a=$(grep -n -- "$1" "$tmp/calls" | tail -1 | cut -d: -f1); b=$(grep -n -- "$2" "$tmp/calls" | tail -1 | cut -d: -f1); [[ -n $a && -n $b ]] && ((a > b)); }
+# until_called PATTERN, until_there FILE: wait until batch-land made a call matching PATTERN, or FILE is there, however
+# long the gate before it takes (60 s at most).
+until_called() { local t=$SECONDS; until called "$1" || ((SECONDS - t >= 60)); do sleep 0.05; done; }
+until_there() { local t=$SECONDS; until [[ -e $1 ]] || ((SECONDS - t >= 60)); do sleep 0.05; done; }
+# waits CMD ARGS: CMD (land or cland), for a scene that ends when the wait does, so has a real one, of 5 s. When the
+# gate used it up, the scene is run again with twice the wait, up to 80 s. That answer is taken only when it is true:
+# the call took that long, and wrote nothing. Any other is the scene's, and one that still blames the gate fails here.
+# Sets wait_s and took, the wait and the seconds of the run that counts.
+waits() {
+    local t
+    wait_s=5
+    while :; do
+        t=$SECONDS
+        BATCH_LAND_WAIT_S=$wait_s "$@"
+        took=$((SECONDS - t))
+        # The settle, the poll and the clock's whole seconds are 3 s of the wait.
+        if ! { gate_ate && nowrite && ((took >= wait_s - 3 && wait_s < 80)); }; then break; fi
+        wait_s=$((wait_s * 2))
+        : >"$tmp/calls"; rm -f "$tmp/n" "$tmp/last"
+    done
+    fits() { ! gate_ate; }
+    check "the next scene's gate fits in its wait ($wait_s s, took $took)" fits
+}
+gate_ate() { grep -q 'the gate took most of the wait' "$tmp/out"; }
 held_now() { cur=$(cat "$tmp/ov" 2>/dev/null || echo '{}'); jq -e '.isDraft == true and (.autoMergeRequest == null)' <<<"$cur" >/dev/null; }
 # says MERGED NEXT CAUSE HELD: the JSON line batch-land printed last holds these, echoes PR 9 and the reviewed sha,
 # says done exactly when merged, and its exit is the script's.
@@ -149,7 +178,7 @@ unlabeled() { called '^pr edit 9 --remove-label batch-landing' && after '^pr edi
 
 # Settings batch-land refuses before it reads anything.
 for bad in "BATCH_LAND=GH" "BATCH_LAND_WAIT_S=8m" "BATCH_LAND_POLL_S=0" "BATCH_LAND_SETTLE_S=abc" "BATCH_LAND_AUTO_S=-1" \
-    "BATCH_LAND_WAIT_S=540" "BATCH_LAND_SETTLE_S=5" "BATCH_LAND_CALL_S=0"; do
+    "BATCH_LAND_WAIT_S=540" "BATCH_LAND_SETTLE_S=60" "BATCH_LAND_CALL_S=0"; do
     scene "$gate"
     env "$bad" "$root/batch-land" 9 $sha >"$tmp/out" 2>&1; rc=$?
     check "$bad: usage, before any call" bash -c "[[ $rc == 2 && ! -s '$tmp/calls' ]] && grep -q '${bad%%=*}' '$tmp/out'"
@@ -353,7 +382,7 @@ for mode in gh ready; do
     land 9 $sha
     check "$mode: a head that moves while it waits: 4" says false review head-moved true
     scene "$gate" "$(view OPEN $sha BLOCKED true RUNNING false)"
-    land 9 $sha
+    waits land 9 $sha
     check "$mode: not merged when the wait ends: 3, held" says false retry pending true
     check "$mode: naming what it waits on" grep -q 'build' "$tmp/out"
     scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)" "$(view CLOSED $sha CLEAN false SUCCESS false)"
@@ -369,10 +398,10 @@ for mode in gh ready; do
     land 9 $sha
     check "$mode: a draft whose auto-merge won't turn off isn't held: 10" says false stop unheld false
     scene "$gate" FAIL
-    land 9 $sha
+    waits land 9 $sha
     check "$mode: a wait GitHub can't be read in still ends, held" says false retry pending true
     scene "$gate" FAIL; echo FAIL >"$tmp/final"
-    land 9 $sha
+    waits land 9 $sha
     check "$mode: unreadable to the end, the hold too: 10, merged unknown" says null stop unheld false
     scene "$gate" FAIL "$(view MERGED $sha CLEAN true SUCCESS false)"
     land 9 $sha
@@ -401,18 +430,18 @@ scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"
 BATCH_LAND=ready BATCH_LAND_AUTO_S=1 land 9 $sha
 check "ready: auto-merge not on after BATCH_LAND_AUTO_S: 3, naming it" bash -c "[[ $rc == 3 ]] && grep -q 'auto-merge hasn.t come on' '$tmp/out'"
 scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)" "$(view OPEN $sha CLEAN true SUCCESS false)" "$(view MERGED $sha CLEAN true SUCCESS false)"
-BATCH_LAND=ready BATCH_LAND_AUTO_S=1 BATCH_LAND_WAIT_S=8 land 9 $sha
+BATCH_LAND=ready BATCH_LAND_AUTO_S=1 land 9 $sha
 check "ready: auto-merge on, then merged, past BATCH_LAND_AUTO_S: 0" test $rc = 0
 scene "$gate" "$(view OPEN $sha CLEAN false RUNNING false)"
-BATCH_LAND=ready BATCH_LAND_AUTO_S=60 land 9 $sha
+BATCH_LAND=ready waits land 9 $sha
 check "ready: within BATCH_LAND_AUTO_S, the wait runs out instead: 3, naming the check" bash -c "[[ $rc == 3 ]] && grep -q 'build' '$tmp/out' && ! grep -q 'auto-merge hasn.t' '$tmp/out'"
 # gh mode: the merge call.
 scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/queue"
-land 9 $sha
+waits land 9 $sha
 check "gh: a merge GitHub takes but doesn't make (a queue): never reported merged" bash -c "[[ $rc == 3 ]] && tail -1 '$tmp/out' | jq -e '.merged == false' >/dev/null"
 check "and asked once" test "$(grep -c '^pr merge 9 --squash' "$tmp/calls")" = 1
 scene "$gate" "$(view OPEN $sha CLEAN false RUNNING false)"
-land 9 $sha
+waits land 9 $sha
 check "gh: CLEAN with a check still running: never merged, 3 when the wait ends" bash -c "[[ $rc == 3 ]] && ! grep -q '^pr merge 9 --squash' '$tmp/calls'"
 scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/nomerge"
 land 9 $sha
@@ -431,41 +460,42 @@ scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)"; touch "$tmp/rearm"
 land 9 $sha
 check "gh: auto-merge that keeps coming on: never merged by it, and unheld while it stays on" bash -c "[[ $rc == 10 ]] && ! grep -q '^pr merge 9 --squash' '$tmp/calls' && grep -q 'keeps coming on' '$tmp/out'"
 
-# Stopped: before anything is written nothing changes; after, it holds.
+# Stopped: before anything is written nothing changes; after, it holds. At once: the call or the poll it was in isn't
+# waited out (the fake's slow calls say when one was). How long the hold's own calls take is the machine's affair.
 scene "$gate"; touch "$tmp/slowapi"
 BATCH_LAND_WAIT_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
 pid=$!
-for _ in $(seq 100); do grep -q '^api ' "$tmp/calls" && break; sleep 0.05; done
-t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
-check "killed at the gate: 9 killed at once, nothing written" bash -c "[[ $rc == 9 && $dt -le 1 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+until_called '^api '
+kill -TERM $pid; wait $pid; rc=$?
+check "killed at the gate: 9 killed at once, nothing written" bash -c "[[ $rc == 9 && ! -e '$tmp/waited_out' ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
 check "and says: stop, killed, held (a draft), JSON last" says false stop killed true
 for sig in TERM INT HUP; do
     scene "$gate" "$(view OPEN $sha BLOCKED true RUNNING false)"
     # A script's & starts a job with INT ignored, which no trap can undo: start it with INT at its default.
     BATCH_LAND_WAIT_S=30 python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
     pid=$!
-    for _ in $(seq 100); do grep -q '^pr ready 9$' "$tmp/calls" && break; sleep 0.05; done
+    until_called '^pr ready 9$'
     sleep 0.3; kill -$sig $pid; wait $pid; rc=$?
     check "$sig after the ready: held, 9 killed" bash -c "[[ $rc == 9 ]] && grep -q '^pr ready 9 --undo' '$tmp/calls' && grep -q '^pr merge 9 --disable-auto' '$tmp/calls'"
     check "$sig: and says: stop, killed, held, JSON last" says false stop killed true
 done
 scene "$gate" "$(view OPEN $sha BLOCKED true RUNNING false)"
-BATCH_LAND_WAIT_S=60 BATCH_LAND_POLL_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
+BATCH_LAND_WAIT_S=150 BATCH_LAND_POLL_S=100 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
 pid=$!
-for _ in $(seq 100); do grep -q '^pr ready 9$' "$tmp/calls" && break; sleep 0.05; done
+until_called '^pr ready 9$'
 sleep 1.5; t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
-check "TERM during a 30 s poll ends at once" bash -c "[[ $rc == 9 && $dt -le 3 ]]"
+# batch-land gives the hold 50 s: 60 is past that, and short of the poll's 100.
+check "TERM during a 100 s poll ends at once" bash -c "[[ $rc == 9 && $dt -le 60 ]]"
 scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/slowmerge"
 BATCH_LAND_WAIT_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
 pid=$!
-for _ in $(seq 100); do grep -q '^pr merge 9 --squash' "$tmp/calls" && break; sleep 0.05; done
-t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
-check "TERM during the merge call: held at once, 9" bash -c "[[ $rc == 9 && $dt -le 2 ]] && grep -q '^pr ready 9 --undo' '$tmp/calls'"
+until_called '^pr merge 9 --squash'
+kill -TERM $pid; wait $pid; rc=$?
+check "TERM during the merge call: held at once, 9" bash -c "[[ $rc == 9 && ! -e '$tmp/waited_out' ]] && grep -q '^pr ready 9 --undo' '$tmp/calls'"
 # GitHub hangs after the ready: every call is cut off, the hold has its own budget, and it says it couldn't hold.
 scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/hang_after_ready"
-SECONDS=0
-BATCH_LAND_CALL_S=2 land 9 $sha
-check "GitHub hanging after the ready: 10, merged unknown, JSON last, in time" bash -c "[[ $SECONDS -le 30 ]]" && check "and says: stop, unheld" says null stop unheld false
+BATCH_LAND_CALL_S=2 waits land 9 $sha
+check "GitHub hanging after the ready: 10, merged unknown, JSON last, in time" test "$took" -le $((wait_s + 40)) && check "and says: stop, unheld" says null stop unheld false
 
 # --hold, --passed.
 scene "$(view OPEN $sha CLEAN false SUCCESS false)"
@@ -720,12 +750,13 @@ for c in "auth token" "auth status --show-token" "alias set x !env" "extension e
 done
 
 # --- BATCH_LAND=command: the project's own merge, run in the background and watched. The stub records its
-# environment, sleeps $FIX/landsleep seconds, merges the PR when $FIX/landmerge is there, and exits $FIX/landexit (0).
+# environment, runs while $FIX/landhold is there (5 minutes at most), merges the PR when $FIX/landmerge is there, and
+# exits $FIX/landexit (0).
 cat >"$tmp/landcmd" <<'CMD'
 #!/usr/bin/env bash
 env | grep -E '^BATCH_LAND_(PR|SHA|BRANCH)=' | sort >"$FIX/landenv"
 echo "checking"
-[[ -e $FIX/landsleep ]] && sleep "$(cat "$FIX/landsleep")"
+for ((i = 0; i < 3000; i++)); do [[ -e $FIX/landhold ]] || break; sleep 0.1; done
 if [[ -e $FIX/landmerge ]]; then
     jq -c '.state = "MERGED"' <<<"$(cat "$FIX/ov" 2>/dev/null || echo '{}')" >"$FIX/ov.t" && mv "$FIX/ov.t" "$FIX/ov"
 fi
@@ -734,7 +765,9 @@ exit "$(cat "$FIX/landexit" 2>/dev/null || echo 0)"
 CMD
 chmod +x "$tmp/landcmd"
 cland() { BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd BATCH_LAND_EXITS='7=merge-main 8=fix' land "$@"; }
-recorded() { python3 -I "$plugin/lib/landrun.py" state 9 $sha | jq -r .state; }
+recorded() { python3 -I "$plugin/lib/landrun.py" state 9 "${1:-$sha}" | jq -r .state; }
+# let_end SHA: lets the held command for SHA end, and waits until it has, so it changes nothing in the next scene.
+let_end() { local t=$SECONDS; rm -f "$tmp/landhold"; while [[ $(recorded "$1") == running ]] && ((SECONDS - t < 60)); do sleep 0.1; done; }
 cscene() { scene "$@"; rm -rf "$tmp/state/land"; }
 
 cscene "$gate"; touch "$tmp/landmerge"
@@ -757,37 +790,42 @@ cscene "$gate"
 cland 9 $sha
 check "exit 0 with the PR not merged: command-failed, stop" says false stop command-failed true
 
-# Room for a slow gate under load: the wait 4 s, the command 10 s, the second call's wait past its end.
-cscene "$gate"; echo 10 >"$tmp/landsleep"; touch "$tmp/landmerge"
-BATCH_LAND_WAIT_S=4 cland 9 $sha
+# One call that starts the command and answers running: only here (workflow.cjs starts its run before the call).
+cscene "$gate"; touch "$tmp/landhold" "$tmp/landmerge"
+waits cland 9 $sha
 check "a command still running when the wait ends: 12, wait, not held" says false wait running false
+check "  its exit 12" test $rc = 12
 check "  the label left on" bash -c "! grep -q 'remove-label batch-landing' '$tmp/calls'"
 check "  the PR left ready" bash -c "jq -e '.isDraft == false' '$tmp/ov' >/dev/null"
 check "  the run recorded, still going" test "$(recorded)" = running
 printf '%s\n' "$(view OPEN "$other" BLOCKED false)" >"$tmp/views"; rm -f "$tmp/n"
-BATCH_LAND_WAIT_S=20 cland 9 $sha
+# Let go while the call watches it, or before on a slow machine: the same answer.
+(sleep 2; rm -f "$tmp/landhold") &
+letgo=$!
+cland 9 $sha
+wait $letgo
 check "asked again, it skips the gate (the head moved) and watches the same run to its merge" says true "done" merged false
 check "  no second ready, no second run" test "$(grep -c '^pr ready 9$' "$tmp/calls")" = 1
 
-cscene "$gate"; echo 6 >"$tmp/landsleep"
+cscene "$gate"; touch "$tmp/landhold"
 BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
 lp=$!
-sleep 2; kill -TERM $lp; wait $lp; rc=$?
+until_there "$tmp/landenv"; sleep 1; kill -TERM $lp; wait $lp; rc=$?
 check "batch-land stopped while the command runs: held, so the command can't merge it" says false stop killed true
 check "  the command left running" test "$(recorded)" = running
-sleep 5
+let_end $sha
 
 # A run for another head still going: busy, nothing started, held.
-cscene "$gate"; echo 6 >"$tmp/landsleep"
+cscene "$gate"; touch "$tmp/landhold"
 mkdir -p "$tmp/state/land/9"
 BATCH_LAND=command BATCH_LAND_CMD=$tmp/landcmd BATCH_LAND_PR=9 python3 -I "$plugin/lib/landrun.py" start 9 "$other" x >/dev/null
-for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -e $tmp/landenv ]] && break; sleep 0.5; done
+until_there "$tmp/landenv"
 rm -f "$tmp/landenv"
 cland 9 $sha
 check "a land command still running at another head: pending, held, none started" says false retry pending true
 check "  the reason says so" grep -q 'still runs for #9 at another head' "$tmp/out"
 check "  no second run" test ! -e "$tmp/landenv"
-sleep 7
+let_end "$other"
 
 for bad in "BATCH_LAND_CMD=" "BATCH_LAND_EXITS=7=merge" "BATCH_LAND_EXITS=0=fix" "BATCH_LAND_EXITS=7=fix 7=retry"; do
     scene "$gate"

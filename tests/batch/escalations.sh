@@ -235,9 +235,22 @@ EOF
 jq -n --arg b "$B" '{result: {batch: $b, outcome: "escalated", measured: {jev: true, rulings: [{number: 1, id: "SECRET-one", by: "setting", setting: "BATCH_SETTLE_TOPICS=product_direction"}, {number: 1, id: "plain", by: "decider"},
   {number: 1, id: "review-\($b)-1-r1", by: "owner"}]}}}' >"$BATCH_JOURNALS_DIR/-proj/s1/workflows/wf_1.json"
 tally --pending --send
+kept=$state/history/escalations/$B.json
+asked_before=$(jq '.escalations | length' "$kept")
 check "a decision BATCH_SETTLE_TOPICS settled says so, with its topic" f '.decisions[] | select(.id == "SECRET-one") | .outcome == "settled" and .setting == "BATCH_SETTLE_TOPICS=product_direction" and .topics == ["product_direction"] and .answer == "SECRET yes" and .scores.product_direction == 0.9'
 check "  one settled as without it doesn't" f '.decisions[] | select(.id == "plain") | .outcome == "settled" and (has("setting") | not) and .topics == []'
 check "  one the workflow sent to the owner all the same was escalated" f '.decisions[] | select(.id == "review-'"$B"'-1-r1") | .outcome == "escalated" and .answer == "" and .topics == ["no-jev"] and (has("setting") | not)'
+# Jev answered for some Deciders of the round and not for others: what one without it settled went to the owner, and any
+# route it gives is no word of Jev's. What the others settled stands, and how many went to the owner is the log's alone.
+cp "$BATCH_JOURNALS_DIR/-proj/s1/workflows/wf_1.json" "$tmp/wf.kept"
+rm -rf "$state/history" "$state/tally" "$spool"
+jq '.result.measured += {rulings: [], without_jev: [{number: 1, id: "SECRET-one"}]}' "$tmp/wf.kept" >"$BATCH_JOURNALS_DIR/-proj/s1/workflows/wf_1.json"
+tally --pending --send
+check "with Jev down for one Decider, what it settled went to the owner" f '.decisions[] | select(.id == "SECRET-one") | .outcome == "escalated" and .topics == ["no-jev"] and .answer == "" and .scores == {}'
+check "  what another settled stands" f '.decisions[] | select(.id == "plain") | .outcome == "settled"'
+check "  and as many are counted as before" test "$(jq '.escalations | length' "$kept")" = "$asked_before"
+rm -rf "$state/history" "$state/tally" "$spool"
+cp "$tmp/wf.kept" "$BATCH_JOURNALS_DIR/-proj/s1/workflows/wf_1.json"
 jq -nc --arg b "$B" '{event: "differs", uid: null, batch: $b, issue: 1, id: "SECRET-one", note: "SECRET other", on: true, at: 9}' >>"$log"
 tally --pending --send
 check "  the owner's mark on it is kept beside that" f '.decisions[] | select(.id == "SECRET-one") | .setting == "BATCH_SETTLE_TOPICS=product_direction" and .differs.note == "SECRET other"'

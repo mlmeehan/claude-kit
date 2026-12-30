@@ -159,7 +159,7 @@ B5=2031-02-03-5 s=$BATCH_JOURNALS_DIR/-proj/s6
 d5=$s/subagents/workflows/wf_1
 mkdir -p "$d5" "$s/workflows"
 python3 "$(dirname "$0")/round.py" "$s" "$d5" "$B5" "$BATCH_ROOT"
-jq --argjson r "{\"batch\": \"$B5\", \"outcome\": \"escalated\", \"pr\": 43, \"merged\": [1, 2, 3], \"stuck\": [], \"reasons\": [\"SECRET reason\"], \"plugin\": \"abcdef012345\", \"workflow\": \"aaaa11112222\", \"settings\": {\"BATCH_LAND\": \"gh\", \"BATCH_GATE\": \"SECRET gate\"}}" '.rounds += [$r]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
+jq --argjson r "{\"batch\": \"$B5\", \"outcome\": \"escalated\", \"pr\": 43, \"merged\": [1, 2, 3], \"stuck\": [], \"reasons\": [\"SECRET reason\"], \"jev_down\": {\"why\": \"SECRET HTTP 402\", \"back\": true, \"decisions\": 1}, \"plugin\": \"abcdef012345\", \"workflow\": \"aaaa11112222\", \"settings\": {\"BATCH_LAND\": \"gh\", \"BATCH_GATE\": \"SECRET gate\"}}" '.rounds += [$r]' "$state/panel.json" >"$tmp/p" && mv "$tmp/p" "$state/panel.json"
 tally --batch "$B5" --send
 rec=$state/history/$B5.json
 k() { jq -e "$1" "$rec" >/dev/null 2>&1 || { jq -c "${2:-.}" "$rec" >>"$tmp/err"; false; }; }
@@ -174,6 +174,8 @@ check "  each finding's fate" k '[.findings[] | "\(.id) \(.fate)"] == ["0 r1 fix
 check "  found by both lenses, it is one finding" k '.findings[0].lenses == ["spec", "standards"]' .findings
 check "  as many as the script counted" k '.findings_agree' .findings_agree
 check "  why an issue was left out" k '.left == [{"number": 4, "kind": "owner-answer", "why": "SECRET answer"}]' .left
+check "  why Jev didn't answer" k '.jev_down == {"why": "SECRET HTTP 402", "back": true, "decisions": 1}' .jev_down
+check "    and nothing of it for a round whose Jev did" test "$(jq -c 'has("jev_down")' "$state/history/$B.json")" = false
 check "  a helper's tokens are its step's" k '.steps[] | select(.label == "build #1") | .helpers == 1 and .tokens_by_model."claude-haiku".output_tokens == 9' .steps
 check "  a step that never answered" k '[.steps[] | select(.answered | not) | .label] == ["ci"]' .steps
 check "  its words stay here" test "$(grep -c SECRET "$spool")" = 0
@@ -273,12 +275,15 @@ sed -i.bak 's/"exit":0,"out":"'"$B7"'"/"ok":true,"line":"'"$B7"'"/' "$d7/journal
 printf '%s\n' '{"type":"result","key":"k1","result":{"findings":[{"file":"a","line":1,"finding":"x"}]}}' '{"type":"result","key":"k2","result":{"refuted":false,"why":"y"}}' '{"type":"result","key":"k3","result":{"fixed":["core.0 r1"],"not_fixed":[]}}' >>"$d7/journal.jsonl"
 agent "$d7" o1 claude-opus 1 1 2031-02-03T10:00:00Z 2031-02-03T10:10:00Z
 touch -t 203001010000 "$d7/journal.jsonl"
+mkdir -p "$BATCH_JOURNALS_DIR/-proj/s7/workflows"
+jq -n --arg b "$B7" '{result: {batch: $b, jev_down: {why: "HTTP 402", back: false, decisions: 2}}}' >"$BATCH_JOURNALS_DIR/-proj/s7/workflows/wf_1.json"
 rm -rf "$state/history" "$state/tally" "$spool"
 find "$BATCH_JOURNALS_DIR" -name journal.jsonl -exec touch -t 202001010000 {} +
 touch "$d4/journal.jsonl"
 tally --import
 check "--import: every batch whose files are there" q '(.imported | length) == 5 and .failed == []' && check "  but one that may still run" q '.running == ["'"$B4"'"]'
 check "  an earlier version's answers are read" test "$(jq -c '[.imported, .outcome, (.findings | map(.id, .fate))]' "$state/history/$B7.json")" = '[true,"unfinished",["core.0 r1","fixed"]]'
+check "  why Jev didn't answer, from the run's own result, for a round the panel doesn't hold" test "$(jq '.jev_down == {"why": "HTTP 402", "back": false, "decisions": 2}' "$state/history/$B7.json")" = true
 check "  nothing is sent" test ! -e "$spool"
 before=$(find "$state/history" -type f -exec cksum {} + | sort)
 tally --import

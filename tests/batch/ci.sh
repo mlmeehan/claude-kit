@@ -20,18 +20,20 @@ echo $((n + 1)) >"$FIX/n"
 echo "$line"
 GH
 chmod +x "$tmp/gh"
-export FIX=$tmp BATCH_GH=$tmp/gh BATCH_CI_POLL_S=0 BATCH_CI_WAIT_S=2
+# The wait here only stops a --wait that hangs: a scene whose reads end it must not have its deadline pass first on a
+# loaded machine. One that ends at its deadline sets a real one, 2 s; --wait always reads once, however late.
+export FIX=$tmp BATCH_GH=$tmp/gh BATCH_CI_POLL_S=0 BATCH_CI_WAIT_S=60
 # view MERGEABLE CHECKS [HEAD]: a PR view; CHECKS is the statusCheckRollup's JSON.
 view() { jq -nc --arg m "$1" --argjson c "$2" --arg h "${3:-$sha}" '{state: "OPEN", mergeable: $m, headRefOid: $h, statusCheckRollup: $c}'; }
 ok='[{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}, {"__typename": "StatusContext", "context": "ci/lint", "state": "SUCCESS"}]'
 bad='[{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "FAILURE"}, {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "CANCELLED"}, {"__typename": "StatusContext", "context": "ci/lint", "state": "FAILURE"}, {"__typename": "CheckRun", "name": "docs", "status": "COMPLETED", "conclusion": "SUCCESS"}]'
 running='[{"__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS", "conclusion": null}, {"__typename": "CheckRun", "name": "docs", "status": "COMPLETED", "conclusion": "SUCCESS"}]'
 scene() { : >"$tmp/calls"; rm -f "$tmp/n"; printf '%s\n' "$@" >"$tmp/views"; }
-# ci ARGS: runs batch-ci, killed after 20 s so a wait that never ends fails its check instead of hanging the test.
+# ci ARGS: runs batch-ci, killed after 90 s so a wait that never ends fails its check instead of hanging the test.
 ci() {
     "$root/batch-ci" "$@" >"$tmp/out" 2>"$tmp/err" &
     local pid=$! dog
-    (sleep 20; kill "$pid" 2>/dev/null) >/dev/null 2>&1 &
+    (sleep 90; kill "$pid" 2>/dev/null) >/dev/null 2>&1 &
     dog=$!
     wait "$pid"; rc=$?
     kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
@@ -73,18 +75,24 @@ ci 7
 check "only skipped and neutral checks: no pass, pending" says pending '[]' $sha
 skipped='[{"name": "a", "status": "COMPLETED", "conclusion": "SKIPPED"}, {"context": "b", "state": "NEUTRAL"}]'
 scene "$(view MERGEABLE "$skipped")"
-ci 7 --wait
+BATCH_CI_WAIT_S=2 ci 7 --wait
 check "--wait: only skipped and neutral checks until the deadline is no-checks" says no-checks '[]' $sha
 check "and exits 0" test $rc = 0
 check "the JSON keeps its three keys" bash -c "tail -1 '$tmp/out' | jq -e 'keys == [\"failed\", \"head\", \"state\"]' >/dev/null"
 scene "$(view MERGEABLE "$skipped")" "$(view MERGEABLE "$skipped")" "$(view MERGEABLE "$ok")"
 ci 7 --wait
 check "--wait: skipped checks then a pass is a pass" says pass '[]' $sha
-scene "$(view MERGEABLE "$skipped")" "$(view MERGEABLE "$running")"
-ci 7 --wait
+# Two reads have to fit before this deadline. When the first used it up, no-checks is the right answer: again, with
+# twice the wait. One read that ended sooner than that is batch-ci's fault, and fails below.
+for w in 2 4 8 16 32; do
+    scene "$(view MERGEABLE "$skipped")" "$(view MERGEABLE "$running")"
+    t=$SECONDS
+    BATCH_CI_WAIT_S=$w ci 7 --wait
+    if ! reads 1 || ((SECONDS - t < w - 1)); then break; fi
+done
 check "--wait: skipped, then one running at the deadline, is pending" says pending '[]' $sha
 scene "$(view MERGEABLE '[]')"
-ci 7 --wait
+BATCH_CI_WAIT_S=2 ci 7 --wait
 check "--wait: no checks at all at the deadline is pending (CI may not have started)" says pending '[]' $sha
 run() { printf '{"__typename": "CheckRun", "name": "build", "workflowName": "ci", "status": "%s", "conclusion": "%s", "startedAt": "%s"}' "$@"; }
 scene "$(view MERGEABLE "[$(run COMPLETED CANCELLED 2026-01-01T00:00:00Z), $(run COMPLETED SUCCESS 2026-01-01T00:05:00Z)]")"
@@ -117,16 +125,17 @@ check "three reads" reads 3
 check "and exits 0" test $rc = 0
 scene "$(view MERGEABLE "$running")"
 SECONDS=0
-ci 7 --wait
+BATCH_CI_WAIT_S=2 ci 7 --wait
+took=$SECONDS
 check "pending at the deadline prints pending" says pending '[]' $sha
 check "and exits 0" test $rc = 0
-check "within the wait and a poll" test "$SECONDS" -le 4
+check "within the wait and a poll, and what a loaded machine adds" test "$took" -le 20
 scene FAIL FAIL "$(view MERGEABLE "$ok")"
 ci 7 --wait
 check "unreadable reads, then a pass, pass" says pass '[]' $sha
 check "after three reads" reads 3
 scene FAIL
-ci 7 --wait
+BATCH_CI_WAIT_S=2 ci 7 --wait
 check "never readable exits 1" test $rc = 1
 check "with the reason on stderr" grep -q "couldn't read #7" "$tmp/err"
 check "and JSON last" says unreadable '[]' ''

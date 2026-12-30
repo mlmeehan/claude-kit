@@ -67,6 +67,8 @@ const question=(n,q)=>{
 // didn't is being landed (landing: labeled batch-landing), or was left so by a land; with neither label, a hold failed
 // or someone marked it ready, and with BATCH_LAND=ready (auto) the repository may merge it.
 const prSays=(p)=>p.passed?`Passed everything, and waits on you: ${p.isDraft?'mark it ready on GitHub to merge it':'it is ready, so merge it on GitHub'}.`:p.isDraft?'A draft: either still being worked on, or it stopped short. Don’t merge it.':p.landing?'Ready: being landed now, or left so by a land that didn’t finish. Read the batch’s verdict on it before you merge it yourself.':`Ready, but the batch didn’t say it passed${p.auto?', and the repository may merge it by itself. Turn it back into a draft, and don’t':'. Don’t'} merge it before you read the batch’s verdict on it.`
+// What a round whose Jev didn't answer says: why, in the service's words, so text and never markup, and what it cost.
+const jevSays=(d)=>`Jev didn’t answer: ${d.why}.${d.decisions?` ${d.decisions} ${d.decisions===1?'decision':'decisions'} came to you for it.`:''}${d.back?' It answered again later in the round.':''}`
 // A settled decision's row, kept likewise while its note is written.
 const decisions=new Map()
 const decision=(d)=>{
@@ -126,7 +128,7 @@ const draw=()=>{
   place($('settled'),S.settled.map(decision))
   // Rounds
   const said={merged:'Merged',clean:'Passed: merge its PR',escalated:'Needs you',nothing:'Built nothing',failed:'Failed'}
-  $('rounds').replaceChildren(S.rounds.length?el('div',{className:'card'},el('table',{},...S.rounds.map((r)=>el('tr',{},el('td',{textContent:r.batch}),el('td',{},el('div',{},said[r.outcome]||r.outcome,r.pr?', ':'',r.pr?web(r.url,'PR #'+r.pr):'',r.merged&&r.merged.length?`: ${r.merged.map((n)=>'#'+n).join(', ')}`:''),...(r.reasons||[]).map((x)=>el('div',{className:'mu',textContent:x})),...(r.stuck||[]).map((x)=>el('div',{className:'mu',textContent:`#${x.number} stuck: ${x.why}`}))),el('td',{className:'mu act',textContent:ago(r.at)}))))):el('p',{className:'mu',textContent:'None yet.'}))
+  $('rounds').replaceChildren(S.rounds.length?el('div',{className:'card'},el('table',{},...S.rounds.map((r)=>el('tr',{},el('td',{textContent:r.batch}),el('td',{},el('div',{},said[r.outcome]||r.outcome,r.pr?', ':'',r.pr?web(r.url,'PR #'+r.pr):'',r.merged&&r.merged.length?`: ${r.merged.map((n)=>'#'+n).join(', ')}`:''),...(r.reasons||[]).map((x)=>el('div',{className:'mu',textContent:x})),...(r.stuck||[]).map((x)=>el('div',{className:'mu',textContent:`#${x.number} stuck: ${x.why}`})),...(r.jev_down?[el('div',{className:'bad',textContent:jevSays(r.jev_down)})]:[])),el('td',{className:'mu act',textContent:ago(r.at)}))))):el('p',{className:'mu',textContent:'None yet.'}))
   // Top line
   const stone=g&&g.milestone&&g.milestone.number===S.milestone?g.milestone:null // null until the milestone's first read
   const parts=[S.goal.length?S.goal.map((n)=>'#'+n).join(', '):S.milestone?`Milestone ${stone&&stone.title||S.milestone}`:'The queue']
@@ -135,6 +137,7 @@ const draw=()=>{
   if(nq)parts.push(`${nq} ${nq===1?'question':'questions'} for you`)
   if(S.paused)parts.push('paused')
   if(S.github_error)parts.push('GitHub can’t be read')
+  if(S.rounds.length&&S.rounds[0].jev_down&&!S.rounds[0].jev_down.back)parts.push('Jev didn’t answer in the last round')
   $('sum').textContent=parts.join(' · ');document.title=(nq?`(${nq}) `:'')+PROJECT+' batch'
   $('pause').hidden=false;$('pause').textContent=S.paused?'Resume':'Pause after this round'
 }

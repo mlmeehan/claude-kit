@@ -23,8 +23,11 @@ run's progress and takes the owner's answers.
                                            [{id, question, answer, sources, setting}], setting only for one that
                                            a setting let settle (BATCH_SETTLE_TOPICS), which its line then names
   batch-panel round --b64 B64 --sum SUM  records how a round ended: {batch, outcome, pr, url, merged, reasons,
-                                           stuck: [{number, why, branch}], report}; an issue stuck a second time
-                                           becomes a question (the same batch recorded again counts nothing twice).
+                                           stuck: [{number, why, branch}], jev_down, report}; an issue stuck a
+                                           second time becomes a question (the same batch recorded again counts
+                                           nothing twice). jev_down, only for a round whose Jev didn't answer:
+                                           {why, back (it answered since), decisions (how many went to the owner
+                                           for it)}, which the page shows on the round.
                                            With a PR and report ({reviewed_head, merged_unreviewed, draft
                                            (stopped with reasons), passed_as (how a PR that passed was left:
                                            "ready" or "draft"; null when it didn't pass), open, jev_dropped,

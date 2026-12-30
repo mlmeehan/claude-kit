@@ -9,11 +9,14 @@ trap 'rm -rf "$tmp"' EXIT
 git -C "$BATCH_ROOT" init -q
 checks=0 failures=0
 check() { checks=$((checks + 1)); if "${@:2}"; then :; else failures=$((failures + 1)); echo "FAIL: $1 ($(cat "$tmp/out"))"; fi; }
-# The fake curl: keeps the request body, answers yes to every question.
+# The fake curl: keeps the request body, answers yes to every question. $tmp/refusal: it prints that instead, a body and
+# its HTTP code; $tmp/fails: it fails with that exit.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 cat >"$FIX/request"
+[[ ! -e $FIX/fails ]] || { echo "curl: (28) no word from https://jev.example/v1" >&2; exit "$(cat "$FIX/fails")"; }
+[[ ! -e $FIX/refusal ]] || { cat "$FIX/refusal"; exit; }
 printf '{"answers": {"more_than_nit": {"noul": 0.9}, "code_defect": {"noul": 0.9}, "policy": {"noul": 0.334}, "size": {"score": 2}}}\n200'
 EOF
 chmod +x "$tmp/bin/curl"
@@ -70,13 +73,76 @@ check "  a key already there needs neither" bash -c "[[ $rc == 0 && \$(wc -l <'$
 unset BATCH_JEV_RUN
 export TYPESAFE_API_KEY=k
 
+# Why it failed is its last line, which the round keeps (the panel, the round's record): what the service said, on one
+# line, cut short, with no key in it.
+refused() { printf '%s\n%s' "$2" "$1" >"$tmp/refusal"; }
+last() { [[ $(tail -1 "$tmp/out") == "$1" ]]; }
+refused 402 '{
+  "error": "out of credits"
+}
+'
+jev --probe
+check "a refusal exits 1, and its code and body are the last line, whole" bash -c "[[ $rc == 1 ]] && [[ \$(tail -1 '$tmp/out') == 'batch-jev: TypeSafe answered HTTP 402: { \"error\": \"out of credits\" }' ]]"
+jev --set finding --state "$state"
+check "  a question set's too" last 'batch-jev: TypeSafe answered HTTP 402: { "error": "out of credits" }'
+refused 500 ''
+jev --probe
+check "one with no body is its code" last 'batch-jev: TypeSafe answered HTTP 500'
+refused 500 "$(printf 'x%.0s' {1..5000})"
+jev --probe
+check "a long body is cut" bash -c "(( \$(tail -1 '$tmp/out' | wc -m) <= 245 ))"
+refused 500 "$(printf 'a\033[31mb\302\205c\342\200\256d')"
+jev --probe
+check "no control character or direction mark is left in it" last 'batch-jev: TypeSafe answered HTTP 500: a [31mb c d'
+key=jev-test-$(printf %s 4f9c 2b7e 81d0 6a35) # put together here, so no scan of the repository takes it for a key
+for echoed in "$key" "Bearer $key." "${key:0:14}..." "...${key: -9}" "k=$key$key"; do
+    refused 401 "{\"error\": \"bad key $echoed\"}"
+    TYPESAFE_API_KEY=$key jev --probe
+    check "a key it echoes ($echoed) is left out, whole or in part" bash -c "tail -1 '$tmp/out' | grep -q 'HTTP 401: {\"error\": \"bad key .*<key>\"}\$' && ! grep -qE '4f9c|d06a35' '$tmp/out'"
+done
+refused 401 "$(printf 'y%.0s' {1..190}) $key"
+TYPESAFE_API_KEY=$key jev --probe
+check "  also where the cut falls in it" bash -c "! grep -q 'jev-test' '$tmp/out'"
+refused 200 '<html>busy</html>'
+jev --set decision --state "$state"
+check "an answer that isn't JSON is a failure too, its body the last line" bash -c "[[ $rc == 1 ]] && [[ \$(tail -1 '$tmp/out') == 'batch-jev: TypeSafe answered HTTP 200, but not with its answers: <html>busy</html>' ]]"
+refused 200 ''
+jev --set decision --state "$state"
+check "  as is one with no body" bash -c "[[ $rc == 1 ]] && [[ \$(tail -1 '$tmp/out') == 'batch-jev: TypeSafe answered HTTP 200, but not with its answers' ]]"
+rm "$tmp/refusal"
+echo 28 >"$tmp/fails"
+jev --probe
+check "a request that failed says how, and names no address" bash -c "[[ $rc == 1 ]] && [[ \$(tail -1 '$tmp/out') == 'batch-jev: the request failed: it timed out (curl exit 28)' ]]"
+echo 55 >"$tmp/fails"
+jev --probe
+check "  by curl's exit alone when it has no words for it" last 'batch-jev: the request failed (curl exit 55)'
+rm "$tmp/fails"
+# A call refused as malformed says so in the same place, in words no other failure has: it is no outage, and nothing is sent.
+bad() {
+    rm -f "$tmp/request"
+    jev "${@:3}" </dev/null
+    check "$1 is a bad call, exit $2, and sends nothing" bash -c "[[ $rc == $2 && ! -e '$tmp/request' ]] && tail -1 '$tmp/out' | grep -q '^batch-jev: bad call: ..*'"
+}
+bad "an unknown argument" 2 --prob
+bad "an unknown set" 2 --set decisions --state "$state"
+bad "a state with no set" 2 --state "$state"
+bad "an argument that isn't base64" 2 --set finding --state-b64 'not base64!'
+bad "a state that isn't JSON" 2 --set decision --state "$text"
+bad "an empty state" 2 --set triage
+bad "a request that isn't JSON" 2
+bad "a sum that doesn't match" 65 --set finding --state-b64 "$(printf '{}' | base64)" --sum 2:00000000
+bad "no sum" 65 --set finding --state-b64 "$(printf '{}' | base64)"
+rm -f "$tmp/request"
+TYPESAFE_API_KEY='' jev --set decision --state "$state"
+check "no key is none" bash -c "[[ $rc == 2 && ! -e '$tmp/request' ]] && tail -1 '$tmp/out' | grep -q '^batch-jev: no key: '"
+
 # BATCH_JEV_SETS: a relative path is the main checkout's.
 jq '{finding: .finding}' "$root/../lib/jev.json" >"$BATCH_ROOT/sets.json"
 mkdir -p "$BATCH_ROOT/sub"
 (cd "$BATCH_ROOT/sub" && BATCH_JEV_SETS=sets.json "$root/batch-jev" --set finding --state "$state") >"$tmp/out" 2>&1
 check "BATCH_JEV_SETS is read from the main checkout" test $? = 0
 (cd "$BATCH_ROOT" && BATCH_JEV_SETS=sets.json "$root/batch-jev" --set triage --state "$state") >"$tmp/out" 2>&1
-check "  and replaces the plugin's sets" test $? = 2
+check "  and replaces the plugin's sets: one it lacks is the project's to add, not a bad call" bash -c "[[ $? == 2 ]] && tail -1 '$tmp/out' | grep -q '^batch-jev: no question set triage in '"
 
 echo "test jev: $checks checks, $failures failures"
 [[ $failures == 0 ]]
