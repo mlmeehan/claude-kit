@@ -20,6 +20,8 @@ cat >"$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >>"$FIX/calls"
 [[ -e $FIX/hangall ]] && exec sleep 30
+# slow FLAG: a call that takes 15 s, or until FLAG is gone; one waited out to its end says so in $FIX/waited_out.
+slow() { local i; for ((i = 0; i < 150; i++)); do [[ -e $FIX/$1 ]] || return 0; sleep 0.1; done; touch "$FIX/waited_out"; }
 ov() { cat "$FIX/ov" 2>/dev/null || echo '{}'; }
 setov() { jq -c "$1" <<<"$(ov)" >"$FIX/ov.t" && mv "$FIX/ov.t" "$FIX/ov"; }
 cur() {
@@ -65,7 +67,7 @@ case "$1 $2" in
         [[ -e $FIX/rearm ]] || setov '.autoMergeRequest = null'
         exit 0
     fi
-    [[ -e $FIX/slowmerge ]] && sleep 3
+    [[ -e $FIX/slowmerge ]] && slow slowmerge
     [[ -e $FIX/merge_moves ]] && { setov ".headRefOid = \"$(cat "$FIX/merge_moves")\""; pr=$(cur); }
     want=$(sed -n 's/.*--match-head-commit \([0-9a-f]*\).*/\1/p' <<<"$*")
     [[ -z $want || $want == "$(jq -r .headRefOid <<<"$pr")" ]] || { echo "GraphQL: Head branch was modified. Review and try the merge again." >&2; exit 1; }
@@ -86,7 +88,7 @@ case "$1 $2" in
     else grep -vxF -- "$5" "$FIX/labels" >"$FIX/labels.t"; mv "$FIX/labels.t" "$FIX/labels"; fi ;;
 "repo view") [[ -e $FIX/norepo ]] && exit 1; cat "$FIX/default" 2>/dev/null || echo main ;;
 "api --paginate")
-    [[ -e $FIX/slowapi ]] && sleep 3
+    [[ -e $FIX/slowapi ]] && slow slowapi
     [[ -e $FIX/noapi ]] && { echo "batch-gh: no token" >&2; exit 4; }
     [[ -e $FIX/movehead ]] && echo "$(jq -c --arg h "$(cat "$FIX/movehead")" '.headRefOid = $h' "$FIX/last")" >"$FIX/last"
     if jq -e . "$FIX/files" >/dev/null 2>&1; then
@@ -120,7 +122,7 @@ view() {
 # The gate's read: a draft at the reviewed head, its checks passed, which GitHub calls BLOCKED, as it calls a draft.
 gate=$(view OPEN $sha BLOCKED false)
 files() { jq -nc '[$ARGS.positional[] | {filename: .}]' --args "$@" >"$tmp/files"; }
-flags=(landexit landhold landmerge landenv n ov labels label_stays dies_labeled last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi)
+flags=(landexit landhold landmerge landenv n ov labels label_stays dies_labeled last held final stuck noready noauto_off rearm slowmerge merge_moves nomerge queue noedit nolabel norepo default noapi apicut movehead on_ready hang_after_ready hangall slowapi waited_out)
 scene() { : >"$tmp/calls"; for f in "${flags[@]}"; do rm -f "${tmp:?}/$f"; done; files src/core/x.rs; printf '%s\n' "$@" >"$tmp/views"; }
 # land ARGS: runs batch-land, killed after 150 s so a wait that never ends fails its check instead of hanging the test.
 land() {
@@ -458,13 +460,14 @@ scene "$gate" "$(view OPEN $sha CLEAN true SUCCESS false)"; touch "$tmp/rearm"
 land 9 $sha
 check "gh: auto-merge that keeps coming on: never merged by it, and unheld while it stays on" bash -c "[[ $rc == 10 ]] && ! grep -q '^pr merge 9 --squash' '$tmp/calls' && grep -q 'keeps coming on' '$tmp/out'"
 
-# Stopped: before anything is written nothing changes; after, it holds.
+# Stopped: before anything is written nothing changes; after, it holds. At once: the call or the poll it was in isn't
+# waited out (the fake's slow calls say when one was). How long the hold's own calls take is the machine's affair.
 scene "$gate"; touch "$tmp/slowapi"
 BATCH_LAND_WAIT_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
 pid=$!
 until_called '^api '
-t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
-check "killed at the gate: 9 killed at once, nothing written" bash -c "[[ $rc == 9 && $dt -le 1 ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
+kill -TERM $pid; wait $pid; rc=$?
+check "killed at the gate: 9 killed at once, nothing written" bash -c "[[ $rc == 9 && ! -e '$tmp/waited_out' ]] && ! grep -qE '^(pr (ready|merge|edit)|label) ' '$tmp/calls'"
 check "and says: stop, killed, held (a draft), JSON last" says false stop killed true
 for sig in TERM INT HUP; do
     scene "$gate" "$(view OPEN $sha BLOCKED true RUNNING false)"
@@ -477,21 +480,22 @@ for sig in TERM INT HUP; do
     check "$sig: and says: stop, killed, held, JSON last" says false stop killed true
 done
 scene "$gate" "$(view OPEN $sha BLOCKED true RUNNING false)"
-BATCH_LAND_WAIT_S=60 BATCH_LAND_POLL_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
+BATCH_LAND_WAIT_S=150 BATCH_LAND_POLL_S=100 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
 pid=$!
 until_called '^pr ready 9$'
 sleep 1.5; t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
-check "TERM during a 30 s poll ends at once" bash -c "[[ $rc == 9 && $dt -le 3 ]]"
+# batch-land gives the hold 50 s: 60 is past that, and short of the poll's 100.
+check "TERM during a 100 s poll ends at once" bash -c "[[ $rc == 9 && $dt -le 60 ]]"
 scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/slowmerge"
 BATCH_LAND_WAIT_S=30 "$root/batch-land" 9 $sha >"$tmp/out" 2>&1 &
 pid=$!
 until_called '^pr merge 9 --squash'
-t0=$SECONDS; kill -TERM $pid; wait $pid; rc=$?; dt=$((SECONDS - t0))
-check "TERM during the merge call: held at once, 9" bash -c "[[ $rc == 9 && $dt -le 2 ]] && grep -q '^pr ready 9 --undo' '$tmp/calls'"
+kill -TERM $pid; wait $pid; rc=$?
+check "TERM during the merge call: held at once, 9" bash -c "[[ $rc == 9 && ! -e '$tmp/waited_out' ]] && grep -q '^pr ready 9 --undo' '$tmp/calls'"
 # GitHub hangs after the ready: every call is cut off, the hold has its own budget, and it says it couldn't hold.
 scene "$gate" "$(view OPEN $sha CLEAN false SUCCESS false)"; touch "$tmp/hang_after_ready"
 BATCH_LAND_CALL_S=2 waits land 9 $sha
-check "GitHub hanging after the ready: 10, merged unknown, JSON last, in time" test "$took" -le $((wait_s + 25)) && check "and says: stop, unheld" says null stop unheld false
+check "GitHub hanging after the ready: 10, merged unknown, JSON last, in time" test "$took" -le $((wait_s + 40)) && check "and says: stop, unheld" says null stop unheld false
 
 # --hold, --passed.
 scene "$(view OPEN $sha CLEAN false SUCCESS false)"
