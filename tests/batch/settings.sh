@@ -187,7 +187,7 @@ printf '#!/usr/bin/env bash\necho "no access to SECRET" >&2\nexit 1\n' >"$tmp/bi
 chmod +x "$tmp/bin/wrapper"
 (unset TYPESAFE_API_KEY; cd "$BATCH_ROOT" && FIX=$tmp PATH=$tmp/bin:$PATH BATCH_GH=$tmp/bin/gh "$root/batch-settings" --start) >"$tmp/out" 2>&1
 rc=$?
-check "  but never another program's" sj '.jev_ok == false and .jev_why == "batch-jev: it failed and gave no reason (run batch-jev --probe)"'
+check "  but never another program's" sj '.jev_ok == false and .jev_why == "no reason given: run batch-jev --probe"'
 check "  which isn't in the output at all" bash -c "! grep -q SECRET '$tmp/out'"
 printf 'BATCH_GATE=make check\nBATCH_JEV=1\n' >"$file"
 rm "$tmp/landing" "$tmp/jevcode"

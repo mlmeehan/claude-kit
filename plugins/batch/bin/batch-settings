@@ -29,7 +29,8 @@
 #                            each other part of the start, each read whatever the others found, so the workflow's
 #                            script decides on all of them (the runbook, Settings):
 #     jev_ok   with BATCH_JEV=1, whether Jev answers (batch-jev --probe); null when Jev is off, and nothing is asked
-#     jev_why  why it doesn't, when jev_ok is false: batch-jev's last line, whole. Else empty
+#     jev_why  why it doesn't, when jev_ok is false: the last line of batch-jev's own ("batch-jev: ..."), whole, or that
+#              it gave none. Else empty
 #     landing  the open PRs left labeled batch-landing (batch-scope --landing, asked twice when it fails), or null when
 #              they couldn't be listed
 #     preflight_ok  with BATCH_PREFLIGHT set, {"ok": bool, "why": "..."}: the command run once, as `bash -c`, from the
@@ -101,7 +102,7 @@ jev_says() {
     local out
     out=$("$here/batch-jev" --probe 2>&1 >/dev/null) && return 0
     out=$(grep '^batch-jev: ' <<<"$out" | tail -1)
-    echo "${out:-batch-jev: it failed and gave no reason (run batch-jev --probe)}"
+    echo "${out:-no reason given: run batch-jev --probe}"
     return 1
 }
 if ((check)); then

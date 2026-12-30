@@ -207,10 +207,10 @@ def scores(route):
 def decisions(its):
     """Each open choice the round's triage or its review found, and what the Decider did with it: settled, escalated,
     unanswered, or died. The last word on each counts: an issue answered in time is triaged again. With Jev off, or down
-    for the whole round, the workflow sends the owner what the Decider settled (measured, jev false); with it down for some
-    of the round's Deciders, those decisions alone (without_jev). With BATCH_SETTLE_TOPICS on, its result says what it ruled on
-    each decision the Decider settled (measured, rulings): one the setting settled has it as `setting`, as the owner sets
-    it (BATCH_SETTLE_TOPICS=product_direction), with its topic, and one it sent to the owner was escalated."""
+    for the whole round, the workflow sends the owner what the Decider settled (measured, jev false); with no word of
+    Jev's for some of its Deciders, those decisions alone (without_jev). With BATCH_SETTLE_TOPICS on, its result says what
+    it ruled on each decision the Decider settled (measured, rulings): one the setting settled has it as `setting`, as the
+    owner sets it (BATCH_SETTLE_TOPICS=product_direction), with its topic, and one it sent to the owner was escalated."""
     out, choices, raised = {}, {}, {}
     for run in its:
         measured = run.result.get("measured")

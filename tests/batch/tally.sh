@@ -275,12 +275,15 @@ sed -i.bak 's/"exit":0,"out":"'"$B7"'"/"ok":true,"line":"'"$B7"'"/' "$d7/journal
 printf '%s\n' '{"type":"result","key":"k1","result":{"findings":[{"file":"a","line":1,"finding":"x"}]}}' '{"type":"result","key":"k2","result":{"refuted":false,"why":"y"}}' '{"type":"result","key":"k3","result":{"fixed":["core.0 r1"],"not_fixed":[]}}' >>"$d7/journal.jsonl"
 agent "$d7" o1 claude-opus 1 1 2031-02-03T10:00:00Z 2031-02-03T10:10:00Z
 touch -t 203001010000 "$d7/journal.jsonl"
+mkdir -p "$BATCH_JOURNALS_DIR/-proj/s7/workflows"
+jq -n --arg b "$B7" '{result: {batch: $b, jev_down: {why: "HTTP 402", back: false, decisions: 2}}}' >"$BATCH_JOURNALS_DIR/-proj/s7/workflows/wf_1.json"
 rm -rf "$state/history" "$state/tally" "$spool"
 find "$BATCH_JOURNALS_DIR" -name journal.jsonl -exec touch -t 202001010000 {} +
 touch "$d4/journal.jsonl"
 tally --import
 check "--import: every batch whose files are there" q '(.imported | length) == 5 and .failed == []' && check "  but one that may still run" q '.running == ["'"$B4"'"]'
 check "  an earlier version's answers are read" test "$(jq -c '[.imported, .outcome, (.findings | map(.id, .fate))]' "$state/history/$B7.json")" = '[true,"unfinished",["core.0 r1","fixed"]]'
+check "  why Jev didn't answer, from the run's own result, for a round the panel doesn't hold" test "$(jq '.jev_down == {"why": "HTTP 402", "back": false, "decisions": 2}' "$state/history/$B7.json")" = true
 check "  nothing is sent" test ! -e "$spool"
 before=$(find "$state/history" -type f -exec cksum {} + | sort)
 tally --import
