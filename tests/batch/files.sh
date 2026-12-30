@@ -81,6 +81,18 @@ for i in 'not json' '{}' '{"agent_type": "batch:batch-builder"}' '{"agent_type":
     printf '%s' "$i" | "$files" 2>/dev/null
     ok "input $i passes" test $? = 0
 done
+# A path that isn't a string names no file: it passes in any folder, a .claude one too, and hides no path beside it.
+# The same name as a string is a file there, refused.
+raw() { jq -nc --arg d "$p/.claude" --argjson i "$1" '{agent_type: "batch:batch-builder", cwd: $d, tool_input: $i}' | "$files" 2>/dev/null; }
+for i in '{"file_path": 5}' '{"file_path": true}' '{"notebook_path": 5}'; do
+    raw "$i"
+    ok "input $i passes from inside .claude" test $? = 0
+done
+raw "$(jq -nc --arg f "$p/.claude/x.ipynb" '{file_path: 5, notebook_path: $f}')"
+ok "a notebook in .claude beside a file_path that isn't a string: refused" test $? = 2
+write 2 5 batch:batch-builder "$p/.claude"
+write 2 settings.json batch:batch-builder "$p/.claude"
+write 2 ../.claude/batch.env batch:batch-builder "$p/src"
 
 # The session marks: another subagent is guarded only while a batch step runs in its session.
 marks=$tmp/xdg/batch/sessions
