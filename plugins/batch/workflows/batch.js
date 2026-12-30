@@ -332,11 +332,14 @@ const died = (label, what = `the ${label} step`) => (lapses[label] ? `${what} fa
 // only starts a repair. retry: a dead step gets one more try (false: one try, whatever it answers). wait: the command
 // waits, so the prompt names the Bash timeout to pass. once: the prompt says to run it once. The model and effort are
 // the role's (haiku, low), unless the step names a model.
-const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, wait = false, once = false, note = '', check = null, failAt1 = false } = {}) => {
+const command = (label, ph, cmd, { json = null, exits = [0], model = '', retry = true, wait = false, once = false, note = '', check = null, failAt1 = false, fallback = '' } = {}) => {
   const one = async () => {
     const r = await step(`Run exactly this one command, its arguments unchanged${wait ? ', in the foreground with a Bash timeout of 600000 ms' : ''}${once ? ', once' : ''}, and return its exit code as exit and the last line it printed, exactly as printed, as out:
 ${cmd}${note ? `\n${note}` : ''}`, { agentType: 'batch-command', label, phase: ph, schema: CMD, ...(model ? { model } : {}) })
     if (!r) return null
+    // No session journal on this host. Use the existing checked command for
+    // the one retry. A mismatch (65) never selects the fallback.
+    if (fallback && r.exit === 66) { cmd = fallback; note = ''; return null }
     let extra = false
     const v = json ? jsonHead(String(r.out).trim().split('\n').pop(), () => { extra = true }) : null
     const whole = v !== null && fits(v, json)
@@ -616,7 +619,10 @@ const tell = async (n, title, open, d, choices, ph, tag = '') => {
   if (!open.length && !answers.length) return true
   const keep = tag ? { keep: true } : {}
   const items = open.map((q) => ({ id: q.id, kind: q.kind || 'question', question: q.question, options: q.options || [], recommendation: q.recommendation || '', ...(q.recommended >= 0 ? { recommended: q.recommended } : {}), why: q.why || '' }))
-  const sent = await command(`ask #${n}${tag}`, ph, `batch-panel ask --issue ${n} --b64 ${b64({ title, batch: A.batch, questions: items, answers, ...keep })}`, { json: ASKED })
+  const data = { title, batch: A.batch, questions: items, answers, ...keep }
+  const ask = `batch-panel ask --issue ${n}`, encoded = `--b64 ${b64(data)}`
+  const sent = await command(`ask #${n}${tag}`, ph, `${ask} --from-step ${A.batch} --sum ${sumOf(data)}`,
+    { json: ASKED, note: `Step data (do not type): ${encoded}`, fallback: `${ask} ${encoded}` })
   if (!sent && items.length) unasked.push({ issue: n, title, questions: items, ...keep })
   if (answers.length && (!sent || sent.unsaved)) log(`#${n}: the Decider's answers weren't saved on the issue${sent ? `: ${sent.unsaved}` : ''}`)
   return !!sent
@@ -718,7 +724,7 @@ const ruled = (d, choices, n, word) => {
 const decide = async (n, choices, ph, w, failed = '', tag = '') => {
   const word = w.word(await w.ask(failed), failed)
   return ruled(await step(`${ctx(word.jev)}
-Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${word.jev ? ', and ask Jev the decision set for each' : ''}.${SETTLING && word.jev ? `
+${word.jev ? "For a decision you author, use batch-jev --set decision --state '<json>' with one single-quoted JSON object. Escape apostrophes as \\u0027 in JSON. Never invent base64 or a checksum.\n" : ''}Section: Decider. Answer issue #${n}'s open decisions from the repo's sources, with quotes${word.jev ? ', and ask Jev the decision set for each' : ''}.${SETTLING && word.jev ? `
 ${SETTLING} is set: a decision that is the owner's for that topic alone may settle, by the section's rule for it.
 Return in \`jev\`, under its id, Jev's whole route for every decision you settle, one no owner topic touches included: one without its route goes to the owner.` : ''}
 Decisions: ${JSON.stringify(choices)}`,
@@ -728,7 +734,7 @@ Decisions: ${JSON.stringify(choices)}`,
 const triageOne = async (c, w) => {
   const n = c.number // the issue the script chose, never the number an agent reported
   const t = await twice(() => step(`${ctx(w.may)}
-Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its claim, write the brief, list the files it will touch, its open decisions and what only the owner can do or supply${w.may ? ', and ask Jev the triage set' : ''}. If it is too large, post the sub-issues to split it into on the issue, in an Agent Split comment, and return the same as parts. Start from the brief saved on the issue, if there is one, and save yours there.`,
+Section: Triage. Triage issue #${n} (${c.title}) against ${BASE}: verify its claim, write the brief, list the files it will touch, its open decisions and what only the owner can do or supply${w.may ? `, and ask Jev the triage set with batch-jev --set triage --issue ${n}` : ''}. If it is too large, post the sub-issues to split it into on the issue, in an Agent Split comment, and return the same as parts. Start from the brief saved on the issue, if there is one, and save yours there.`,
     { agentType: 'batch-reader', label: `triage #${n}`, phase: 'Triage', schema: TRIAGE }))
   const s = { c, t, d: null, open: [], split: false }
   s.failed = w.may ? outage(jevError(t)) : '' // why Jev didn't answer this triage
@@ -817,9 +823,9 @@ const place = (list, got) => list.forEach((c, i) => { issues[issues.findIndex((s
 // Triage goes on down the order until the round is full: questions and blockers can empty a first wave. A later wave
 // takes twice what is missing, since some of its own will wait too, and never more than the first. At most TRIAGE_WAVES
 // waves: what is left untriaged is still in the run's scope, and a later round (batch-next) triages it then.
-// A triage wave takes an issue only when each of its blockers is chosen, or is in the wave itself, where only triage can
-// tell whether it builds. One whose blocker an earlier wave left out can't build now whatever its triage says: it is left
-// out untriaged, and the wave takes the next in the order, while there is one.
+// Reserve places in order, including dependencies in this wave. Dispatch independent reads together, then only
+// children whose blockers actually joined. Recompute from the original order after each group: a later root filling
+// the last place provisionally cannot displace an earlier child. A late answer can still release it through triageDue.
 let picked = { p: freshPick(), chosen: [], dropped: [] }
 let at = 0
 for (let waves = 0; at < sel.order.length && picked.chosen.length < MAX && waves < TRIAGE_WAVES; waves++) {
@@ -830,8 +836,16 @@ for (let waves = 0; at < sel.order.length && picked.chosen.length < MAX && waves
     issues.push({ ...blank(c), untriaged: true })
     if (!missingFor(c.number, held).length) { wave.push(c); held.add(c.number) }
   }
-  if (wave.length) place(wave, await triageAll(wave))
   picked = choose()
+  let pending = wave
+  while (pending.length) {
+    const admitted = numbersIn(picked.p)
+    const ready = pending.filter((c) => !missingFor(c.number, admitted).length)
+    if (!ready.length) break
+    place(ready, await triageAll(ready))
+    pending = pending.filter((c) => !ready.includes(c))
+    picked = choose()
+  }
 }
 const passedOver = issues.filter((s) => s.untriaged).map((s) => '#' + s.c.number)
 if (passedOver.length) log(`left untriaged, waiting on what isn't in the round: ${passedOver.join(' ')}`)
@@ -880,7 +894,7 @@ const lateJoin = async (ph, last = false) => {
   // A dead read joins nothing, and says so: at Triage and while builds run a later read asks again; after the last one an
   // answered issue joins a later round.
   if (!r) log(`the panel's answers couldn't be read (the answers step died): ${asked.map((n) => '#' + n).join(' ')} ${ph === 'Triage' ? 'stay out for now: they are asked again once the builds start' : last ? 'stay out of this round: they join a later round' : 'stay out for now: they are asked again when another build ends'}`)
-  const ready = r ? r.answered.filter((n) => asked.includes(n)) : []
+  const ready = r ? [...new Set(r.answered.filter((n) => asked.includes(n)))] : []
   if (!ready.length) return []
   const again = ready.map((n) => issues.find((x) => x.c.number === n).c)
   const added = joinNow(again, await triageAll(again))
@@ -1276,6 +1290,7 @@ const reviewClean = async () => {
     const left = [], back = [] // what the next round fixes: what this one didn't, and what came back with a decision
     const fix = await step(`${ctx()}
 Section: Fix. On ${setup.branch} (worktree ${setup.worktree}), fix these confirmed findings, each for the issue it names, run the directly affected tests, commit each issue's fixes as "GH #<n>: review fixes" (one commit per issue you changed) and push once.
+Diagnose findings at the same location together. Keep each id separate, test adjacent cases and check any affected rules, procedures and examples against the fix.
 Findings: ${JSON.stringify(open.map(({ id, file, line, issue, finding, why, answer }) => ({ id, issue, file, line, finding, why, ...(answer ? { answer } : {}) })))}`,
       { agentType: 'batch-builder', label: `fix r${round}`, phase: 'Fix', schema: FIX })
     if (!fix) left.push(...open)
@@ -1326,7 +1341,7 @@ const mergeMain = async () => {
   const m = await twice(async () => headless(await command('merge main', 'Gate', `batch-main --into ${setup.branch}`,
     { json: MAINED, exits: [0, 1, 3], retry: false })))
   const r = m && m.conflict ? await twice(async () => headless(await step(`${ctx()}
-Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it.`,
+Section: Merge main. ${setup.branch} (worktree ${setup.worktree}) conflicts with origin/main, and batch-main aborted the merge (${m.why}): merge origin/main again and resolve it. Before staging, inspect git log --merge --oneline for the affected issues on both sides. Check each side's invariants and run both sides' directly affected tests.`,
     { agentType: 'batch-gater', label: 'main conflict', phase: 'Gate', schema: MAIN }))) : m
   if (r && r.ok) return { ok: true, why: '', head: r.head }
   return { ok: false, why: `main could not be merged in: ${r ? r.why : m ? 'the step died' : died('merge main', 'the step')}` }

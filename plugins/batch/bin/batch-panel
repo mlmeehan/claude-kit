@@ -5,6 +5,7 @@ run's progress and takes the owner's answers.
   batch-panel up [--issues N ... | --milestone M]
                                            starts the server unless it runs already, records what the run works on
                                            (neither: the queue), and prints the page's address
+  batch-panel ask --issue N --from-step B --sum SUM   read the checked data from the current workflow command step
   batch-panel ask --issue N --b64 B64 --sum SUM     B64: {"title": T, "batch": B, "questions": [...], "answers": [...]}
                                            puts an issue's questions to the owner: [{id, kind, question, options,
                                            recommendation, recommended, why}], recommended the
@@ -764,6 +765,70 @@ def json_in(b64, total):
     return j
 
 
+def step_data(issue, batch, total):
+    """Only an outstanding ask in this session and checkout. Read the workflow's
+    data as bytes, never as a command. No paths or agent ids from the caller."""
+    import rounds
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not re.fullmatch(BATCH_ID, batch) or not re.fullmatch(r"\d+:[0-9a-f]{8}", total or ""):
+        raise BadSum("invalid batch or checksum for the ask step")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", session):
+        sys.stderr.write("panel: no session id for the ask step\n")
+        sys.exit(66)
+    command = f"batch-panel ask --issue {issue} --from-step {batch} --sum {total}"
+    for delay in (0, 0.15, 0.4):
+        if delay:
+            time.sleep(delay)
+        found = []
+        for path in rounds.projects_root().glob(f"*/{session}/subagents/workflows/*/journal.jsonl"):
+            run = rounds.Run(path)
+            if run.batch() != batch or not run.live():
+                continue
+            done = {e.get("key") for e in run.entries if e.get("type") == "result"}
+            for e in run.entries:
+                label, agent = e.get("label") or "", e.get("agentId") or ""
+                if (e.get("type") != "started" or not e.get("key") or e["key"] in done
+                        or not re.fullmatch(fr"ask #{issue}( r\d+)?", label)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]+", agent)):
+                    continue
+                phase = "Triage" if label == f"ask #{issue}" else "Fix"
+                meta = rounds.read_json(run.dir / f"agent-{agent}.meta.json")
+                if not meta:
+                    continue
+                if (meta.get("agentType") != "batch:batch-command" or meta.get("inWorkflowRun") is not True
+                        or meta.get("workflowPhase") != phase or e.get("phase") != phase):
+                    raise BadSum("wrong role or phase for the ask step")
+                for row in rounds.read_jsonl(run.dir / f"agent-{agent}.jsonl"):
+                    if row.get("type") != "user":
+                        continue
+                    text = (row.get("message") or {}).get("content")
+                    if isinstance(text, list):
+                        text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
+                    tag = rounds.step_tag(text)
+                    if not tag:
+                        continue
+                    cwd = row.get("cwd")
+                    expected = dict(batch=batch, issue=str(issue), label=label.replace(" ", "_"), phase=phase)
+                    if (not cwd or Path(cwd).resolve() != Path.cwd() or not rounds.in_project(cwd)
+                            or row.get("sessionId") != session or row.get("agentId") != agent
+                            or any(tag.get(k) != v for k, v in expected.items())):
+                        raise BadSum("wrong session, checkout or tag for the ask step")
+                    lines = [line.strip() for line in text.splitlines()]
+                    data = re.fullmatch(r"Step data \(do not type\): --b64 '([A-Za-z0-9+/]+=*)' --sum " + re.escape(total), lines[-1])
+                    if not data or len(lines) < 4 or lines[-2] != command or not lines[-3].startswith("Run exactly this one command,"):
+                        raise BadSum("the ask step does not match this command")
+                    found.append(data[1])
+                    break
+        if len(found) > 1:
+            raise BadSum("ambiguous ask step")
+        if found:
+            j = json_in(found[0], total)
+            if j.get("batch") != batch:
+                raise BadSum("the ask payload names another batch")
+            return j
+    raise BadSum("no open ask step matched this session and batch")
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -774,7 +839,10 @@ def main():
         c = sub.add_parser(name)
         if name != "round":
             c.add_argument("--issue", type=int, required=True)
-        c.add_argument("--b64", default=None)
+        source = c.add_mutually_exclusive_group()
+        source.add_argument("--b64", default=None)
+        if name == "ask":
+            source.add_argument("--from-step")
         c.add_argument("--sum", default=None)
     reads = sub.add_parser("answered")
     reads.add_argument("--issues", nargs="*", type=int, default=[])
@@ -787,7 +855,7 @@ def main():
         elif v.cmd == "serve":
             serve()
         elif v.cmd == "ask":
-            j = json_in(v.b64, v.sum)
+            j = step_data(v.issue, v.from_step, v.sum) if v.from_step is not None else json_in(v.b64, v.sum)
             answers = check_answers(j.get("answers") or [])
             qs = check_questions(j.get("questions")) if j.get("questions") or not answers else []
             if qs:

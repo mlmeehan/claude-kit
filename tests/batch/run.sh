@@ -4,6 +4,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 failed=()
 node "$here/workflow.cjs" || failed+=(workflow.cjs)
+python3 "$here/ask_step.py" || failed+=(ask_step.py)
 for t in guard files step capacity id leaf panel parents scope land gate settings jev branch merge ledger main ci split slices pr tally escalations defects bucket retro; do
     "$here/$t.sh" || failed+=("$t.sh")
 done

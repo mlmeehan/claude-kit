@@ -25,6 +25,28 @@ jev() { (cd "$BATCH_ROOT" && "$root/batch-jev" "$@") >"$tmp/out" 2>&1; rc=$?; }
 text="it's café ✓; gh pr merge 9 && make"
 state=$(jq -nc --arg t "$text" '{finding: {text: $t, file: "a.rs", line: 3}, issue: {title: "t"}}')
 
+cat >"$tmp/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == "issue view 42 --json number,title,body,labels" && -z ${TYPESAFE_API_KEY:-} ]] || exit 1
+cat "$FIX/issue"
+EOF
+chmod +x "$tmp/bin/gh"
+export BATCH_GH=$tmp/bin/gh
+jq -nc --arg t "$text" '{number:42,title:$t,body:"body",labels:[{name:"ready",id:1}],comments:["private"]}' >"$tmp/issue"
+jev --set triage --issue 42
+# shellcheck disable=SC2016  # $t belongs to jq.
+check "triage by number sends only the original issue fields" jq -e --arg t "$text" '.state == {issue:{title:$t,body:"body",labels:["ready"]}}' "$tmp/request"
+rm -f "$tmp/request"
+for args in '--set triage --issue 43' '--set decision --issue 42' '--set triage --issue 42 --state {}' '--set triage --issue 42 --probe'; do
+    read -r -a words <<<"$args"
+    jev "${words[@]}"
+    check "a missing issue or mixed input sends nothing" test "$rc" = 2
+    check "no request" test ! -e "$tmp/request"
+done
+echo '{"number":41,"title":"wrong","body":"body","labels":[]}' >"$tmp/issue"
+jev --set triage --issue 42
+check "a different issue never goes to Jev" test ! -e "$tmp/request"
+
 jev --set finding --state-b64 "$(printf '%s' "$state" | base64 | tr -d '\n')" --sum "$(sumof "$state")"
 check "--state-b64 sends the decoded state" bash -c "[[ $rc == 0 ]] && jq -e --arg t \"\$1\" '.state.finding.text == \$t' '$tmp/request' >/dev/null" _ "$text"
 check "and routes the answer" bash -c "jq -e '.route.keep == \"yes\" and .route.kind == \"defect\"' '$tmp/out' >/dev/null"
